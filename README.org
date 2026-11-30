@@ -6382,7 +6382,7 @@ zsh.initContent = ''
 
 The rustup formula is keg-only: Homebrew doesn't link it into =/opt/homebrew/bin=, because it conflicts with the =rust= formula. So we add its =bin= to =PATH= ourselves. rustup's proxies (=cargo=, =rustc=) then pick the toolchain from each repo's =rust-toolchain.toml=. Nothing else in this setup installs =cargo= or =rustc=.
 
-=home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not.
+=home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not. The script runs once per environment: it exports =__HM_SESS_VARS_SOURCED= and skips itself whenever that's already set. A tmux server keeps the environment it started with, marker included, so every agent seat's shell would skip the script and miss these entries. [[file:tmux.conf]] unsets the marker in tmux's global environment, so each new pane sources the script afresh.
 
 #+begin_src nix :noweb-ref home-darwin
 home.sessionPath = [
