@@ -435,7 +435,8 @@
   };
   programs.tmux = {
     enable = true;
-    extraConfig = builtins.readFile (./. + "/tmux.conf");
+    extraConfig = builtins.readFile (./. + "/tmux.conf")
+      + builtins.readFile (./. + "/tmux/wheel.conf");
   };
   programs.vscode = {
     enable = true;
