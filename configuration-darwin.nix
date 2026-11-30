@@ -276,6 +276,7 @@ with lib;
       "superwhisper"
       "granola"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
+      "herdr-app"
     ];
     masApps = {
       "Xcode" = 497799835;
