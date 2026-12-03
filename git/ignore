@@ -3,6 +3,9 @@
 .dispatch-runs
 .worklog-project
 
+# Personal notes, never committed in any repo
+PERSONAL.md
+
 # Created by https://www.toptal.com/developers/gitignore/api/emacs,vim,direnv
 # Edit at https://www.toptal.com/developers/gitignore?templates=emacs,vim,direnv
 
