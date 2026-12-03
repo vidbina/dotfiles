@@ -6353,6 +6353,36 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
 })
 #+end_src
 
+*** mise and rustup
+
+The Xberg repos pin their tools with [[https://mise.jdx.dev/][mise]] (=mise.toml=), and =xberg-enterprise= gets Rust through rustup (=rust-toolchain.toml=) ([[https://linear.app/asabina/issue/VID-755][VID-755]]). We use both as they are rather than redoing those pins in Nix. Both come from Homebrew: nixpkgs carries mise 2026.8.6 while Homebrew has 2026.11.14, and mise moves fast enough that the gap matters.
+
+#+begin_src nix :noweb-ref homebrew-brews :noweb yes
+"mise"
+"rustup"
+#+end_src
+
+Nix owns the shell side. Interactive zsh runs =mise activate=, which switches tools as we =cd= between repos. Non-interactive shells, such as an agent seat's Bash tool, never read =.zshrc=, so they get mise's shims directory on =PATH= instead. A shim resolves the version pinned by the nearest =mise.toml=. We install no global mise tools (=mise use -g=), because the Xberg README warns that they leak into every repo.
+
+#+begin_src nix :noweb-ref home-darwin-programs
+zsh.initContent = ''
+  if [ -x /opt/homebrew/bin/mise ]; then
+    eval "$(/opt/homebrew/bin/mise activate zsh)"
+  fi
+'';
+#+end_src
+
+The rustup formula is keg-only: Homebrew doesn't link it into =/opt/homebrew/bin=, because it conflicts with the =rust= formula. So we add its =bin= to =PATH= ourselves. rustup's proxies (=cargo=, =rustc=) then pick the toolchain from each repo's =rust-toolchain.toml=. Nothing else in this setup installs =cargo= or =rustc=.
+
+=home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not. The script runs once per environment: it exports =__HM_SESS_VARS_SOURCED= and skips itself whenever that's already set. A tmux server keeps the environment it started with, marker included, so every agent seat's shell would skip the script and miss these entries. [[file:tmux.conf]] unsets the marker in tmux's global environment, so each new pane sources the script afresh.
+
+#+begin_src nix :noweb-ref home-darwin
+home.sessionPath = [
+  "${config.home.homeDirectory}/.local/share/mise/shims"
+  "/opt/homebrew/opt/rustup/bin"
+];
+#+end_src
+
 *** Ollama
 
 [[https://github.com/ollama/ollama][Ollama]] is a convenient CLI tool to spin up LLMs locally for inference anad and to spawn local APIs that can be used with locally running tools. This should come in handy for offline LLM access and the general development of LLM-powered builds... even when the internet is down or when flying.

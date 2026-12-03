@@ -227,6 +227,8 @@ with lib;
       "duti"
       "anomalyco/tap/opencode"
       "herdr"
+      "mise"
+      "rustup"
       "ollama"
       "llmfit"
       "pi-coding-agent"
