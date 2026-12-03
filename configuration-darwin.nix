@@ -188,6 +188,14 @@ with lib;
         /usr/bin/xcode-select --switch /Applications/Xcode.app/Contents/Developer
       fi
     '';
+    activationScripts.extraActivation.text = lib.mkAfter ''
+      echo "installing the Claude Code managed settings..." >&2
+      /bin/mkdir -p "/Library/Application Support/ClaudeCode"
+      /usr/sbin/chown root:wheel "/Library/Application Support/ClaudeCode"
+      /bin/chmod 0755 "/Library/Application Support/ClaudeCode"
+      /usr/bin/install -o root -g wheel -m 0644 ${./claude/managed-settings.json} \
+        "/Library/Application Support/ClaudeCode/managed-settings.json"
+    '';
   };
 
   homebrew = {
