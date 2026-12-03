@@ -217,15 +217,6 @@ ollama-pull:
 	done
 	@echo "✅ All declared models present and current"
 
-# Regenerate tmux/wheel.conf from the stock copy-mode-vi table of the installed
-# tmux. The table is read from a throwaway server with no config, so it never
-# touches a running tmux. Rerun after every tmux upgrade and commit the diff.
-.PHONY: tmux-wheel
-tmux-wheel:
-	@tmux -L dotfiles-wheel-stock -f /dev/null new-session -d \; list-keys -T copy-mode-vi \; kill-server \
-	  | python3 tmux/wheel-gen.py "$$(tmux -V)" > tmux/wheel.conf
-	@echo "✅ Wrote tmux/wheel.conf for $$(tmux -V)"
-
 # Default target - show help
 .PHONY: help
 help:
@@ -238,7 +229,6 @@ help:
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
-	@echo "  make tmux-wheel        - Regenerate tmux/wheel.conf after a tmux upgrade"
 
 .DEFAULT_GOAL := help
 #+end_src
@@ -1082,8 +1072,7 @@ programs.direnv = {
 
 programs.tmux = {
   enable = true;
-  extraConfig = builtins.readFile (./. + "/tmux.conf")
-    + builtins.readFile (./. + "/tmux/wheel.conf");
+  extraConfig = builtins.readFile (./. + "/tmux.conf");
 };
 #+end_src
 
@@ -1419,13 +1408,12 @@ ln -s ${PATH_TO_DOTFILE}/tmux.conf ${HOME}/.config/tmux.conf
 
 On Darwin, we install tmux into our home-manager setup with the same config. Agent tooling such as [[https://herdr.dev][herdr]] and [[https://github.com/mvschwarz/openrig][OpenRig]] runs each agent in a tmux session, and relies on =mouse= and a long =history-limit=, which =tmux.conf= already sets.
 
-Scrolling a seat back with the mouse wheel puts its pane in copy mode, where tmux would read each typed key as a vi command. Instead, a pane that the wheel put in copy mode leaves it as soon as we type, and the key goes on to Claude ([[https://linear.app/asabina/issue/VID-742][VID-742]]). =tmux.conf= marks such panes. The per-key bindings live in [[file:tmux/wheel.conf]]: one binding for each printable key, Space, Enter, Tab and BSpace, each falling back to its stock vi action in copy mode entered with prefix-[. [[file:tmux/wheel-gen.py]] generates that file from the installed tmux's stock key table, because the fallback actions are copied from it. Run =make tmux-wheel= after every tmux upgrade and commit the diff.
+Scrolling a seat back with the mouse wheel puts its pane in copy mode, where tmux would read each typed key as a vi command. [[file:tmux.conf]] binds =i= and =a= in copy-mode-vi to leave copy mode, as for insert mode in vim, so we can type to Claude again ([[https://linear.app/asabina/issue/VID-742][VID-742]]). Both keys are unbound in stock tmux, and =q= or scrolling back to the bottom still leave copy mode too. The leaving key itself is not typed into the pane.
 
 #+begin_src nix :noweb-ref home-darwin
 programs.tmux = {
   enable = true;
-  extraConfig = builtins.readFile (./. + "/tmux.conf")
-    + builtins.readFile (./. + "/tmux/wheel.conf");
+  extraConfig = builtins.readFile (./. + "/tmux.conf");
 };
 #+end_src
 
@@ -6373,6 +6361,36 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
     fi
   '';
 })
+#+end_src
+
+*** mise and rustup
+
+The Xberg repos pin their tools with [[https://mise.jdx.dev/][mise]] (=mise.toml=), and =xberg-enterprise= gets Rust through rustup (=rust-toolchain.toml=) ([[https://linear.app/asabina/issue/VID-755][VID-755]]). We use both as they are rather than redoing those pins in Nix. Both come from Homebrew: nixpkgs carries mise 2026.8.6 while Homebrew has 2026.11.14, and mise moves fast enough that the gap matters.
+
+#+begin_src nix :noweb-ref homebrew-brews :noweb yes
+"mise"
+"rustup"
+#+end_src
+
+Nix owns the shell side. Interactive zsh runs =mise activate=, which switches tools as we =cd= between repos. Non-interactive shells, such as an agent seat's Bash tool, never read =.zshrc=, so they get mise's shims directory on =PATH= instead. A shim resolves the version pinned by the nearest =mise.toml=. We install no global mise tools (=mise use -g=), because the Xberg README warns that they leak into every repo.
+
+#+begin_src nix :noweb-ref home-darwin-programs
+zsh.initContent = ''
+  if [ -x /opt/homebrew/bin/mise ]; then
+    eval "$(/opt/homebrew/bin/mise activate zsh)"
+  fi
+'';
+#+end_src
+
+The rustup formula is keg-only: Homebrew doesn't link it into =/opt/homebrew/bin=, because it conflicts with the =rust= formula. So we add its =bin= to =PATH= ourselves. rustup's proxies (=cargo=, =rustc=) then pick the toolchain from each repo's =rust-toolchain.toml=. Nothing else in this setup installs =cargo= or =rustc=.
+
+=home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not. The script runs once per environment: it exports =__HM_SESS_VARS_SOURCED= and skips itself whenever that's already set. A tmux server keeps the environment it started with, marker included, so every agent seat's shell would skip the script and miss these entries. [[file:tmux.conf]] unsets the marker in tmux's global environment, so each new pane sources the script afresh.
+
+#+begin_src nix :noweb-ref home-darwin
+home.sessionPath = [
+  "${config.home.homeDirectory}/.local/share/mise/shims"
+  "/opt/homebrew/opt/rustup/bin"
+];
 #+end_src
 
 *** Ollama

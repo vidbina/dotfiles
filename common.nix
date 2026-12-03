@@ -71,8 +71,7 @@ in
 
   programs.tmux = {
     enable = true;
-    extraConfig = builtins.readFile (./. + "/tmux.conf")
-      + builtins.readFile (./. + "/tmux/wheel.conf");
+    extraConfig = builtins.readFile (./. + "/tmux.conf");
   };
   manual = {
     # Use `home-manager-help`

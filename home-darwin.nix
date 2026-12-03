@@ -435,8 +435,7 @@
   };
   programs.tmux = {
     enable = true;
-    extraConfig = builtins.readFile (./. + "/tmux.conf")
-      + builtins.readFile (./. + "/tmux/wheel.conf");
+    extraConfig = builtins.readFile (./. + "/tmux.conf");
   };
   programs.vscode = {
     enable = true;
@@ -488,6 +487,10 @@
   services.syncthing = {
     enable = true;
   };
+  home.sessionPath = [
+    "${config.home.homeDirectory}/.local/share/mise/shims"
+    "/opt/homebrew/opt/rustup/bin"
+  ];
 
   programs = {
     git = {
@@ -563,5 +566,10 @@
     zsh.enable = true;
     zoxide.enable = true;
     fzf.enable = true;
+    zsh.initContent = ''
+      if [ -x /opt/homebrew/bin/mise ]; then
+        eval "$(/opt/homebrew/bin/mise activate zsh)"
+      fi
+    '';
   };
 }

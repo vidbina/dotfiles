@@ -118,15 +118,6 @@ ollama-pull:
 	done
 	@echo "✅ All declared models present and current"
 
-# Regenerate tmux/wheel.conf from the stock copy-mode-vi table of the installed
-# tmux. The table is read from a throwaway server with no config, so it never
-# touches a running tmux. Rerun after every tmux upgrade and commit the diff.
-.PHONY: tmux-wheel
-tmux-wheel:
-	@tmux -L dotfiles-wheel-stock -f /dev/null new-session -d \; list-keys -T copy-mode-vi \; kill-server \
-	  | python3 tmux/wheel-gen.py "$$(tmux -V)" > tmux/wheel.conf
-	@echo "✅ Wrote tmux/wheel.conf for $$(tmux -V)"
-
 # Default target - show help
 .PHONY: help
 help:
@@ -139,6 +130,5 @@ help:
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
-	@echo "  make tmux-wheel        - Regenerate tmux/wheel.conf after a tmux upgrade"
 
 .DEFAULT_GOAL := help
