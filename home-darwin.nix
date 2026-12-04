@@ -64,7 +64,6 @@
     pkgs.sqlite-interactive
     pkgs.redis
     pkgs.fswatch
-    pkgs.gemini-cli
     pkgs.codex
     pkgs.llama-cpp
     # home-darwin-packages
