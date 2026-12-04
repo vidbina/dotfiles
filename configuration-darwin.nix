@@ -275,7 +275,6 @@ with lib;
       "claude"
       "claude-code"
       "anthropics/tap/ant"
-      "superwhisper"
       "granola"
       "antigravity-cli"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
