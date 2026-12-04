@@ -5906,8 +5906,14 @@ We prefer Claude Code in a panel, so let's set that up so it will be honored in 
 
 *** Gemini
 
-#+begin_src nix :noweb-ref dev-packages
-pkgs.gemini-cli
+**** Antigravity CLI
+
+[[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] (=agy=) is Google's terminal interface for Antigravity agents, which lets me try Gemini models such as Gemini 4 Neon from the terminal. The Homebrew cask turns off =agy='s own self-update, so upgrades go through =brew upgrade --cask antigravity-cli= (or a switch) rather than =agy update=.
+
+It replaces Gemini CLI, which I used to install as =pkgs.gemini-cli=. Homebrew deprecated its =gemini-cli= formula as unsupported upstream, turns it off on <2026-12-18 Fri>, and names =antigravity-cli= as the replacement. The nixpkgs copy had also fallen far behind upstream (0.47.0 against 0.71.1 in December 2026), and fast-moving agent CLIs stay current more easily through Homebrew, as with Claude Code and Codex.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"antigravity-cli"
 #+end_src
 
 *** OpenAI

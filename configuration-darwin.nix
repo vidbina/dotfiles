@@ -276,6 +276,7 @@ with lib;
       "claude-code"
       "anthropics/tap/ant"
       "granola"
+      "antigravity-cli"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
       "herdr-app"
     ];
