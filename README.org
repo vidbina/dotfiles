@@ -1408,6 +1408,8 @@ ln -s ${PATH_TO_DOTFILE}/tmux.conf ${HOME}/.config/tmux.conf
 
 On Darwin, we install tmux into our home-manager setup with the same config. Agent tooling such as [[https://herdr.dev][herdr]] and [[https://github.com/mvschwarz/openrig][OpenRig]] runs each agent in a tmux session, and relies on =mouse= and a long =history-limit=, which =tmux.conf= already sets.
 
+Scrolling a seat back with the mouse wheel puts its pane in copy mode, where tmux would read each typed key as a vi command. [[file:tmux.conf]] binds =i= and =a= in copy-mode-vi to leave copy mode, as for insert mode in vim, so we can type to Claude again ([[https://linear.app/asabina/issue/VID-742][VID-742]]). Both keys are unbound in stock tmux, and =q= or scrolling back to the bottom still leave copy mode too. The leaving key itself is not typed into the pane.
+
 #+begin_src nix :noweb-ref home-darwin
 programs.tmux = {
   enable = true;
@@ -5896,15 +5898,7 @@ We prefer Claude Code in a panel, so let's set that up so it will be honored in 
 "claudeCode.preferredLocation" = "panel";
 #+end_src
 
-*** Superwhisper
-
-[[https://superwhisper.com][Superwhisper]] is a macOS voice dictation tool built on Whisper with direct Claude Code and Claude Desktop integration (v2.13.0+, April 2026). It uses macOS accessibility APIs for context-aware transcription across modes ranging from fully offline (local Whisper/Parakeet) to cloud-assisted LLM post-processing. Selected in [[https://linear.app/asabina/issue/VID-640][VID-640]] research as the best fit for a Claude-heavy workflow.
-
-#+begin_src nix :noweb-ref homebrew-casks :noweb yes
-"superwhisper"
-#+end_src
-
-**** Granola
+*** Granola
 
 [[https://granola.ai][Granola]] is an AI meeting notepad for macOS that passively captures audio during meetings and generates structured notes.
 
