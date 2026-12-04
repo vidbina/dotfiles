@@ -5918,6 +5918,14 @@ We prefer Claude Code in a panel, so let's set that up so it will be honored in 
 pkgs.gemini-cli
 #+end_src
 
+**** Antigravity CLI
+
+[[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] (=agy=) is Google's terminal interface for Antigravity agents, which lets me try Gemini models such as Gemini 4 Neon from the terminal. The Homebrew cask turns off =agy='s own self-update, so upgrades go through =brew upgrade --cask antigravity-cli= (or a switch) rather than =agy update=.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"antigravity-cli"
+#+end_src
+
 *** OpenAI
 **** ChatGPT
 
