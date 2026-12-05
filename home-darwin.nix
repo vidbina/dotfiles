@@ -77,16 +77,16 @@
     })
     ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
       pname = "openrig";
-      version = "0.7.20";
+      version = "0.7.29";
       src = fetchurl {
         url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-        hash = "sha256-T75azuL8UBTiWit6eyphLMipqSM0YphYUcLfcJVAkGc=";
+        hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
       };
       sourceRoot = "package";
       postPatch = ''
         cp ${./openrig/package-lock.json} package-lock.json
       '';
-      npmDepsHash = "sha256-ZmH4EX/DrIDDRpkh/eKgPv3NnG9zpqHYIbGUh1AjGgI=";
+      npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
       dontNpmBuild = true;
       # better-sqlite3 compiles its native module with node-gyp.
       nativeBuildInputs = [ python3 ];
