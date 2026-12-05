@@ -2283,8 +2283,10 @@ pkgs.zed-editor
 
 *** Cursor
 
+Homebrew renamed the =cursor= cask to =grok-build-app= (Grok Build, from Cursor, with the same cursor.com homepage), so we declare it under the new name.
+
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
-"cursor"
+"grok-build-app"
 #+end_src
 
 ** Version Control
@@ -5990,8 +5992,8 @@ We never run =rig setup=. It would install herdr with =curl | sh= and append a b
 
 To bump OpenRig to a new version:
 1. Set =version= and the tarball =hash= (=nix store prefetch-file https://registry.npmjs.org/@openrig/cli/-/cli-<version>.tgz=).
-2. Regenerate the lockfile from the unpacked tarball with =npm install --package-lock-only --ignore-scripts --omit=dev= and copy it to =openrig/package-lock.json=.
-3. Set =npmDepsHash= to =lib.fakeHash=, build, and copy the hash from the =got:= line.
+2. Regenerate the lockfile from the unpacked tarball with =npm install --package-lock-only --ignore-scripts --omit=dev= and copy it to =openrig/package-lock.json=. Use npm 11 (=nix shell nixpkgs#nodejs_24=): from 0.7.29 on, npm 10 stops with =Cannot read properties of null (reading 'edgesOut')= on vitest's optional peer dependencies. The build itself stays on Node.js 22.
+3. Set =npmDepsHash= to =lib.fakeHash=, build, and copy the hash from the =got:= line. Or skip the build: =nix run nixpkgs#prefetch-npm-deps -- openrig/package-lock.json= prints the same hash.
 4. After =make nix-darwin-switch=, restart the OpenRig daemon following its [[https://github.com/mvschwarz/openrig/blob/main/skills/_canonical/core/openrig-upgrade/SKILL.md][upgrade procedure]]. =rig down= is not an upgrade step.
 
 The package also exposes the skills the OpenRig daemon would otherwise copy into =~/.claude/skills= under =share/openrig/skills=. [[file:claude/skills/]] links to them through the user profile, so Claude always sees the skills of the pinned version. The daemon leaves skill folders that it did not install alone.
@@ -6001,16 +6003,16 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 #+begin_src nix :noweb-ref home-darwin-packages
 ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
   pname = "openrig";
-  version = "0.7.20";
+  version = "0.7.29";
   src = fetchurl {
     url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-    hash = "sha256-T75azuL8UBTiWit6eyphLMipqSM0YphYUcLfcJVAkGc=";
+    hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
   };
   sourceRoot = "package";
   postPatch = ''
     cp ${./openrig/package-lock.json} package-lock.json
   '';
-  npmDepsHash = "sha256-ZmH4EX/DrIDDRpkh/eKgPv3NnG9zpqHYIbGUh1AjGgI=";
+  npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
   dontNpmBuild = true;
   # better-sqlite3 compiles its native module with node-gyp.
   nativeBuildInputs = [ python3 ];
