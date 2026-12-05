@@ -20,7 +20,8 @@ It carries the state the kernel operator left behind.
      the PR, which it opens with `/pr`.
 3. Hand the work over as a queue row: repo changes to `dev-builder@dotfiles`,
    questions about the live system to `host-inspector@dotfiles`, and a built
-   commit that's ready to try to `host-applier@dotfiles`.
+   commit that's ready to try to `host-applier@dotfiles`. See "Delegate to
+   the role that fits" in `CULTURE.md`.
 4. Keep the issue's threads current with `/comment`: findings, decisions and
    results, one reply per finished step. Tick "Done when" boxes as they're
    met.
