@@ -2283,8 +2283,10 @@ pkgs.zed-editor
 
 *** Cursor
 
+Homebrew renamed the =cursor= cask to =grok-build-app= (Grok Build, from Cursor, with the same cursor.com homepage), so we declare it under the new name.
+
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
-"cursor"
+"grok-build-app"
 #+end_src
 
 ** Version Control

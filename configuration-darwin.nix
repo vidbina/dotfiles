@@ -235,7 +235,7 @@ with lib;
     ];
     casks = builtins.filter (x: x != null) [
       "zed"
-      "cursor"
+      "grok-build-app"
       "copilot-cli"
       "android-file-transfer"
       "1password"
