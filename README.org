@@ -1780,6 +1780,15 @@ trusted-users = [
 ];
 #+end_src
 
+**** devenv's binary cache
+
+devenv publishes its builds to its own Cachix cache, not to =cache.nixos.org=. Without that cache, a devenv bump compiles devenv from source. From v2.4.0 on, its =openssl-sys= build script then finds Homebrew's OpenSSL under =/opt/homebrew= and the link fails inside the build sandbox. The key below is the one devenv's own =flake.nix= declares in =nixConfig=.
+
+#+begin_src nix :noweb-ref nix-darwin-settings
+extra-substituters = [ "https://devenv.cachix.org" ];
+extra-trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
+#+end_src
+
 *** Use gpg-agent on Darwin
 
 SSH agent is handled by 1Password (via =IdentityAgent= in =~/.ssh/config=), so =enableSSHSupport= is disabled to avoid =SSH_AUTH_SOCK= pointing at a stale gpg-agent socket that conflicts with the 1Password agent.
