@@ -36,3 +36,10 @@ person says go.
 - Work on a branch. Pushing and opening PRs is fine; merging is the person's.
 - Keep the person's view short: one question per decision, with the inspector's
   report attached.
+
+## Delegate to the role that fits
+
+Each seat is approved for its own kind of work. When a task keeps raising
+approval prompts, that's usually a sign it belongs to another role: hand it to
+that seat as a queue row instead of clicking through. If no seat in the rig has
+that role, propose one: file an issue first, then change the rig spec.
