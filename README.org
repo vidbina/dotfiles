@@ -2641,15 +2641,20 @@ prefer re-storing the value under the convention path.
 
 ***** SecretSpec is a tool, not a devenv feature
 
-devenv's integration does /not/ put =secretspec= on =PATH=. The devenv
-CLI resolves secrets out of band and injects the values;
-=config.secretspec.secrets.NAME= only reads back what was already
-resolved. Anything that manages secrets — =secretspec set=, =check=,
-=run= — needs the binary, as does every repo that is not a devenv repo.
-So we install it globally and configure it per project:
+devenv's integration does /not/ put =secretspec= on =PATH= inside a
+project. The devenv CLI resolves secrets out of band and injects the
+values; =config.secretspec.secrets.NAME= only reads back what was
+already resolved. Anything that manages secrets — =secretspec set=,
+=check=, =run= — needs the binary, as does every repo that is not a
+devenv repo. So we install it globally and configure it per project.
+
+From v2.4.0, the devenv package itself also ships a =secretspec= binary
+(0.21.0, against nixpkgs' 0.19.0), and both land in the same profile.
+=lowPrio= lets devenv's newer copy win the =bin/secretspec= link, while
+ours still guarantees one if devenv stops bundling it:
 
 #+begin_src nix :noweb-ref dev-packages
-secretspec
+(lib.lowPrio secretspec)
 #+end_src
 
 ***** Wiring a devenv repo
