@@ -37,7 +37,7 @@
     pkgs.gh
     pkgs.glab
     inputs.devenv.packages.${pkgs.system}.devenv
-    secretspec
+    (lib.lowPrio secretspec)
     alacritty
     wezterm
     xxd
