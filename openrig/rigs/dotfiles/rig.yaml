@@ -120,6 +120,8 @@ pods:
             - "Bash(defaults read *)"
             - "Bash(brew list *)"
             - "Bash(brew info *)"
+            # Status only: `brew developer on`/`off` stays denied below.
+            - "Bash(brew developer)"
             - "Bash(printenv *)"
             - "Bash(env)"
           deny:
@@ -135,6 +137,9 @@ pods:
             - "Bash(nix-collect-garbage *)"
             - "Bash(nix store gc *)"
             - "Bash(nix store delete *)"
+            # `brew cat` turned Homebrew developer mode on (2026-12-07).
+            - "Bash(brew cat *)"
+            - "Bash(brew developer *)"
     edges:
       - kind: delegates_to
         from: applier
