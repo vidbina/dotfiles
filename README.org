@@ -3560,13 +3560,43 @@ Homebrew only loads casks from a third-party tap once it's trusted, so =docker/t
 
 ***** No SSH agent in sandboxes
 
-By default sbx forwards the host's SSH agent into every sandbox (=ssh.agentForwardingEnabled= is =true=). That would let an agent in a sandbox sign with any key the agent holds, which is exactly what a sandbox is meant to keep from it. We turn it off.
+*The default.* =ssh.agentForwardingEnabled= defaults to =true= ([[https://docs.docker.com/ai/sandboxes/configuration/settings/][settings reference]]: "Default: true"). We turn it off, so no sandbox can reach a host SSH agent.
 
-sbx has no settings file we could declare. Its [[https://docs.docker.com/ai/sandboxes/configuration/settings/][settings reference]] says overrides are written "through the local daemon" and persist across restarts. So this is a one-time command on each machine, run after the first switch that installs sbx:
+*Why.* Forwarding keeps the private keys on the host, but "sandboxed processes can ask the agent to use them". Our agent is 1Password's, which holds every key we have. A sandboxed agent could then authenticate to, or sign for, anything those keys open. Keeping that from it is the point of a sandbox.
+
+*What it costs.* With forwarding off, sandboxes can't use the agent "including for Git authentication and commit signing". Inside a sandbox, =git push= and =git pull= over SSH remotes fail, and SSH commit signing fails. Git over HTTPS with a token still works.
+
+sbx has no settings file we could declare. Overrides are written "through the local daemon" and persist across restarts, so this is a one-time command on each machine, run after the first switch that installs sbx:
 
 #+begin_src sh :eval no
 sbx settings set ssh.agentForwardingEnabled false
+sbx daemon restart
 #+end_src
+
+****** When a sandbox needs Git
+
+Two ways in, narrowest first.
+
+1. *HTTPS with a GitHub token (preferred).* The documented =github= secret "gives the agent access to the =gh= CLI inside the sandbox", without any SSH key. Use HTTPS remotes in the sandbox. This is all the agent needs for =git push= and =git pull= to GitHub. The trade-off is that the token reaches every GitHub repo it's scoped to, so give it the narrowest scope you can. Commits stay unsigned.
+
+   #+begin_src sh :eval no
+   sbx secret set github --command 'gh auth token'
+   #+end_src
+
+2. *Turn SSH forwarding on for a while.* There's no per-sandbox or per-run flag: neither =sbx run= nor =sbx create= has one. The setting is global and applies to every sandbox once the daemon restarts ("Restarting the daemon applies the change to existing forwarders"). By default sbx forwards whatever =SSH_AUTH_SOCK= the client has. Our 1Password agent is set through =IdentityAgent= in =~/.ssh/config=, so =SSH_AUTH_SOCK= may be unset. Name the socket explicitly:
+
+   #+begin_src sh :eval no
+   sbx settings set ssh.agentSocketPath "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+   sbx settings set ssh.agentForwardingEnabled true
+   sbx daemon restart
+   # ...when done:
+   sbx settings set ssh.agentForwardingEnabled false
+   sbx daemon restart
+   #+end_src
+
+   The trade-off is that, while it's on, every sandbox can use every key in 1Password, not only the one the task needs. sbx can't scope forwarding to a single key. A separate agent socket holding one key would narrow it, but that's our inference, not documented sbx behaviour.
+
+*Does it need a restart?* The toggle needs only a daemon restart, not a new sandbox. Docker's docs don't say whether =sbx daemon restart= keeps running sandboxes, and the agent harness inside them, alive. Check this the first time with a throwaway sandbox before relying on it mid-task. Until then, assume the harness may have to start again. Route 1 avoids the question: set the =github= secret once, ahead of time, and nothing has to be toggled mid-task.
 
 **** UTM
 
