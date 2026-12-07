@@ -2281,7 +2281,7 @@ kakoune
 pkgs.zed-editor
 #+end_src
 
-*** Cursor
+*** Grok Build (formerly Cursor)
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 "cursor"
