@@ -3558,6 +3558,16 @@ It's in neither nixpkgs nor Homebrew's core. Docker publishes it only as the =sb
 
 Homebrew only loads casks from a third-party tap once it's trusted, so =docker/tap= is also in the Makefile's =TRUSTED_TAPS=.
 
+***** No SSH agent in sandboxes
+
+By default sbx forwards the host's SSH agent into every sandbox (=ssh.agentForwardingEnabled= is =true=). That would let an agent in a sandbox sign with any key the agent holds, which is exactly what a sandbox is meant to keep from it. We turn it off.
+
+sbx has no settings file we could declare. Its [[https://docs.docker.com/ai/sandboxes/configuration/settings/][settings reference]] says overrides are written "through the local daemon" and persist across restarts. So this is a one-time command on each machine, run after the first switch that installs sbx:
+
+#+begin_src sh :eval no
+sbx settings set ssh.agentForwardingEnabled false
+#+end_src
+
 **** UTM
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
