@@ -118,7 +118,7 @@ HOSTNAME := $(shell hostname)
 # Homebrew refuses to load formulae/casks from untrusted taps. `brew trust` is
 # idempotent, so we just re-assert these on every switch (no state to track).
 # Add new third-party taps here.
-TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap
+TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap docker/tap
 
 # Tangle all org files to generate configuration files
 # Respects local variables in org files (e.g., trailing whitespace cleanup hooks)
@@ -3541,6 +3541,22 @@ pkgs.mtr
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 "docker-desktop"
 #+end_src
+
+**** Docker Sandboxes
+
+[[https://docs.docker.com/ai/sandboxes/][Docker Sandboxes]] (=sbx=) runs a coding agent in its own microVM, so an agent can work on a repository without reaching the rest of the machine ([[https://linear.app/asabina/issue/VID-772][VID-772]]). It doesn't need Docker Desktop or Docker Engine, only Apple silicon and macOS Sonoma or later.
+
+It's in neither nixpkgs nor Homebrew's core. Docker publishes it only as the =sbx= cask in its own tap, which we declare here rather than running the documented =brew install docker/tap/sbx= by hand. The cask links =sbx= from the signed =Sbx.app= and installs its shell completions. It was at 0.55.0 when added (<2026-12-07 Mon>). Since =onActivation.upgrade= is off, upgrades are =brew upgrade --cask sbx=. The tap also has versioned casks (=sbx@0.55.0=) should we ever need to pin one.
+
+#+begin_src nix :noweb-ref homebrew-taps :noweb yes
+"docker/tap"
+#+end_src
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"docker/tap/sbx"
+#+end_src
+
+Homebrew only loads casks from a third-party tap once it's trusted, so =docker/tap= is also in the Makefile's =TRUSTED_TAPS=.
 
 **** UTM
 

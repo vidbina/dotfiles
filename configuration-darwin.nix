@@ -207,6 +207,7 @@ with lib;
     };
     taps = [
       "FelixKratz/formulae"
+      "docker/tap"
       "anomalyco/tap"
     ];
     brews = [
@@ -253,6 +254,7 @@ with lib;
       "paper-design"
       "rive"
       "docker-desktop"
+      "docker/tap/sbx"
       "utm"
       "raycast"
       (if pkgs.stdenv.hostPlatform.system == "x86_64-darwin" then "aldente" else null)
