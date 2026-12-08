@@ -37,7 +37,7 @@
     pkgs.gh
     pkgs.glab
     inputs.devenv.packages.${pkgs.system}.devenv
-    secretspec
+    (lib.lowPrio secretspec)
     alacritty
     wezterm
     xxd
@@ -75,18 +75,37 @@
       # Run `nix build .#packages.aarch64-darwin.default 2>&1 | grep 'got:'` to compute.
       cargoHash = "sha256-MH3+teduU3ZQU9ZEMhxST8G0WOrxUqVoLdPEnYK8iws=";
     })
+    (stdenvNoCC.mkDerivation rec {
+      pname = "herdr-core";
+      version = "0.1.23";
+      src = fetchurl {
+        url = "https://releases.herdr.dev/core/${version}/herdr-core-macos-aarch64.tar.gz";
+        hash = "sha256-QmJ8uTKNGBuAqqgvZOT0BP198S+fjHIyadcgjV6nbQk=";
+      };
+      # The tarball has several top-level entries.
+      sourceRoot = ".";
+      # Signed by Herdr: no strip, no patching, no re-signing.
+      dontFixup = true;
+      installPhase = ''
+        mkdir -p $out/libexec $out/bin
+        cp -R "Herdr Core.app" $out/libexec/
+        ln -s "$out/libexec/Herdr Core.app/Contents/MacOS/herdr-core" $out/bin/herdr-core
+        ln -s herdr-core $out/bin/hc
+      '';
+      meta.platforms = [ "aarch64-darwin" ];
+    })
     ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
       pname = "openrig";
-      version = "0.7.20";
+      version = "0.7.29";
       src = fetchurl {
         url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-        hash = "sha256-T75azuL8UBTiWit6eyphLMipqSM0YphYUcLfcJVAkGc=";
+        hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
       };
       sourceRoot = "package";
       postPatch = ''
         cp ${./openrig/package-lock.json} package-lock.json
       '';
-      npmDepsHash = "sha256-ZmH4EX/DrIDDRpkh/eKgPv3NnG9zpqHYIbGUh1AjGgI=";
+      npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
       dontNpmBuild = true;
       # better-sqlite3 compiles its native module with node-gyp.
       nativeBuildInputs = [ python3 ];
