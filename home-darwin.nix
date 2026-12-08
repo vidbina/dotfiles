@@ -75,6 +75,25 @@
       # Run `nix build .#packages.aarch64-darwin.default 2>&1 | grep 'got:'` to compute.
       cargoHash = "sha256-MH3+teduU3ZQU9ZEMhxST8G0WOrxUqVoLdPEnYK8iws=";
     })
+    (stdenvNoCC.mkDerivation rec {
+      pname = "herdr-core";
+      version = "0.1.23";
+      src = fetchurl {
+        url = "https://releases.herdr.dev/core/${version}/herdr-core-macos-aarch64.tar.gz";
+        hash = "sha256-QmJ8uTKNGBuAqqgvZOT0BP198S+fjHIyadcgjV6nbQk=";
+      };
+      # The tarball has several top-level entries.
+      sourceRoot = ".";
+      # Signed by Herdr: no strip, no patching, no re-signing.
+      dontFixup = true;
+      installPhase = ''
+        mkdir -p $out/libexec $out/bin
+        cp -R "Herdr Core.app" $out/libexec/
+        ln -s "$out/libexec/Herdr Core.app/Contents/MacOS/herdr-core" $out/bin/herdr-core
+        ln -s herdr-core $out/bin/hc
+      '';
+      meta.platforms = [ "aarch64-darwin" ];
+    })
     ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
       pname = "openrig";
       version = "0.7.29";
