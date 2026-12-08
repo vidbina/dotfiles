@@ -64,6 +64,7 @@
     pkgs.sqlite-interactive
     pkgs.redis
     pkgs.fswatch
+    pkgs.bun
     pkgs.codex
     pkgs.llama-cpp
     # home-darwin-packages

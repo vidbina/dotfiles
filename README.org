@@ -5780,6 +5780,16 @@ Installed via Homebrew cask rather than nixpkgs. Claude Code's release cadence (
 "claude-code"
 #+end_src
 
+***** Bun for Channels plugins
+
+Claude Code's Channels plugins (=telegram=, =fakechat=, =imessage=) start their servers with =bun=. Without it on PATH, the plugin fails to start. We take Bun from nixpkgs (1.3.13 at the time of writing), so it lands in =/etc/profiles/per-user/$USER/bin=. Interactive shells and new tmux panes, including those under the OpenRig tmux server, find it there.
+
+This only provides the runtime. Which plugins to install and which sessions run with =--channels= is decided per session, not here.
+
+#+begin_src nix :noweb-ref dev-packages
+pkgs.bun
+#+end_src
+
 ***** Skills, agents, and slash commands
 
 I manage my Claude Code skills (and eventually agents and slash commands) from this repo under =claude/=. The =claude/skills/= directory is symlinked into =~/.claude/skills= as an out-of-store symlink so that editing a =SKILL.md= is immediately visible to Claude without needing a =home-manager switch= between iterations.
