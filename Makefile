@@ -9,7 +9,7 @@ HOSTNAME := $(shell hostname)
 # Homebrew refuses to load formulae/casks from untrusted taps. `brew trust` is
 # idempotent, so we just re-assert these on every switch (no state to track).
 # Add new third-party taps here.
-TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap
+TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap docker/tap
 
 # Tangle all org files to generate configuration files
 # Respects local variables in org files (e.g., trailing whitespace cleanup hooks)

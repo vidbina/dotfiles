@@ -118,7 +118,7 @@ HOSTNAME := $(shell hostname)
 # Homebrew refuses to load formulae/casks from untrusted taps. `brew trust` is
 # idempotent, so we just re-assert these on every switch (no state to track).
 # Add new third-party taps here.
-TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap
+TRUSTED_TAPS = felixkratz/formulae anomalyco/tap anthropics/tap docker/tap
 
 # Tangle all org files to generate configuration files
 # Respects local variables in org files (e.g., trailing whitespace cleanup hooks)
@@ -1780,6 +1780,15 @@ trusted-users = [
 ];
 #+end_src
 
+**** devenv's binary cache
+
+devenv publishes its builds to its own Cachix cache, not to =cache.nixos.org=. Without that cache, a devenv bump compiles devenv from source. From v2.4.0 on, its =openssl-sys= build script then finds Homebrew's OpenSSL under =/opt/homebrew= and the link fails inside the build sandbox. The key below is the one devenv's own =flake.nix= declares in =nixConfig=.
+
+#+begin_src nix :noweb-ref nix-darwin-settings
+extra-substituters = [ "https://devenv.cachix.org" ];
+extra-trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
+#+end_src
+
 *** Use gpg-agent on Darwin
 
 SSH agent is handled by 1Password (via =IdentityAgent= in =~/.ssh/config=), so =enableSSHSupport= is disabled to avoid =SSH_AUTH_SOCK= pointing at a stale gpg-agent socket that conflicts with the 1Password agent.
@@ -2281,10 +2290,12 @@ kakoune
 pkgs.zed-editor
 #+end_src
 
-*** Cursor
+*** Grok Build (formerly Cursor)
+
+Homebrew renamed the =cursor= cask to =grok-build-app= (Grok Build, from Cursor, with the same cursor.com homepage), so we declare it under the new name.
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
-"cursor"
+"grok-build-app"
 #+end_src
 
 ** Version Control
@@ -2630,15 +2641,20 @@ prefer re-storing the value under the convention path.
 
 ***** SecretSpec is a tool, not a devenv feature
 
-devenv's integration does /not/ put =secretspec= on =PATH=. The devenv
-CLI resolves secrets out of band and injects the values;
-=config.secretspec.secrets.NAME= only reads back what was already
-resolved. Anything that manages secrets — =secretspec set=, =check=,
-=run= — needs the binary, as does every repo that is not a devenv repo.
-So we install it globally and configure it per project:
+devenv's integration does /not/ put =secretspec= on =PATH= inside a
+project. The devenv CLI resolves secrets out of band and injects the
+values; =config.secretspec.secrets.NAME= only reads back what was
+already resolved. Anything that manages secrets — =secretspec set=,
+=check=, =run= — needs the binary, as does every repo that is not a
+devenv repo. So we install it globally and configure it per project.
+
+From v2.4.0, the devenv package itself also ships a =secretspec= binary
+(0.21.0, against nixpkgs' 0.19.0), and both land in the same profile.
+=lowPrio= lets devenv's newer copy win the =bin/secretspec= link, while
+ours still guarantees one if devenv stops bundling it:
 
 #+begin_src nix :noweb-ref dev-packages
-secretspec
+(lib.lowPrio secretspec)
 #+end_src
 
 ***** Wiring a devenv repo
@@ -3541,6 +3557,62 @@ pkgs.mtr
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 "docker-desktop"
 #+end_src
+
+**** Docker Sandboxes
+
+[[https://docs.docker.com/ai/sandboxes/][Docker Sandboxes]] (=sbx=) runs a coding agent in its own microVM, so an agent can work on a repository without reaching the rest of the machine ([[https://linear.app/asabina/issue/VID-772][VID-772]]). It doesn't need Docker Desktop or Docker Engine, only Apple silicon and macOS Sonoma or later.
+
+It's in neither nixpkgs nor Homebrew's core. Docker publishes it only as the =sbx= cask in its own tap, which we declare here rather than running the documented =brew install docker/tap/sbx= by hand. The cask links =sbx= from the signed =Sbx.app= and installs its shell completions. It was at 0.55.0 when added (<2026-12-07 Mon>). Since =onActivation.upgrade= is off, upgrades are =brew upgrade --cask sbx=. The tap also has versioned casks (=sbx@0.55.0=) should we ever need to pin one.
+
+#+begin_src nix :noweb-ref homebrew-taps :noweb yes
+"docker/tap"
+#+end_src
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"docker/tap/sbx"
+#+end_src
+
+Homebrew only loads casks from a third-party tap once it's trusted, so =docker/tap= is also in the Makefile's =TRUSTED_TAPS=.
+
+***** No SSH agent in sandboxes
+
+*The default.* =ssh.agentForwardingEnabled= defaults to =true= ([[https://docs.docker.com/ai/sandboxes/configuration/settings/][settings reference]]: "Default: true"). We turn it off, so no sandbox can reach a host SSH agent.
+
+*Why.* Forwarding keeps the private keys on the host, but "sandboxed processes can ask the agent to use them". Our agent is 1Password's, which holds every key we have. A sandboxed agent could then authenticate to, or sign for, anything those keys open. Keeping that from it is the point of a sandbox.
+
+*What it costs.* With forwarding off, sandboxes can't use the agent "including for Git authentication and commit signing". Inside a sandbox, =git push= and =git pull= over SSH remotes fail, and SSH commit signing fails. Git over HTTPS with a token still works.
+
+sbx has no settings file we could declare. Overrides are written "through the local daemon" and persist across restarts, so this is a one-time command on each machine, run after the first switch that installs sbx:
+
+#+begin_src sh :eval no
+sbx settings set ssh.agentForwardingEnabled false
+sbx daemon restart
+#+end_src
+
+****** When a sandbox needs Git
+
+Two ways in, narrowest first.
+
+1. *HTTPS with a GitHub token (preferred).* The documented =github= secret "gives the agent access to the =gh= CLI inside the sandbox", without any SSH key. Use HTTPS remotes in the sandbox. This is all the agent needs for =git push= and =git pull= to GitHub. The trade-off is that the token reaches every GitHub repo it's scoped to, so give it the narrowest scope you can. Commits stay unsigned.
+
+   #+begin_src sh :eval no
+   sbx secret set github --command 'gh auth token'
+   #+end_src
+
+2. *Turn SSH forwarding on for a while.* There's no per-sandbox or per-run flag: neither =sbx run= nor =sbx create= has one. The setting is global and applies to every sandbox once the daemon restarts ("Restarting the daemon applies the change to existing forwarders"). By default sbx forwards whatever =SSH_AUTH_SOCK= the client has. Our 1Password agent is set through =IdentityAgent= in =~/.ssh/config=, so =SSH_AUTH_SOCK= may be unset. Name the socket explicitly:
+
+   #+begin_src sh :eval no
+   sbx settings set ssh.agentSocketPath "$HOME/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+   sbx settings set ssh.agentForwardingEnabled true
+   sbx daemon restart
+   # ...when done:
+   sbx settings set ssh.agentForwardingEnabled false
+   sbx daemon restart
+   #+end_src
+
+   The trade-off is that, while it's on, every sandbox can use every key in 1Password, not only the one the task needs. sbx can't scope forwarding to a single key. A separate agent socket holding one key would narrow it, but that's our inference, not documented sbx behaviour.
+
+*Does it need a restart?* The toggle needs only a daemon restart, not a new sandbox. Docker's docs don't say whether =sbx daemon restart= keeps running sandboxes, and the agent harness inside them, alive. Check this the first time with a throwaway sandbox before relying on it mid-task. Until then, assume the harness may have to start again. Route 1 avoids the question: set the =github= secret once, ahead of time, and nothing has to be toggled mid-task.
 
 **** UTM
 
@@ -5979,6 +6051,36 @@ We also install Herdr Desktop, the =herdr-app= cask. It's a separate product fro
 "herdr-app"
 #+end_src
 
+**** herdr-core
+
+Herdr Desktop runs every terminal in =herdr-core= and offers to install it with =curl | sh= when it can't find one. We package the release tarball instead ([[https://linear.app/asabina/issue/VID-770][VID-770]]). Desktop looks for the core on =PATH=, the login shell's =PATH=, =~/.local/bin=, Homebrew, mise, Nix and cargo, so the user profile is enough; =~/.config/herdr-app/settings.json= also takes a =core= path if that ever changes.
+
+The tarball holds a signed =Herdr Core.app= (=dev.herdr.core=, team 2W9652Q7QR) and the same binary bare. We ship the app untouched and point =bin/herdr-core= and =bin/hc= into it, which is how the official installer lays it out: macOS ties the core's network, microphone and folder grants to that signature. =dontFixup= keeps stdenv from stripping or re-signing the Mach-O.
+
+=hc update= refuses a copy in =/nix/store= and says to update it in the Nix configuration, so bumps go through here: set =version= and the =hash= from =https://releases.herdr.dev/core/latest.json= (=macos-aarch64=).
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(stdenvNoCC.mkDerivation rec {
+  pname = "herdr-core";
+  version = "0.1.23";
+  src = fetchurl {
+    url = "https://releases.herdr.dev/core/${version}/herdr-core-macos-aarch64.tar.gz";
+    hash = "sha256-QmJ8uTKNGBuAqqgvZOT0BP198S+fjHIyadcgjV6nbQk=";
+  };
+  # The tarball has several top-level entries.
+  sourceRoot = ".";
+  # Signed by Herdr: no strip, no patching, no re-signing.
+  dontFixup = true;
+  installPhase = ''
+    mkdir -p $out/libexec $out/bin
+    cp -R "Herdr Core.app" $out/libexec/
+    ln -s "$out/libexec/Herdr Core.app/Contents/MacOS/herdr-core" $out/bin/herdr-core
+    ln -s herdr-core $out/bin/hc
+  '';
+  meta.platforms = [ "aarch64-darwin" ];
+})
+#+end_src
+
 We track herdr's config in [[file:herdr/config.toml]] and symlink it into =~/.config/herdr/=. It's an out-of-store symlink, so herdr's own settings screen still writes to it, and those changes show up as a diff here. Its =window_title= puts the focused pane's title in the window's title bar. tmux sets that title to the session name (see =set-titles= in [[file:tmux.conf]]), and OpenRig names each seat's session after its address, so every OpenRig window shows its rig and seat ([[https://linear.app/asabina/issue/VID-753][VID-753]]).
 
 The file existed before we tracked it, so =force= lets home-manager replace it on the first switch. Its old content (onboarding off, the catppuccin theme) is carried over. OpenRig only writes its own private herdr config when this file is missing.
@@ -6000,8 +6102,8 @@ We never run =rig setup=. It would install herdr with =curl | sh= and append a b
 
 To bump OpenRig to a new version:
 1. Set =version= and the tarball =hash= (=nix store prefetch-file https://registry.npmjs.org/@openrig/cli/-/cli-<version>.tgz=).
-2. Regenerate the lockfile from the unpacked tarball with =npm install --package-lock-only --ignore-scripts --omit=dev= and copy it to =openrig/package-lock.json=.
-3. Set =npmDepsHash= to =lib.fakeHash=, build, and copy the hash from the =got:= line.
+2. Regenerate the lockfile from the unpacked tarball with =npm install --package-lock-only --ignore-scripts --omit=dev= and copy it to =openrig/package-lock.json=. Use npm 11 (=nix shell nixpkgs#nodejs_24=): from 0.7.29 on, npm 10 stops with =Cannot read properties of null (reading 'edgesOut')= on vitest's optional peer dependencies. The build itself stays on Node.js 22.
+3. Set =npmDepsHash= to =lib.fakeHash=, build, and copy the hash from the =got:= line. Or skip the build: =nix run nixpkgs#prefetch-npm-deps -- openrig/package-lock.json= prints the same hash.
 4. After =make nix-darwin-switch=, restart the OpenRig daemon following its [[https://github.com/mvschwarz/openrig/blob/main/skills/_canonical/core/openrig-upgrade/SKILL.md][upgrade procedure]]. =rig down= is not an upgrade step.
 
 The package also exposes the skills the OpenRig daemon would otherwise copy into =~/.claude/skills= under =share/openrig/skills=. [[file:claude/skills/]] links to them through the user profile, so Claude always sees the skills of the pinned version. The daemon leaves skill folders that it did not install alone.
@@ -6011,16 +6113,16 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 #+begin_src nix :noweb-ref home-darwin-packages
 ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
   pname = "openrig";
-  version = "0.7.20";
+  version = "0.7.29";
   src = fetchurl {
     url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-    hash = "sha256-T75azuL8UBTiWit6eyphLMipqSM0YphYUcLfcJVAkGc=";
+    hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
   };
   sourceRoot = "package";
   postPatch = ''
     cp ${./openrig/package-lock.json} package-lock.json
   '';
-  npmDepsHash = "sha256-ZmH4EX/DrIDDRpkh/eKgPv3NnG9zpqHYIbGUh1AjGgI=";
+  npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
   dontNpmBuild = true;
   # better-sqlite3 compiles its native module with node-gyp.
   nativeBuildInputs = [ python3 ];
