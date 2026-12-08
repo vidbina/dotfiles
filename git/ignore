@@ -3,6 +3,10 @@
 .dispatch-runs
 .worklog-project
 
+# OpenRig's per-repo files: local Claude notes and the rig's own state
+CLAUDE.local.md
+/.openrig/
+
 # Personal notes, never committed in any repo
 PERSONAL.md
 
