@@ -248,6 +248,7 @@ with lib;
       "kitty"
       "ghostty"
       "cmux"
+      "rex-app"
       "kap"
       "shottr"
       "drawio"
