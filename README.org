@@ -5848,8 +5848,10 @@ See [[https://www.npmjs.com/package/@anthropic-ai/claude-code][NPM]] or [[https:
 
 Installed via Homebrew cask rather than nixpkgs. Claude Code's release cadence (~90 versions between nixpkgs-unstable and upstream as of <2026-07-06 Sun>) makes nixpkgs impractical — features like model selection (Fable requires ≥2.1.170) ship weeks before nixpkgs catches up. Homebrew tracks upstream closely (91K installs/month) and the =claude-code= cask is maintained by the community.
 
+We use =claude-code@latest=, which follows Anthropic's =latest= release channel. The plain =claude-code= cask follows the =stable= channel, which lagged at 2.1.332 when =latest= was at 2.1.340 (<2026-12-09 Wed>). Both install =/opt/homebrew/bin/claude= and declare =conflicts_with= each other, so only one can be installed at a time.
+
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
-"claude-code"
+"claude-code@latest"
 #+end_src
 
 ***** Bun for Channels plugins
