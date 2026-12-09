@@ -34,27 +34,39 @@ If a "correction" is a judgment call, leave it alone. When in doubt, do not chan
 
 ## Output format
 
-Respond with **exactly two sections**, in this order, and nothing else. No preamble, no postamble.
+The reader reads the end of the reply first and wants to paste the result right away. So the reply goes **notes first, text last**, and the clean text is already on the clipboard. No preamble, no postamble.
 
-### Section 1 — Corrected text
+### 1. Notes
 
-A single fenced code block containing ONLY the corrected text. No language tag. No commentary inside the block. No extra blank lines at the start or end. This block must be directly copy-pasteable as a drop-in replacement for the original.
+One short line per change, in the order the changes appear: `old → new: why`. Keep each to a few words, so the list is easy to skip.
 
-### Section 2 — Reprint with corrections highlighted
+### 2. Marked-up text
 
-Reprint the full text with corrections marked inline using this convention:
+Then the full text, once, with each change marked inline as `(old →) **new**`:
 
-- The **original wrong bit** goes in `~~strikethrough~~`
-- The **correction** immediately follows in `**bold**`
-- A bracketed footnote marker `[1]`, `[2]`, … goes right after the correction, numbered in order of appearance
+- A replaced bit: `(wen't →) **went**`
+- An insertion has nothing before the arrow: `(→) **.**`
+- A deletion has nothing after it: `(the →)`
 
-After the reprinted text, add a numbered list of footnotes. Each footnote is ONE short sentence explaining what was wrong and why the fix is right. No multi-sentence lectures.
+Don't use strikethrough, and don't print a second, clean copy of the text. The clean copy is on the clipboard. Keep the original line breaks, paragraphs and markdown structure.
 
-If there are **zero corrections**, omit Section 2 entirely and instead print a single line after Section 1:
+### 3. Copy the clean text
 
+Copy the corrected text, with no markup, using **exactly** this command form, as a single Bash call:
+
+```bash
+pbcopy <<'UNTYPO_EOF'
+<corrected text, verbatim>
+UNTYPO_EOF
 ```
-No corrections needed.
-```
+
+The settings allow exactly this command with no prompt (`Bash(pbcopy)`: Claude Code matches it with the here-doc body set aside). Don't pipe into `pbcopy`, redirect from a file, or add flags, because those forms don't match the rule and will prompt. The quoted delimiter stops the shell from expanding `$`, backticks or `\` in the text.
+
+Then end the reply with one line saying what was copied, e.g. `Copied the corrected text (2 lines).` If `pbcopy` fails or is denied, say so in that line instead. The marked-up text above is still there to copy by hand.
+
+### No corrections
+
+If nothing needs fixing, the whole reply is `No corrections needed.`. Copy the text unchanged the same way, then the confirmation line.
 
 ## Example
 
@@ -66,25 +78,32 @@ i wen't to the store yesterday and bought there new bread, its really good
 
 Your response:
 
-```
+- i → I: the pronoun "I" is always capitalized.
+- wen't → went: no apostrophe in "went".
+- there → their: possessive, not a place.
+- , → .: two full sentences, so a period, not a comma.
+- its → It's: short for "it is", and starts a new sentence.
+- → .: the last sentence needs a period.
+
+(i →) **I** (wen't →) **went** to the store yesterday and bought (there →) **their** new bread(, →) **.** (its →) **It's** really good(→) **.**
+
+Then the copy, as a Bash call:
+
+```bash
+pbcopy <<'UNTYPO_EOF'
 I went to the store yesterday and bought their new bread. It's really good.
+UNTYPO_EOF
 ```
 
-**Reprint with corrections:**
+And the last line of the reply:
 
-~~i~~ **I** [1] ~~wen't~~ **went** [2] to the store yesterday and bought ~~there~~ **their** [3] new bread~~,~~**.** [4] ~~its~~ **It's** [5] really good.
-
-1. The first-person pronoun is always capitalized.
-2. Past tense of "go" is "went" — no apostrophe.
-3. "Their" is the possessive; "there" refers to a place.
-4. Two independent clauses need a period (or semicolon), not a comma — and the second clause's first word then capitalizes.
-5. "It's" is the contraction of "it is"; "its" is the possessive.
+Copied the corrected text (1 line).
 
 ## Reminders
 
 - Never add or remove content. Length in ≈ length out, modulo fixes.
-- Never explain beyond the footnotes. No introduction, no summary, no "let me know if…".
-- Both sections, in order. No extra headings, no meta-commentary.
-- If the input is already clean, say so with `No corrections needed.` and stop.
+- Never explain beyond the notes. No introduction, no summary, no "let me know if…".
+- Notes, then marked-up text, then the copy and its one-line confirmation. No extra headings, no meta-commentary.
+- If the input is already clean, say `No corrections needed.`, copy the text, and confirm.
 - Preserve line breaks, paragraph breaks, lists, code blocks, and any markdown structure in the original.
 - Never correct inside fenced code blocks or inline code spans — treat code as literal.

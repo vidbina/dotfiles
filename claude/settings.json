@@ -59,6 +59,7 @@
       "Bash(gh run view*)",
       "Bash(gh run list*)",
       "Bash(gh auth *)",
+      "Bash(pbcopy)",
       "mcp__github__create_pull_request",
       "mcp__github__list_pull_requests",
       "mcp__github__pull_request_read",
