@@ -59,5 +59,20 @@ check "$ADV" none "$(bash_payload 'herdr space list')"                          
 check "$DEV" none "$(bash_payload 'grep -rn screencapturekit-notes docs/')"         "other seat: word inside a longer name"
 
 echo
+echo "# Chimes (VID-767)"
+check "$OP"  none "$(bash_payload 'afplay /System/Library/Sounds/Hero.aiff')"        "operator: afplay Hero"
+check "$OP"  none "$(jq -cn '{tool_name: "PushNotification", tool_input: {}}')"     "operator: PushNotification"
+check "$DEV" deny "$(bash_payload 'afplay /System/Library/Sounds/Hero.aiff')"        "other seat: afplay"
+check "$DEV" deny "$(bash_payload 'make test && /usr/bin/afplay /System/Library/Sounds/Glass.aiff')" "other seat: afplay after &&"
+check "$DEV" deny "$(bash_payload 'say "build done"')"                              "other seat: say"
+check "$DEV" deny "$(bash_payload "osascript -e 'beep 2'")"                         "other seat: osascript beep"
+check "$DEV" deny "$(jq -cn '{tool_name: "PushNotification", tool_input: {}}')"     "other seat: PushNotification"
+check "$ADV" deny "$(bash_payload 'afplay /System/Library/Sounds/Hero.aiff')"        "advisor: afplay"
+check -      none "$(bash_payload 'afplay /System/Library/Sounds/Hero.aiff')"        "plain session: afplay"
+check -      none "$(jq -cn '{tool_name: "PushNotification", tool_input: {}}')"     "plain session: PushNotification"
+check "$DEV" none "$(bash_payload 'echo "they say it works"')"                      "other seat: say inside an argument"
+check "$DEV" none "$(bash_payload 'grep -rn afplay README.org')"                    "other seat: afplay as a search term"
+
+echo
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

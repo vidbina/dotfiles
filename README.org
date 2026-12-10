@@ -5912,6 +5912,7 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
 [[file:claude/hooks/seat-guard.sh]] is a global =PreToolUse= hook that decides which OpenRig seat may do what on this Mac. It reads the seat's name from =OPENRIG_SESSION_NAME=, which OpenRig sets when it launches the seat's Claude process. A tool call can't change that variable for its own session.
 
 - *Screenshots* (VID-799): =advisor-lead@kernel= gets a permission prompt for every capture, which the owner answers from their phone. Every other session is refused without a prompt, including the owner's plain sessions that aren't OpenRig seats. A hook =deny= holds in every permission mode, =bypassPermissions= included.
+- *Chimes* (VID-767): only =operator-agent@kernel= may chime. Every other seat is refused when it runs =afplay= or =say= (or an =osascript= beep or say) and when it calls the =PushNotification= tool, and is told to flag owner blocks with a queue row to =operator-agent@kernel= or in its own pane. The owner's plain sessions (no =OPENRIG_SESSION_NAME=) may still chime, since a chime there is the owner's own.
 
 =settings.json= calls the script by its path in the main checkout, so both go live on the same =git pull=, with no switch. [[file:claude/hooks/test-seat-guard.sh]] runs the guard against fixture payloads.
 

@@ -113,7 +113,7 @@
         ]
       },
       {
-        "matcher": "Bash|mcp__.*",
+        "matcher": "Bash|PushNotification|mcp__.*",
         "hooks": [
           {
             "type": "command",
