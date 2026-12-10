@@ -111,6 +111,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/Users/vidbina/Code/vidbina/dotfiles/claude/hooks/seat-guard.sh",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "SessionStart": [
