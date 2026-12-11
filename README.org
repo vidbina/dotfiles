@@ -3014,6 +3014,20 @@ Native macOS app built on Ghostty. Vertical tabs, notification rings when agents
 
 Just trying this because Theo won't stop switching tools and I have some spare time to try out some stuff. https://www.youtube.com/watch?v=EUE8N6mqtGg
 
+**** Rex
+
+https://www.superlogical.com/rex
+
+Superlogical's terminal, built on libghostty. Sessions live on a local Rex server, which on macOS listens only on a Unix socket.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"rex-app"
+#+end_src
+
+The cask is =rex-app=. The =rex= formula is Rexify, an unrelated remote-execution tool, and =rex-app@snapshot= is the snapshot channel.
+
+Don't run =rex skill setup=. It writes =~/.claude/skills/rex= and merges a hook into =~/.claude/settings.json=, and both are links into this repo. If we want the hook, add it to =claude/settings.json= in a PR.
+
 *** Window Management
 
 **** JankyBorders
