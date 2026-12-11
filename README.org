@@ -6137,6 +6137,14 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 })
 #+end_src
 
+A new team for a repo starts from the standard template in [[file:openrig/rigs/standard/]]: a lead, a builder and a researcher, plus an optional reviewer, publisher or designer, each with its permission rules written out. The generator writes the spec to =~/.openrig/workspace/<team>/= and validates it; it starts nothing.
+
+#+begin_example
+openrig/rigs/standard/new-team <team> <repo> [--with reviewer,publisher,designer] && rig up ~/.openrig/workspace/<team>/rig.yaml
+#+end_example
+
+It prints the two steps a spec can't carry: the lead's entry in the lead-refuse policy (VID-791) and the display names.
+
 The user profile only links the =share/= folders listed in =environment.pathsToLink=, so that list includes =/share/openrig= for the skill links above to resolve.
 
 **** rignap

@@ -1,0 +1,46 @@
+# Standard team
+
+A lead, a builder and a researcher working on one repo, sometimes with a
+reviewer, a publisher or a designer. Generated from the dotfiles template
+(`openrig/rigs/standard`, VID-800); change the template, not this copy.
+
+## How work moves
+
+1. **lead** takes the owner's request, finds or files its Linear issue and
+   routes the work as queue rows. It runs nothing that raises a permission
+   prompt.
+2. **builder** changes the repo on a branch and commits.
+3. **researcher** answers questions from the open web, writes notes only in
+   its own folder and posts findings to the issue as comments.
+4. Add-ons, when present: **reviewer** reads diffs and PRs and reports;
+   **publisher** publishes artifact pages the owner signed off; **designer**
+   works on the design side of the repo.
+
+## Fleet rules every seat follows
+
+- **Leads delegate prompt-raising work.** A lead never waits at an approval
+  prompt. Web reading goes to the researcher; shell and file work to the
+  builder. A worker that hits a prompt it lacks permission for notes it and
+  carries on.
+- **Only operator-agent@kernel chimes.** When you need the owner's hands
+  (Touch ID, a console step, a decision), say so in a queue row to
+  operator-agent@kernel or in your own pane. Never play sounds (`afplay`,
+  `say`) and never loop notifications.
+- **LinkedIn and other no-automation sites:** only with the owner's OK for
+  that task, a handful of profiles, slowly. Otherwise use other sources.
+- **Display names are `<role>@<team>`.** Seat addresses stay
+  `dev-<role>@<team>`; the operator applies the short names.
+- **Research seats comment, they don't edit issues.** The researcher posts
+  with `/comment`; issue edits, documents and labels are the lead's.
+- **Fresh seats at natural boundaries.** When you ship a PR or close an
+  issue, write what the next occupant needs (LEARNED.md, the issue thread,
+  your queue rows) and tell the lead you're ready for a fresh start.
+- **Never dump environment values.** Read one named variable if you must;
+  never run `env` or a bare `printenv`.
+
+## Rules
+
+- Every change belongs to a Linear issue. Findings and decisions go into its
+  threads with `/comment`.
+- Work on a branch. Merging is the owner's.
+- Keep the owner's view short: one question per decision, with the evidence.
