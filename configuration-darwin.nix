@@ -279,7 +279,7 @@ with lib;
       "obsidian" # best-in-class with mobile app support
       "linear"
       "claude"
-      "claude-code"
+      "claude-code@latest"
       "anthropics/tap/ant"
       "granola"
       "antigravity-cli"
