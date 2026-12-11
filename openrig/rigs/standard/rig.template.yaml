@@ -1,0 +1,433 @@
+# Standard team template (VID-800). Not a spec on its own: `new-team` fills it in.
+#   {{TEAM}}      rig name; seats become dev-<role>@{{TEAM}}
+#   {{REPO}}      the team's repo, absolute
+#   {{ROOT}}      ~/.openrig/workspace/{{TEAM}}, where the filled-in spec lives
+#   {{AGENTS}}    this folder's agents/, absolute
+# {{REPO}} and {{ROOT}} start with "/", so "Read(/{{REPO}}/**)" becomes an absolute
+# "Read(//Users/…/**)" rule; a single "/" would anchor at the settings source.
+# Lines between "# >>> addon:<name>" and "# <<< addon:<name>" are kept only when
+# that add-on is asked for. Every rule is written out per seat; none is inherited.
+version: "0.2"
+name: {{TEAM}}
+summary: >
+  Standard team for {{REPO}}. The lead talks to the owner and routes work; the
+  builder changes the repo; the researcher reads the open web and writes only
+  to its own folder.
+
+culture_file: CULTURE.md
+
+env:
+  DEVENV_TUI: "false"
+
+pods:
+  - id: dev
+    label: Team
+    members:
+      - id: lead
+        agent_ref: "path:{{AGENTS}}/lead"
+        runtime: claude-code
+        profile: default
+        cwd: "{{REPO}}"
+        claude_permissions:
+          allow:
+            - "Bash(git status)"
+            - "Bash(git status *)"
+            - "Bash(git log *)"
+            - "Bash(git diff *)"
+            - "Bash(git show *)"
+            - "Bash(gh pr view)"
+            - "Bash(gh pr view *)"
+            - "Bash(gh pr list *)"
+            - "Bash(gh pr checks *)"
+            - "Bash(gh pr diff *)"
+            - "Bash(gh run list *)"
+            - "Bash(gh run view *)"
+            - "Bash(gh issue view *)"
+            - "Bash(herdr status *)"
+            - "Bash(herdr session list *)"
+            - "Bash(herdr workspace list *)"
+            - "Bash(herdr tab list *)"
+            - "Bash(herdr agent list *)"
+            - "Bash(herdr pane list *)"
+            - "Bash(herdr pane get *)"
+            - "Bash(herdr pane layout *)"
+            - "Bash(herdr pane read *)"
+            - "mcp__claude_ai_Linear__get_issue"
+            - "mcp__claude_ai_Linear__list_issues"
+            - "mcp__claude_ai_Linear__list_comments"
+            - "mcp__claude_ai_Linear__list_issue_statuses"
+            - "mcp__claude_ai_Linear__list_issue_labels"
+            - "mcp__claude_ai_Linear__get_project"
+            - "mcp__claude_ai_Linear__list_projects"
+            - "mcp__claude_ai_Linear__list_teams"
+            - "mcp__claude_ai_Linear__save_comment"
+            - "mcp__claude_ai_Linear__save_issue"
+          deny:
+            - "Edit"
+            - "Write"
+            - "NotebookEdit"
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(sudo *)"
+            - "Bash(gh pr merge *)"
+            - "Bash(git push --force *)"
+            - "Bash(git push -f *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+
+      - id: builder
+        agent_ref: "path:{{AGENTS}}/builder"
+        runtime: claude-code
+        profile: default
+        cwd: "{{REPO}}"
+        claude_permissions:
+          allow:
+            - "Bash(git status)"
+            - "Bash(git status *)"
+            - "Bash(git diff *)"
+            - "Bash(git log *)"
+            - "Bash(git show *)"
+            - "Bash(git add *)"
+            - "Bash(git switch *)"
+            - "Bash(git fetch *)"
+            - "Bash(gh pr view)"
+            - "Bash(gh pr view *)"
+            - "Bash(gh pr list *)"
+            - "Bash(gh pr diff *)"
+            - "Bash(gh pr checks *)"
+            - "Bash(gh issue view *)"
+            - "Bash(jq *)"
+          deny:
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(curl *)"
+            - "Bash(wget *)"
+            - "Bash(sudo *)"
+            - "Bash(git push)"
+            - "Bash(git push *)"
+            - "Bash(git mpush *)"
+            - "Bash(git -C * push *)"
+            - "Bash(gh pr merge *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+
+      - id: researcher
+        agent_ref: "path:{{AGENTS}}/researcher"
+        runtime: claude-code
+        profile: default
+        # Its own folder, never the repo: acceptEdits auto-approves writes in the cwd.
+        cwd: "research"
+        claude_permissions:
+          allow:
+            - "WebSearch"
+            - "WebFetch"
+            - "mcp__exa__web_search_exa"
+            - "mcp__exa__web_fetch_exa"
+            - "Read(/{{REPO}}/**)"
+            - "Read(/{{ROOT}}/research/**)"
+            - "Write(/{{ROOT}}/research/**)"
+            - "Edit(/{{ROOT}}/research/**)"
+            - "mcp__claude_ai_Linear__get_issue"
+            - "mcp__claude_ai_Linear__list_issues"
+            - "mcp__claude_ai_Linear__list_comments"
+            - "mcp__claude_ai_Linear__extract_images"
+            - "mcp__claude_ai_Linear__save_comment"
+          deny:
+            - "mcp__claude_ai_Gmail"
+            - "mcp__claude_ai_Google_Drive"
+            - "mcp__claude_ai_Google_Calendar"
+            - "mcp__claude_ai_Google_Docs"
+            - "mcp__claude_ai_Google_Sheets"
+            - "mcp__claude_ai_Google_Slides"
+            - "mcp__claude_ai_Slack"
+            - "mcp__claude_ai_Spinnable_ID"
+            - "mcp__claude_ai_Twenty"
+            - "mcp__claude_ai_Notion"
+            - "mcp__claude_ai_Granola"
+            - "mcp__claude_ai_Fibery"
+            - "mcp__claude_ai_Claude_Docs"
+            - "mcp__posthog"
+            - "mcp__plugin_figma_figma"
+            - "mcp__mobbin"
+            - "mcp__github"
+            - "mcp__claude-in-chrome"
+            - "ReadMcpResourceTool"
+            - "ListMcpResourcesTool"
+            - "ReadMcpResourceDirTool"
+            - "Artifact"
+            - "ArtifactComments"
+            - "ArtifactData"
+            - "mcp__claude_ai_Linear__save_issue"
+            - "mcp__claude_ai_Linear__save_document"
+            - "mcp__claude_ai_Linear__delete_comment"
+            - "mcp__claude_ai_Linear__share_issue"
+            - "mcp__claude_ai_Linear__share_document"
+            - "mcp__claude_ai_Linear__save_project"
+            - "mcp__claude_ai_Linear__save_milestone"
+            - "mcp__claude_ai_Linear__save_initiative"
+            - "mcp__claude_ai_Linear__save_status_update"
+            - "mcp__claude_ai_Linear__save_release"
+            - "mcp__claude_ai_Linear__save_release_note"
+            - "mcp__claude_ai_Linear__save_customer"
+            - "mcp__claude_ai_Linear__save_customer_need"
+            - "mcp__claude_ai_Linear__save_issue_label"
+            - "mcp__claude_ai_Linear__create_issue_label"
+            - "mcp__claude_ai_Linear__save_project_label"
+            - "mcp__claude_ai_Linear__save_initiative_label"
+            - "mcp__claude_ai_Linear__save_home_pin"
+            - "mcp__claude_ai_Linear__save_home_section"
+            - "mcp__claude_ai_Linear__create_initiative_label"
+            - "mcp__claude_ai_Linear__create_attachment"
+            - "mcp__claude_ai_Linear__create_attachment_from_upload"
+            - "mcp__claude_ai_Linear__prepare_attachment_upload"
+            - "mcp__claude_ai_Linear__prepare_file_upload"
+            - "mcp__claude_ai_Linear__delete_attachment"
+            - "mcp__claude_ai_Linear__delete_customer"
+            - "mcp__claude_ai_Linear__delete_customer_need"
+            - "mcp__claude_ai_Linear__delete_status_update"
+            - "mcp__claude_ai_Linear__delete_home_resource"
+            - "mcp__claude_ai_Linear__merge_diff"
+            - "mcp__claude_ai_Linear__update_diff"
+            - "mcp__claude_ai_Linear__submit_diff_review"
+            - "mcp__claude_ai_Linear__save_diff_comment"
+            - "mcp__claude_ai_Linear__delete_diff_comment"
+            - "mcp__claude_ai_Linear__resolve_diff_thread"
+            - "mcp__claude_ai_Linear__retire_issue_label"
+            - "mcp__claude_ai_Linear__retire_project_label"
+            - "mcp__claude_ai_Linear__retire_initiative_label"
+            - "mcp__claude_ai_Linear__restore_issue_label"
+            - "mcp__claude_ai_Linear__restore_project_label"
+            - "mcp__claude_ai_Linear__restore_initiative_label"
+            - "mcp__claude_ai_Linear__unshare_issue"
+            - "mcp__claude_ai_Linear__unshare_document"
+            - "mcp__claude_ai_Linear__mark_notification"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(op *)"
+            - "Bash(security *)"
+            - "Bash(sudo *)"
+            - "Bash(curl *)"
+            - "Bash(wget *)"
+            - "Bash(git add *)"
+            - "Bash(git commit *)"
+            - "Bash(git mcommit *)"
+            - "Bash(git push)"
+            - "Bash(git push *)"
+            - "Bash(git -C * add *)"
+            - "Bash(git -C * commit *)"
+            - "Bash(git -C * mcommit *)"
+            - "Bash(git -C * push *)"
+            - "Bash(gh *)"
+            - "Bash(open *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+            - "Bash(herdr pane send-text *)"
+            - "Bash(herdr pane send-keys *)"
+            - "Bash(herdr pane run *)"
+
+# >>> addon:reviewer
+      - id: reviewer
+        agent_ref: "path:{{AGENTS}}/reviewer"
+        runtime: claude-code
+        profile: default
+        cwd: "{{REPO}}"
+        claude_permissions:
+          allow:
+            - "Bash(git status)"
+            - "Bash(git status *)"
+            - "Bash(git diff *)"
+            - "Bash(git log *)"
+            - "Bash(git show *)"
+            - "Bash(gh pr view)"
+            - "Bash(gh pr view *)"
+            - "Bash(gh pr list *)"
+            - "Bash(gh pr diff *)"
+            - "Bash(gh pr checks *)"
+            - "Bash(gh run list *)"
+            - "Bash(gh run view *)"
+            - "Bash(gh issue view *)"
+            - "Bash(jq *)"
+          deny:
+            - "Edit"
+            - "Write"
+            - "NotebookEdit"
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(sudo *)"
+            - "Bash(git commit *)"
+            - "Bash(git mcommit *)"
+            - "Bash(git push)"
+            - "Bash(git push *)"
+            - "Bash(git mpush *)"
+            - "Bash(gh pr merge *)"
+            - "Bash(gh api -X *)"
+            - "Bash(gh api * -X *)"
+            - "Bash(gh api --method *)"
+            - "Bash(gh api * --method *)"
+            - "Bash(gh api -f *)"
+            - "Bash(gh api * -f *)"
+            - "Bash(gh api -F *)"
+            - "Bash(gh api * -F *)"
+            - "Bash(gh api --field *)"
+            - "Bash(gh api * --field *)"
+            - "Bash(gh api --raw-field *)"
+            - "Bash(gh api * --raw-field *)"
+            - "Bash(gh api --input *)"
+            - "Bash(gh api * --input *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+# <<< addon:reviewer
+
+# >>> addon:publisher
+      - id: publisher
+        agent_ref: "path:{{AGENTS}}/publisher"
+        runtime: claude-code
+        profile: default
+        # Its own folder: it publishes only what is copied in here.
+        cwd: "publish"
+        claude_permissions:
+          allow:
+            - "Read(/{{ROOT}}/publish/**)"
+            - "Write(/{{ROOT}}/publish/**)"
+            - "Edit(/{{ROOT}}/publish/**)"
+            - "Bash(ls)"
+            - "Bash(ls *)"
+            - "mcp__claude_ai_Linear__get_issue"
+            - "mcp__claude_ai_Linear__list_issues"
+            - "mcp__claude_ai_Linear__list_comments"
+            - "mcp__claude-artifacts__publish_files"
+            - "mcp__claude-artifacts__publish_version"
+            - "mcp__claude-artifacts__edit_version"
+            - "mcp__claude-artifacts__get_artifact"
+            - "mcp__claude-artifacts__read_artifact"
+            - "mcp__claude-artifacts__list_artifacts"
+            - "mcp__claude-artifacts__guide"
+          deny:
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
+            - "mcp__claude_ai_Gmail"
+            - "mcp__claude_ai_Google_Drive"
+            - "mcp__claude_ai_Google_Calendar"
+            - "mcp__claude_ai_Google_Docs"
+            - "mcp__claude_ai_Google_Sheets"
+            - "mcp__claude_ai_Google_Slides"
+            - "mcp__claude_ai_Slack"
+            - "mcp__claude_ai_Spinnable_ID"
+            - "mcp__claude_ai_Twenty"
+            - "mcp__claude_ai_Notion"
+            - "mcp__claude_ai_Granola"
+            - "mcp__claude_ai_Fibery"
+            - "mcp__claude_ai_Claude_Docs"
+            - "mcp__posthog"
+            - "mcp__plugin_figma_figma"
+            - "mcp__mobbin"
+            - "mcp__github"
+            - "ReadMcpResourceTool"
+            - "ListMcpResourcesTool"
+            - "ReadMcpResourceDirTool"
+            - "mcp__claude-artifacts__delete_artifact"
+            - "mcp__claude_ai_Linear__save_issue"
+            - "mcp__claude_ai_Linear__save_comment"
+            - "mcp__claude_ai_Linear__save_document"
+            - "mcp__claude_ai_Linear__delete_comment"
+            - "mcp__claude_ai_Linear__share_issue"
+            - "mcp__claude_ai_Linear__share_document"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(open *)"
+            - "Bash(op *)"
+            - "Bash(security *)"
+            - "Bash(sudo *)"
+            - "Bash(curl *)"
+            - "Bash(wget *)"
+            - "Bash(git push)"
+            - "Bash(git push *)"
+            - "Bash(git -C * push *)"
+            - "Bash(gh *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+# <<< addon:publisher
+
+# >>> addon:designer
+      - id: designer
+        agent_ref: "path:{{AGENTS}}/designer"
+        runtime: claude-code
+        profile: default
+        cwd: "{{REPO}}"
+        claude_permissions:
+          allow:
+            - "Bash(git status)"
+            - "Bash(git status *)"
+            - "Bash(git diff *)"
+            - "Bash(git log *)"
+            - "Bash(git show *)"
+            - "Bash(gh pr view)"
+            - "Bash(gh pr view *)"
+            - "Bash(gh pr diff *)"
+            - "Bash(gh pr checks *)"
+            - "Bash(gh pr list *)"
+            - "Bash(gh issue view *)"
+            - "Bash(jq *)"
+          deny:
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"
+            - "Bash(sudo *)"
+            - "Bash(git push)"
+            - "Bash(git push *)"
+            - "Bash(git mpush *)"
+            - "Bash(gh pr merge *)"
+            - "Bash(rig terminal *)"
+            - "Bash(herdr workspace close *)"
+# <<< addon:designer
+    edges:
+      - kind: delegates_to
+        from: lead
+        to: builder
+      - kind: delegates_to
+        from: lead
+        to: researcher
+# >>> addon:reviewer
+      - kind: delegates_to
+        from: lead
+        to: reviewer
+# <<< addon:reviewer
+# >>> addon:publisher
+      - kind: delegates_to
+        from: lead
+        to: publisher
+# <<< addon:publisher
+# >>> addon:designer
+      - kind: delegates_to
+        from: lead
+        to: designer
+# <<< addon:designer
+
+edges: []
