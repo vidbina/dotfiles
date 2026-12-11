@@ -5926,6 +5926,49 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
 Pay attention to what ends up making its way to =~/.claude/settings.json= as you don't ever want secrets to make it into this repo.
 #+end_quote
 
+***** Machine-wide sandbox (managed settings)
+
+An allow rule such as =Bash(.github/scripts/domcheck *)= trusts whatever the script holds when it runs. A seat that can edit the script can change it and then run it without asking ([[https://linear.app/asabina/issue/VID-751/decide-how-to-confine-agent-seats-and-project-scripts-to-their-own][VID-751]]). Only a limit that the seat can't lift closes that, so we turn on Claude Code's [[https://code.claude.com/docs/en/sandboxing][Bash sandbox]] for every session on this machine through a [[https://code.claude.com/docs/en/managed-settings][managed settings file]].
+
+The policy lives in [[file:claude/managed-settings.json]]. Activation copies it from the store to =/Library/Application Support/ClaudeCode/managed-settings.json=, owned by root and read-only for everyone else. Managed settings override every other settings layer, and no seat can write that path. We copy rather than link: a link that leads out of the system directory still works, but =/status= then warns about it. =~/.claude/settings.json= can't hold the policy, because it links into this repo, which seats can edit.
+
+What the policy does, key by key ([[https://code.claude.com/docs/en/settings-reference][settings reference]]):
+
+- =sandbox.enabled= and =failIfUnavailable= :: run every Bash command in the sandbox, and refuse to run at all when the sandbox can't start rather than quietly running without it.
+- =allowUnsandboxedCommands: false= :: Claude Code ignores =dangerouslyDisableSandbox=, so a blocked command can't retry outside. Set in managed settings, this also makes the sandbox admin-required: a repository's =.claude/settings*.json= can no longer widen it.
+- =autoAllowBashIfSandboxed: false= :: the usual permission prompts stay as they are. Turning this on is a later step, once the trial shows the sandbox holds.
+- =permissions.deny= with =Edit(...)= :: blocks the Edit and Write tools, and Claude Code adds the same paths to the sandbox's write-deny list, so Bash can't write them either. It covers:
+  - the blog's =.github/scripts/= folder, all of it. =domcheck= loads =check-embeds.py=, and Python imports from the script's own folder first, so a planted =os.py= next to them would run too.
+  - the blog's =Makefile=, because =make preview= runs outside the sandbox (below).
+  - our own Claude settings, at both =~/.claude/settings.json= and the main checkout path it links to. The Edit tool runs outside the sandbox, and user settings may still add =excludedCommands= and other exceptions, so a seat could otherwise widen its own sandbox. That file now changes only through a PR and a pull.
+- =excludedCommands= :: every entry runs outside the sandbox with full access, so each is a hole we chose:
+  - =git fetch=, =git pull= and =git push= :: git over SSH fails inside the macOS sandbox. Each comes bare and with =*=, since =git push *= doesn't match a bare =git push=. =git -C …= and =git -c …= don't match and stay sandboxed.
+  - =make preview= :: exactly that, with no arguments, so nobody can pass extra =docker= flags. It runs =docker run=, which needs the Docker socket. Allowing the socket instead would let any sandboxed command drive Docker.
+  - =op whoami= and =op read *= :: for the trial. =op run= is left out on purpose, because it would start any command outside the sandbox.
+- =filesystem.allowWrite= :: =~/.cache/nix=, where the nix client keeps its evaluation cache. The working folder and =$TMPDIR= are writable already.
+- =network.allowManagedDomainsOnly= :: only the domains listed here are reachable, and others are blocked without a prompt. Domains added in user or project settings are ignored.
+- =network.allowLocalBinding= :: lets sandboxed commands reach =localhost=, which the =rig= CLI needs for its daemon and =domcheck= needs for the preview on port 4000.
+- =network.allowUnixSockets= :: the nix daemon socket, so =nix build= and =nix develop= work, and the 1Password SSH agent socket, so git can sign commits.
+
+Hooks, MCP servers, the status line and the Read, Edit and Write tools all run outside the sandbox. They follow permission rules instead.
+
+#+begin_src nix :noweb-ref darwin-system
+activationScripts.extraActivation.text = lib.mkAfter ''
+  echo "installing the Claude Code managed settings..." >&2
+  /bin/mkdir -p "/Library/Application Support/ClaudeCode"
+  /usr/sbin/chown root:wheel "/Library/Application Support/ClaudeCode"
+  /bin/chmod 0755 "/Library/Application Support/ClaudeCode"
+  /usr/bin/install -o root -g wheel -m 0644 ${./claude/managed-settings.json} \
+    "/Library/Application Support/ClaudeCode/managed-settings.json"
+'';
+#+end_src
+
+To roll back, remove this block and switch, then delete the installed file by hand. Activation copies the file but never removes it:
+
+#+begin_src bash :eval no
+sudo rm "/Library/Application Support/ClaudeCode/managed-settings.json"
+#+end_src
+
 *** OpenCode
 
 [[https://github.com/anomalyco/opencode][OpenCode]] is an alternative AI coding agent. Its config lives at =~/.config/opencode/=. We track the config and plugins in =opencode/= and symlink them into place, following the same pattern as Claude Code.
