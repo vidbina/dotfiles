@@ -1,15 +1,18 @@
 #!/usr/bin/python3 -I
 """Write a standard team's rig spec from rig.template.yaml (VID-800).
 
-    new-team <team> <repo> [--with reviewer,publisher,designer] [--root DIR] [--force]
+    new-team <team> <repo> [--with reviewer,publisher,designer]
+             [--run "flutter test" ...] [--root DIR] [--force]
 
 Writes <root>/rig.yaml (default root: ~/.openrig/workspace/<team>), copies
 CULTURE.md beside it, makes the researcher's research/ folder (and publish/
 for a publisher), and runs `rig spec validate`. It launches nothing: start the
 team with the `rig up` line it prints.
+
+Each --run lets the builder run that command (with or without arguments)
+without a prompt; use the form the repo itself uses, e.g. "flutter test".
 """
 import argparse
-import json
 import re
 import shutil
 import subprocess
@@ -18,7 +21,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ADDONS = ("reviewer", "publisher", "designer")
+INTERNAL = ("runner",)  # switched on by --run, not --with
 TEAM_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+RUN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*( [A-Za-z0-9][A-Za-z0-9._/=-]*)*$")
 MARK_RE = re.compile(r"^# (>>>|<<<) addon:([a-z]+)\s*$")
 
 
@@ -28,7 +33,7 @@ def fill(template, values, chosen):
         mark = MARK_RE.match(line)
         if mark:
             edge, name = mark.groups()
-            if name not in ADDONS:
+            if name not in ADDONS + INTERNAL:
                 sys.exit(f"template names an unknown add-on: {name}")
             if edge == ">>>" and name not in chosen:
                 skipping = name
@@ -53,6 +58,8 @@ def main():
     ap.add_argument("team", help="rig name; seats become dev-<role>@<team>")
     ap.add_argument("repo", help="the team's repo (an existing folder)")
     ap.add_argument("--with", dest="addons", default="", help="comma-separated add-ons: " + ", ".join(ADDONS))
+    ap.add_argument("--run", action="append", default=[], metavar="CMD",
+                    help='a command the builder may run without a prompt, e.g. "flutter test"; repeatable')
     ap.add_argument("--root", help="where to write the spec (default ~/.openrig/workspace/<team>)")
     ap.add_argument("--force", action="store_true", help="overwrite an existing rig.yaml")
     args = ap.parse_args()
@@ -75,7 +82,18 @@ def main():
     if spec.exists() and not args.force:
         sys.exit(f"{spec} exists; pass --force to overwrite it")
 
-    values = {"TEAM": args.team, "REPO": str(repo), "ROOT": str(root), "AGENTS": str(HERE / "agents")}
+    runs = [" ".join(r.split()) for r in args.run]
+    bad = [r for r in runs if not RUN_RE.match(r)]
+    if bad:
+        sys.exit(f"--run takes a plain command and subcommand, no shell syntax: {bad}")
+    if runs:
+        chosen.append("runner")
+    runner_allow = "\n".join(
+        f'            - "Bash({r})"\n            - "Bash({r} *)"' for r in runs
+    )
+
+    values = {"TEAM": args.team, "REPO": str(repo), "ROOT": str(root), "AGENTS": str(HERE / "agents"),
+              "RUNNER_ALLOW": runner_allow}
     text = fill((HERE / "rig.template.yaml").read_text(encoding="utf-8"), values, chosen)
 
     root.mkdir(parents=True, exist_ok=True)
@@ -94,14 +112,15 @@ def main():
     else:
         print("rig not on PATH: run `rig spec validate` yourself")
 
-    lead = f"dev-lead@{args.team}"
-    route = {"research": f"dev-researcher@{args.team}", "worker": f"dev-builder@{args.team}"}
     print()
     print("Next (nothing has started):")
     print(f"  1. Start the team:   rig up {spec}")
-    print(f"  2. Lead-refuse (VID-791): add to ~/.openrig/policy/lead-refuse.json under \"leads\":")
-    print(f"       {json.dumps(lead)}: {json.dumps(route)}")
-    print(f"     and wire the hook in {repo}/.claude/settings.local.json (git-ignored there).")
+    print("  2. Lead-refuse (VID-791) uses one shared rule for every standard team, owned by")
+    print("     operator-agent in ~/.openrig/policy; this script adds no per-team entry. The rule")
+    print("     matches a seat named dev-lead@<team> and routes web or research work to")
+    print("     dev-researcher@<team> and shell, build or file work to dev-builder@<team>.")
+    print(f"     For this team: dev-lead@{args.team} -> dev-researcher@{args.team}, dev-builder@{args.team}.")
+    print(f"     The hook is wired per lead cwd: {repo}/.claude/settings.local.json (git-ignored there).")
     print("  3. The operator applies the <role>@<team> display names.")
     return 0
 

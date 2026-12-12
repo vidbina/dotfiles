@@ -3,6 +3,7 @@
 #   {{REPO}}      the team's repo, absolute
 #   {{ROOT}}      ~/.openrig/workspace/{{TEAM}}, where the filled-in spec lives
 #   {{AGENTS}}    this folder's agents/, absolute
+#   {{RUNNER_ALLOW}}  the builder's allow lines for each --run command (addon:runner)
 # {{REPO}} and {{ROOT}} start with "/", so "Read(/{{REPO}}/**)" becomes an absolute
 # "Read(//Users/…/**)" rule; a single "/" would anchor at the settings source.
 # Lines between "# >>> addon:<name>" and "# <<< addon:<name>" are kept only when
@@ -94,8 +95,13 @@ pods:
             - "Bash(git log *)"
             - "Bash(git show *)"
             - "Bash(git add *)"
+            - "Bash(git commit *)"
             - "Bash(git switch *)"
             - "Bash(git fetch *)"
+            # Branches only, by name: "git push -u origin <branch>". Main and force are denied below.
+            - "Bash(git push origin *)"
+            - "Bash(git push -u origin *)"
+            - "Bash(gh pr create --draft *)"
             - "Bash(gh pr view)"
             - "Bash(gh pr view *)"
             - "Bash(gh pr list *)"
@@ -103,6 +109,12 @@ pods:
             - "Bash(gh pr checks *)"
             - "Bash(gh issue view *)"
             - "Bash(jq *)"
+            - "mcp__claude_ai_Linear__get_issue"
+            - "mcp__claude_ai_Linear__list_comments"
+            - "mcp__claude_ai_Linear__save_comment"
+# >>> addon:runner
+{{RUNNER_ALLOW}}
+# <<< addon:runner
           deny:
             - "WebSearch"
             - "WebFetch"
@@ -115,11 +127,32 @@ pods:
             - "Bash(curl *)"
             - "Bash(wget *)"
             - "Bash(sudo *)"
-            - "Bash(git push)"
-            - "Bash(git push *)"
+            - "Bash(git push --force *)"
+            - "Bash(git push * --force *)"
+            - "Bash(git push * --force)"
+            - "Bash(git push --force-with-lease *)"
+            - "Bash(git push * --force-with-lease*)"
+            - "Bash(git push -f *)"
+            - "Bash(git push * -f *)"
+            - "Bash(git push * -f)"
+            - "Bash(git push *+*)"
+            - "Bash(git push * main)"
+            - "Bash(git push * main *)"
+            - "Bash(git push *:main)"
+            - "Bash(git push *:main *)"
+            - "Bash(git push * master)"
+            - "Bash(git push *:master)"
+            - "Bash(git push --mirror *)"
+            - "Bash(git push --all *)"
+            - "Bash(git push --delete *)"
+            - "Bash(git push * --delete *)"
             - "Bash(git mpush *)"
             - "Bash(git -C * push *)"
             - "Bash(gh pr merge *)"
+            - "Bash(gh pr ready *)"
+            - "mcp__github__merge_pull_request"
+            - "mcp__github__push_files"
+            - "mcp__github__create_or_update_file"
             - "Bash(rig terminal *)"
             - "Bash(herdr workspace close *)"
 
@@ -260,6 +293,9 @@ pods:
             - "Bash(gh run view *)"
             - "Bash(gh issue view *)"
             - "Bash(jq *)"
+            - "mcp__claude_ai_Linear__get_issue"
+            - "mcp__claude_ai_Linear__list_comments"
+            - "mcp__claude_ai_Linear__save_comment"
           deny:
             - "Edit"
             - "Write"
