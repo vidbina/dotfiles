@@ -19,6 +19,8 @@ culture_file: CULTURE.md
 
 env:
   DEVENV_TUI: "false"
+  # VID-802: faint suggestion text in an idle seat's prompt reads as a draft and holds deliveries.
+  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false"
 
 pods:
   - id: dev
