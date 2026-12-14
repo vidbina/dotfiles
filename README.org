@@ -1072,6 +1072,7 @@ programs.direnv = {
 
 programs.tmux = {
   enable = true;
+  focusEvents = true; # VID-804: herdr re-fits seat panes on client-focus-in
   extraConfig = builtins.readFile (./. + "/tmux.conf");
 };
 #+end_src
@@ -1410,9 +1411,12 @@ On Darwin, we install tmux into our home-manager setup with the same config. Age
 
 Scrolling a seat back with the mouse wheel puts its pane in copy mode, where tmux would read each typed key as a vi command. [[file:tmux.conf]] binds =i= and =a= in copy-mode-vi to leave copy mode, as for insert mode in vim, so we can type to Claude again ([[https://linear.app/asabina/issue/VID-742][VID-742]]). Both keys are unbound in stock tmux, and =q= or scrolling back to the bottom still leave copy mode too. The leaving key itself is not typed into the pane.
 
+herdr fits a seat's tmux window to its tile when the tile gains focus, through tmux's =client-focus-in= hook. tmux only fires that hook with =focus-events= on, and home-manager leaves it off, so we turn it on ([[https://linear.app/asabina/issue/VID-804][VID-804]]).
+
 #+begin_src nix :noweb-ref home-darwin
 programs.tmux = {
   enable = true;
+  focusEvents = true;
   extraConfig = builtins.readFile (./. + "/tmux.conf");
 };
 #+end_src
