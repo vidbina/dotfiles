@@ -6143,7 +6143,7 @@ A new team for a repo starts from the standard template in [[file:openrig/rigs/s
 openrig/rigs/standard/new-team <team> <repo> [--with reviewer,publisher,designer] [--run "flutter test" ...] && rig up ~/.openrig/workspace/<team>/rig.yaml
 #+end_example
 
-Each =--run= lets the builder run that repo command without a prompt. The builder pushes branches and opens draft PRs; push to main, force-push and merge are denied. It prints the two steps a spec can't carry: the shared lead-refuse rule (VID-791) that routes =dev-lead@<team>= to that team's researcher and builder, and the display names.
+Each =--run= lets the builder run that repo command without a prompt. The builder pushes branches by name and opens draft PRs, with =git push= or, since seats have no Touch ID for SSH, =git mpush= over HTTPS; push to main, force-push and merge are denied for both. It prints the two steps a spec can't carry: the shared lead-refuse rule (VID-791) that routes =dev-lead@<team>= to that team's researcher and builder, and the display names.
 
 The user profile only links the =share/= folders listed in =environment.pathsToLink=, so that list includes =/share/openrig= for the skill links above to resolve.
 
