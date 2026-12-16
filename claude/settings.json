@@ -117,7 +117,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/Users/vidbina/Code/vidbina/dotfiles/claude/hooks/seat-guard.sh",
+            "command": "python3 /Users/vidbina/Code/vidbina/dotfiles/claude/hooks/seat_guard.py",
             "timeout": 5
           }
         ]

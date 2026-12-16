@@ -1,0 +1,26 @@
+name: Hook Tests
+
+# Runs the tests for the Claude Code hooks in claude/hooks (VID-799, VID-798).
+# Every hook is a standard-library Python script with a test_*.py beside it,
+# so the runner's own python3 is enough: no installs, done in seconds.
+#
+# No paths filter: the job runs on every PR and push to main, so it always
+# reports and can be made a required status check without leaving PRs stuck.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hook-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run hook tests
+        run: python3 -m unittest discover -s claude/hooks -p 'test_*.py' -v
