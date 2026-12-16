@@ -454,6 +454,7 @@
   };
   programs.tmux = {
     enable = true;
+    focusEvents = true;
     extraConfig = builtins.readFile (./. + "/tmux.conf");
   };
   programs.vscode = {
