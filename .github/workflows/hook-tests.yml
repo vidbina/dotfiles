@@ -1,8 +1,10 @@
 name: Hook Tests
 
-# Runs the tests for the Claude Code hooks in claude/hooks (VID-799, VID-798).
-# Every hook is a standard-library Python script with a test_*.py beside it,
-# so the runner's own python3 is enough: no installs, done in seconds.
+# Runs the tests for the repo's standard-library Python scripts: the Claude
+# Code hooks in claude/hooks (VID-799, VID-798) and the switch helpers in
+# scripts (VID-806). Each script has a test_*.py beside it, so the runner's
+# own python3 is enough: no installs, done in seconds. Add a folder to TEST_DIRS
+# to cover it; a listed folder without tests is skipped.
 #
 # No paths filter: the job runs on every PR and push to main, so it always
 # reports and can be made a required status check without leaving PRs stuck.
@@ -19,8 +21,21 @@ concurrency:
 jobs:
   hook-tests:
     runs-on: ubuntu-latest
+    env:
+      TEST_DIRS: claude/hooks scripts
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run hook tests
-        run: python3 -m unittest discover -s claude/hooks -p 'test_*.py' -v
+      - name: Run tests
+        run: |
+          status=0
+          for dir in $TEST_DIRS; do
+            if ! ls "$dir"/test_*.py >/dev/null 2>&1; then
+              echo "No tests in $dir; skipped."
+              continue
+            fi
+            echo "::group::$dir"
+            python3 -m unittest discover -s "$dir" -p 'test_*.py' -v || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
