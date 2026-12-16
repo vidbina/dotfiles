@@ -199,14 +199,17 @@ with lib;
       autoUpdate = true; # same as default
     };
     onActivation = {
-      autoUpdate = false; # same as default
-      # run `brew update` manually when adding new casks
+      # VID-806: every switch fetches the latest Homebrew and upgrades what's outdated.
+      # Pins live in nix, not here. Greedy stays off (no greedyCasks, no per-cask
+      # greedy), so casks that update themselves aren't fought: see "Upgrades on
+      # every switch" in README.org.
+      autoUpdate = true;
 
       cleanup = "uninstall";
       extraFlags = [
         "--verbose"
       ];
-      upgrade = false; # same as default
+      upgrade = true;
     };
     taps = [
       "FelixKratz/formulae"
