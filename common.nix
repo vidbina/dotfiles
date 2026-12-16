@@ -71,6 +71,7 @@ in
 
   programs.tmux = {
     enable = true;
+    focusEvents = true; # VID-804: herdr re-fits seat panes on client-focus-in
     extraConfig = builtins.readFile (./. + "/tmux.conf");
   };
   manual = {
