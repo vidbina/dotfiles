@@ -5969,6 +5969,8 @@ Plugins run in-process (Bun runtime) — they are TypeScript functions, not shel
 
 **Worklog plugin:** =plugins/worklog.ts= hooks =chat.message= to record heartbeats to =~/.claude/worklog.db= with =source='opencode'=. It uses the same project-resolution logic as the Claude Code hook (=.worklog-project= file → git remote heuristic → directory name fallback).
 
+The Claude Code side is [[file:claude/hooks/worklog.py]], a standard-library Python script that =settings.json= runs as =worklog.py session-start= (=SessionStart=) and =worklog.py heartbeat= (=UserPromptSubmit=). The parsing and project resolution are pure functions, kept apart from the thin entry point that reads the hook's JSON from stdin. [[file:claude/hooks/test_worklog.py]] covers them, multi-line prompts included (VID-798), and CI runs it in the =hook-tests= job (=.github/workflows/hook-tests.yml=).
+
 **** Anthropic Tools
 
 In order to use [[https://platform.claude.com/docs/en/managed-agents/quickstart#homebrew-(macos)]Claude Managed Agents] for background work, we're installing ant:
