@@ -192,6 +192,18 @@ pods:
             - "Bash(find *)"
             # `git -C` out of the workspace by traversal.
             - "Bash(git -C *..*)"
+            # Git options that run a command or write a file:
+            # `-c core.pager=…`, `--exec-path` pointing at a script in a
+            # clone, and `--output` writing anywhere (~/.zshrc).
+            - "Bash(git -C * -c*)"
+            - "Bash(git * --exec-path*)"
+            - "Bash(git * --config-env*)"
+            - "Bash(git * --output*)"
+            # man's pager and browser flags run a command of the caller's.
+            - "Bash(man *-P*)"
+            - "Bash(man *--pager*)"
+            - "Bash(man *-H*)"
+            - "Bash(man *--html*)"
             - "Bash(env)"
             - "Bash(env *)"
             - "Bash(printenv*)"
@@ -225,10 +237,16 @@ pods:
             # files the Read denies can't see.
             - "Bash(ls *)"
             - "Bash(stat *)"
+            # Git history as metadata only: commits, messages, file names and
+            # stats. No `git show`, and the log flags that print file contents
+            # are denied below, since `git show HEAD:.env` or `git log -p`
+            # would print secret files the Read denies can't see.
             - "Bash(git -C * log *)"
-            - "Bash(git -C * show *)"
-            - "Bash(git -C * branch *)"
             - "Bash(git -C * status *)"
+            - "Bash(git -C * branch --list*)"
+            - "Bash(git -C * branch --show-current*)"
+            - "Bash(git -C * branch -a*)"
+            - "Bash(git -C * branch -r*)"
             - "Bash(man *)"
             - "Bash(sw_vers*)"
             - "Bash(uname*)"
@@ -241,7 +259,9 @@ pods:
             - "Bash(node --version)"
             - "Bash(claude --version)"
             - "Bash(tmux -V)"
-            - "Bash(tmux -L sandbox-*)"
+            # No `tmux -L sandbox-*` allow: `tmux … run-shell` or
+            # `new-session '<cmd>'` runs any command, past every Bash deny.
+            # tmux experiments ask for approval instead.
             # OpenRig: it's the rig's lead, so queue and send too.
             - "Bash(rig whoami *)"
             - "Bash(rig ps *)"
@@ -421,6 +441,46 @@ pods:
             - "Bash(fgrep *)"
             - "Bash(rg *)"
             - "Bash(find *)"
+            # Git: file contents and history patches (`git show`, `log -p`
+            # and the flags that imply a patch), and options that run a
+            # command or write a file (`-c core.pager=…`, `--exec-path`,
+            # `--output`). A space comes before each flag, so `--pretty`
+            # and `--date` still work.
+            - "Bash(git -C * show*)"
+            - "Bash(git -C * -p*)"
+            - "Bash(git -C * -u*)"
+            - "Bash(git -C * --patch*)"
+            - "Bash(git -C * -L*)"
+            - "Bash(git -C * -c*)"
+            - "Bash(git -C * --cc*)"
+            - "Bash(git -C * --dd*)"
+            - "Bash(git -C * -m*)"
+            - "Bash(git -C * --diff-merges*)"
+            - "Bash(git -C * --remerge-diff*)"
+            - "Bash(git -C * --word-diff*)"
+            - "Bash(git -C * --color-words*)"
+            - "Bash(git -C * --ext-diff*)"
+            - "Bash(git -C * --textconv*)"
+            - "Bash(git -C * --output*)"
+            - "Bash(git -C * --exec-path*)"
+            - "Bash(git -C * --config-env*)"
+            # Git branch writes, should one be appended to a list form.
+            - "Bash(git -C * -d*)"
+            - "Bash(git -C * -D*)"
+            - "Bash(git -C * --delete*)"
+            - "Bash(git -C * -M*)"
+            - "Bash(git -C * --move*)"
+            - "Bash(git -C * --copy*)"
+            - "Bash(git -C * -f*)"
+            - "Bash(git -C * --force*)"
+            - "Bash(git -C * --set-upstream*)"
+            - "Bash(git -C * --unset-upstream*)"
+            - "Bash(git -C * --edit-description*)"
+            # man's pager and browser flags run a command of the caller's.
+            - "Bash(man *-P*)"
+            - "Bash(man *--pager*)"
+            - "Bash(man *-H*)"
+            - "Bash(man *--html*)"
             # Anything that changes state.
             - "Bash(sudo *)"
             - "Bash(rm *)"

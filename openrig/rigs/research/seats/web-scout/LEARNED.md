@@ -21,6 +21,15 @@ file to the seat's topology folder at `rig up`. Add lessons below as they come.
     `/Library`, `/Volumes`; plus `.env*`, auth and credential files anywhere
   - Bash `grep`, `rg` and `find`, which read folders without naming the files;
     `git -C` with `..`; `env`, `printenv`, `security`
+  - git options that run a command or write a file (`git -C … -c
+    core.pager=…`, `--exec-path`, `--config-env`, `--output`), and `man
+    -P`/`--pager`/`-H`/`--html`. A cloned repo can hold a script that
+    `--exec-path` would run.
+- **Long command output is cut to its first 2 KB.** Claude Code saves long
+  output under `~/.claude/projects/…/tool-results/` and has you read it
+  back, but the home deny covers `~/.claude`, so that read is refused. Keep
+  output short: `gh api … --jq '…'`, `git log -n 20 --oneline`, and the
+  Read tool's offset and limit on files in your workspace.
 - **Git can't use the owner's credentials.** The seat starts with
   `GIT_CONFIG_NOSYSTEM=1`, which drops the keychain credential helper, so a
   clone of a private repo fails. `gh` still uses the owner's token and can

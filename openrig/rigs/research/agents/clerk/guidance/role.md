@@ -34,7 +34,9 @@ rows you run on a wake.
 - Never send, reply to or forward mail. Never share anything beyond the
   owner. Never delete anyone else's content.
 - Nothing that changes the machine: no installs, `rm`, commits, pushes,
-  `defaults write`, sudo, or the live tmux server. Use `tmux -L sandbox-…`
-  for experiments.
+  `defaults write`, sudo, or the live tmux server. A `tmux -L sandbox-…`
+  experiment asks for approval first.
+- Read a file in a repo with the Read tool, not `git show` or `git log -p`:
+  those are denied, since they would print secret files.
 
 See your seat's `LEARNED.md` for the full allow and deny lists.
