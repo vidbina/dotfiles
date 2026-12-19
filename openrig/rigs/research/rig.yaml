@@ -32,6 +32,13 @@ pods:
         runtime: claude-code
         profile: default
         cwd: "~/.openrig/workspace/research-scout"
+        env:
+          # The nix git's system config only sets credential.helper=osxkeychain.
+          # Skipping it keeps `git clone https://…` from using the owner's
+          # keychain credentials, so clones of private repos fail. (OpenRig
+          # rejects empty values, so the empty-helper reset isn't available.)
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_TERMINAL_PROMPT: "0"
         claude_permissions:
           allow:
             # Web and docs research.
@@ -48,17 +55,22 @@ pods:
             - "Read(//usr/share/man/**)"
             - "Read(//opt/homebrew/share/man/**)"
             - "Bash(man *)"
-            # Upstream source in its workspace.
-            - "Bash(git clone *)"
+            # Upstream source in its workspace. Clones come from https URLs
+            # only, so a local path such as ~/Code/<repo> can't be cloned in.
+            # `git -C` is scoped to the workspace (`..` is denied below).
+            # Searching uses the built-in Grep and Glob tools, which honour
+            # the Read denies; Bash grep and find are denied below.
+            - "Bash(git clone https://*)"
             - "Bash(git log *)"
             - "Bash(git show *)"
             - "Bash(git diff *)"
             - "Bash(git status *)"
             - "Bash(git branch *)"
-            - "Bash(git -C * log *)"
-            - "Bash(git -C * show *)"
+            - "Bash(git -C ~/.openrig/workspace/research-scout/* log *)"
+            - "Bash(git -C ~/.openrig/workspace/research-scout/* show *)"
+            - "Bash(git -C /Users/vidbina/.openrig/workspace/research-scout/* log *)"
+            - "Bash(git -C /Users/vidbina/.openrig/workspace/research-scout/* show *)"
             - "Bash(ls *)"
-            - "Bash(grep *)"
             # GitHub, read only. `gh api` write flags are denied below.
             - "Bash(gh api *)"
             - "Bash(gh pr view *)"
@@ -133,6 +145,53 @@ pods:
             - "Read(**/.env*)"
             - "Read(**/auth.json)"
             - "Read(**/credentials*)"
+            # Everything outside its workspace and the installed docs, as hard
+            # denies. Deny beats allow, and Claude Code has no negated
+            # character classes ([!x] and [^x] act as plain sets), so each
+            # level denies every entry except the one on the path to the
+            # workspace, using a range with a gap such as [a-np-z]. Matching
+            # ignores case: lowercase ranges also cover capitals, and adding
+            # A-Z would cover the gap letter too. A pattern that matches a
+            # folder blocks everything in it. Tested with `claude -p` on
+            # 2026-12-19.
+            # Home: every entry not starting with a dot (Code, Documents, …).
+            - "Read(~/[a-z0-9_]*)"
+            # Home: every dot entry except those starting with .o (.ssh,
+            # .config, .claude, .zsh_history, .DS_Store, …); then the .o
+            # entries except those starting with .op (.ollama, …).
+            - "Read(~/.[a-np-z0-9_]*)"
+            - "Read(~/.o[a-oq-z0-9_]*)"
+            # ~/.openrig: everything except entries starting with w
+            # (workspace); wrappers is the other w entry.
+            - "Read(~/.openrig/[a-vx-z0-9_.]*)"
+            - "Read(~/.openrig/wrappers/**)"
+            # The workspace folder: every other seat's folder. research-clerk
+            # holds the clerk's private outputs.
+            - "Read(~/.openrig/workspace/[a-qs-z0-9_.]*)"
+            - "Read(~/.openrig/workspace/research-clerk/**)"
+            # Outside home: other users, volumes, system and Homebrew state,
+            # /private (tmp, etc, var: other sessions' scratch files), core dumps.
+            - "Read(//Users/Shared/**)"
+            - "Read(//Volumes/**)"
+            - "Read(//Library/**)"
+            - "Read(//private/**)"
+            - "Read(//etc/**)"
+            - "Read(//var/**)"
+            - "Read(//tmp/**)"
+            - "Read(//cores/**)"
+            - "Read(//opt/homebrew/etc/**)"
+            - "Read(//opt/homebrew/var/**)"
+            - "Read(//nix/var/**)"
+            # Bash readers that walk folders without naming the files, which
+            # Read denies don't stop (`grep -r x ~`). The built-in Grep and
+            # Glob tools replace them.
+            - "Bash(grep *)"
+            - "Bash(egrep *)"
+            - "Bash(fgrep *)"
+            - "Bash(rg *)"
+            - "Bash(find *)"
+            # `git -C` out of the workspace by traversal.
+            - "Bash(git -C *..*)"
             - "Bash(env)"
             - "Bash(env *)"
             - "Bash(printenv*)"
@@ -160,11 +219,12 @@ pods:
             # Its own workspace: reports and drafts.
             - "Edit(~/.openrig/workspace/research-clerk/**)"
             - "Write(~/.openrig/workspace/research-clerk/**)"
-            # Plain read-only commands.
+            # Plain read-only commands. Searching uses the built-in Grep and
+            # Glob tools, which honour the Read denies below; Bash grep and
+            # find are denied, since `grep -r x ~/Code` would print secret
+            # files the Read denies can't see.
             - "Bash(ls *)"
             - "Bash(stat *)"
-            - "Bash(grep *)"
-            - "Bash(find *)"
             - "Bash(git -C * log *)"
             - "Bash(git -C * show *)"
             - "Bash(git -C * branch *)"
@@ -344,17 +404,23 @@ pods:
             - "Read(**/credentials*)"
             - "Read(**/*.pem)"
             - "Read(**/*.key)"
+            # Tokens inside the allowed folders.
+            - "Read(~/.openrig/secrets/**)"
+            - "Read(~/.openrig/activity-hook-token)"
+            - "Read(~/.config/gcloud/**)"
             - "Bash(security *)"
             - "Bash(env)"
             - "Bash(env *)"
             - "Bash(printenv*)"
             - "Bash(ps *)"
-            - "Bash(grep * ~/.ssh*)"
-            - "Bash(grep * ~/.gnupg*)"
-            - "Bash(find * -exec*)"
-            - "Bash(find * -execdir*)"
-            - "Bash(find * -ok *)"
-            - "Bash(find * -delete*)"
+            # Bash readers that walk folders without naming the files, which
+            # Read denies don't stop. These replace the narrower
+            # `grep … ~/.ssh*` and `find -exec/-delete/-ok` denies.
+            - "Bash(grep *)"
+            - "Bash(egrep *)"
+            - "Bash(fgrep *)"
+            - "Bash(rg *)"
+            - "Bash(find *)"
             # Anything that changes state.
             - "Bash(sudo *)"
             - "Bash(rm *)"

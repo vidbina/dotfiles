@@ -9,8 +9,9 @@ file to the seat's topology folder at `rig up`. Add lessons below as they come.
   - Reads under `~/Code`, `~/.openrig`, `~/.config`, `/nix/store` and
     `/opt/homebrew`, minus the secret paths below. Read and Write in
     `~/.openrig/workspace/research-clerk/`.
-  - Read-only commands: `ls`, `stat`, `grep`, `find` (without `-exec`,
-    `-delete` or `-ok`), `git -C … log/show/branch/status`, `man`, `sw_vers`,
+  - Search with the built-in Grep and Glob tools; they skip the secret paths
+    below.
+  - Read-only commands: `ls`, `stat`, `git -C … log/show/branch/status`, `man`, `sw_vers`,
     `uname`, `brew info/list`, `--version` of rig, nix, gh, git, node and
     claude, `tmux -V`, and `tmux -L sandbox-…`.
   - OpenRig: `whoami`, `ps`, `queue`, `send`, `capture`, `transcript`,
@@ -31,7 +32,11 @@ file to the seat's topology folder at `rig up`. Add lessons below as they come.
     `ask_worker` (it can act), `remember` and `share_context`.
   - Reads of `~/.ssh`, `~/.gnupg`, keychains, `~/.netrc`, gh and 1Password
     config, `.env*`, `.envrc.local`, `auth.json`, `credentials*`, `*.pem`,
-    `*.key`. `env`, `printenv`, `security`, `ps`.
+    `*.key`, `~/.openrig/secrets`, the OpenRig activity-hook token, gcloud
+    config. `env`, `printenv`, `security`, `ps`.
+  - Bash `grep`, `egrep`, `fgrep`, `rg` and `find`. They read whole folders
+    without naming the files, so the Read denies can't stop them from
+    printing a secret file.
   - Anything that changes state: `rm`, `sudo`, installs, `git commit/push`,
     `defaults write`, `darwin-rebuild`, `tmux kill-server`, `rig up/down`.
 - **Prompts (neither allowed nor denied):** posthog (its one `exec` tool both
