@@ -194,6 +194,27 @@ Detected when a correction needs to be made to `AGENTS.md`, `CONTRIBUTING.md`, o
 
 **Why the distinction matters:** Category B corrections must take effect immediately — deferring them means working with broken instructions for the rest of the session. Category A has no such urgency and should always be routed properly.
 
+## Enforcement Mechanisms
+
+**No enforcement mechanism merges without a demonstrated red case.**
+
+Anything that claims to enforce a convention (a CI workflow, a lint pattern, a skill quality gate, a drift check, a pre-commit hook) is held to this standard (KB-84):
+
+1. **Prove the red case before merging.** Show the mechanism failing on bad input: a CI run that went red on a bad title, a gate that fired on a bad draft. Link the proof (CI run, PR) in the PR body. A mechanism that has never been seen failing must be assumed to enforce nothing, and the *claim* of enforcement is what makes everyone stop double-checking. (Case in point: this repo's `lint-pr.yaml` ran an always-pass pattern, `^.+(\s\[[A-Z]+-\d+\])?$`, under a comment calling the ticket ID "recommended but not required", until VID-725.)
+2. **Watch the outcome, not just the artifact.** Artifact-level checks (file exists, section present, spec declared) verify that enforcement is *configured*; outcome-level checks (git log actually carries ticket IDs, live settings actually match the spec) verify that it *works*. Every protected invariant needs at least one outcome-level check somewhere in its loop.
+3. **Re-prove after edits.** Changing a pattern or gate invalidates its old red case. Demonstrate a new one.
+
+**Prefer a permanent red case to a one-off proof.** Where the mechanism is deterministic, encode the red case as a fixture CI re-runs on every PR, so it re-proves itself instead of relying on someone remembering:
+
+| Mechanism | Pattern under test | Fixtures | Runner |
+|---|---|---|---|
+| `lint-pr.yaml` | `.github/pr-title-pattern.txt` | `.github/fixtures/pr-titles.tsv` | `.github/scripts/check-pr-title-pattern.mjs` |
+| `lint-settings.yaml` | `schemas/github-settings.schema.json` | `schemas/fixtures/valid/*.yaml` (must pass), `schemas/fixtures/invalid/*.yaml` (must fail) | inline steps in the workflow |
+
+Both test the **same artifact CI enforces**, not a copy of it: `check-pr-title-pattern.mjs` reads the very file `lint-pr.yaml` loads into the action, so the enforced and tested patterns cannot drift apart. The PR-title fixture is a `<expect>\t<subject>` table; add a row whenever the pattern changes. The runner rejects a table with no `fail` rows, since an all-pass table goes green against an accept-everything pattern.
+
+Both bundles come from the KB (`templates/github-workflow-lint-pr/`, `templates/github-workflow-lint-settings/`) and should stay byte-identical to it, with one deliberate exception: the trigger rationale in `lint-pr.yaml`, which the KB template writes for a private repo.
+
 ## PR Title Convention
 
 PR titles follow the same conventional-commit format as individual commits, with a ticket ID suffix for traceability:
@@ -204,7 +225,7 @@ PR titles follow the same conventional-commit format as individual commits, with
 
 - **type** and **scope** — same rules as commits (see tables above)
 - **subject** — imperative mood, value-oriented, distinguishing phrase first
-- **`[TICKET-ID]`** — the Linear ticket ID in square brackets, e.g. `[VID-31]`. Auto-injected from the branch name by the `/pr` skill. Omit only for ad-hoc branches without a ticket.
+- **`[TICKET-ID]`** — the Linear ticket ID in square brackets, e.g. `[VID-31]`. Auto-injected from the branch name by the `/pr` skill. Required by CI (`lint-pr.yaml`). For an ad-hoc branch without a ticket, declare `[noticket]` (or `[noissue]`) in the PR *description body*: CI lifts the ID requirement while still validating type and scope. The marker lives in the body, not the title, to keep titles short.
 
 ### Examples
 
@@ -229,4 +250,4 @@ The ticket ID suffix is the visual signal that distinguishes a squash-merged PR 
 
 ### CI enforcement
 
-The `amannn/action-semantic-pull-request` GitHub Action validates PR titles on open/edit. See `.github/workflows/lint-pr.yaml`.
+`.github/workflows/lint-pr.yaml` validates PR titles with `amannn/action-semantic-pull-request` on open, edit and push. It requires the `[TICKET-ID]` suffix (pattern in `.github/pr-title-pattern.txt`), honours the `[noticket]` body marker, and runs a red-case job (`Red case — PR-title pattern rejects bad subjects`) that proves the pattern still rejects bad subjects. See "Enforcement Mechanisms" above.
