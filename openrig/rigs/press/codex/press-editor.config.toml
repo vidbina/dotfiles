@@ -1,0 +1,59 @@
+# Codex profile for desk-editor@press (VID-814).
+#
+# The editor runs as the owner, so Codex loads the owner's ~/.codex/config.toml
+# with its MCP servers, plugins and web search. The rig spec selects this file
+# with `codex_config_profile: press-editor`, which layers it on top. It turns
+# off every path to the web or to owner data that the owner's Codex has, so the
+# editor works only from the journals it is sent.
+#
+# operator-agent@kernel copies it to ~/.codex/press-editor.config.toml before
+# `rig up`; OpenRig refuses to launch the seat if the profile doesn't load.
+#
+# A new MCP server or plugin the owner adds to config.toml later is ON for the
+# editor until it is listed here too.
+
+web_search = "disabled"
+
+[features]
+apps = false
+browser_use = false
+browser_use_external = false
+in_app_browser = false
+computer_use = false
+image_generation = false
+memories = false
+
+# MCP servers in the owner's config.toml on 2026-12-19. Only servers that
+# config.toml defines can be listed: a table here for a server it lacks fails
+# to load ("invalid transport"), and OpenRig then refuses to launch the seat.
+# If the owner removes one of these from config.toml, remove it here too.
+[mcp_servers.github]
+enabled = false
+
+[mcp_servers.posthog]
+enabled = false
+
+[mcp_servers.node_repl]
+enabled = false
+
+[mcp_servers.context7]
+enabled = false
+
+[mcp_servers.mobbin]
+enabled = false
+
+# Plugins that reach the web, the screen or owner data.
+[plugins."browser@openai-bundled"]
+enabled = false
+
+[plugins."computer-use@openai-bundled"]
+enabled = false
+
+[plugins."unified-computer-use@openai-bundled"]
+enabled = false
+
+[plugins."codex-app-tools@openai-bundled"]
+enabled = false
+
+[plugins."figma@claude-plugins-official"]
+enabled = false
