@@ -308,6 +308,59 @@ with lib;
   ];
 
   environment.pathsToLink = [ "/share/myspell" "/share/hunspell" "/share/openrig" ];
+  environment.etc."hosts" = {
+    text = ''
+      ##
+      # Host Database
+      #
+      # localhost is used to configure the loopback interface
+      # when the system is booting.  Do not change this entry.
+      ##
+      127.0.0.1	localhost
+      255.255.255.255	broadcasthost
+      ::1             localhost
+
+      # OpenRig web UI, behind the openrig-proxy daemon (VID-809)
+      127.0.0.1	openrig.local
+      ::1		openrig.local
+    '';
+    # The stock macOS /etc/hosts.
+    knownSha256Hashes = [ "c7dd0e2ed261ce76d76f852596c5b54026b9a894fa481381ffd399b556c0e2da" ];
+  };
+
+  environment.variables.OPENRIG_ALLOWED_HOSTS = "openrig.local";
+
+  launchd.daemons.openrig-proxy = {
+    serviceConfig = {
+      ProgramArguments = [
+        "${pkgs.caddy}/bin/caddy"
+        "run"
+        "--adapter"
+        "caddyfile"
+        "--config"
+        "${pkgs.writeText "openrig-proxy.Caddyfile" ''
+          {
+            admin off
+            auto_https off
+            persist_config off
+          }
+
+          http://openrig.local {
+            bind 127.0.0.1 [::1]
+            reverse_proxy 127.0.0.1:7433
+          }
+        ''}"
+      ];
+      # Caddy keeps a little state even without certificates.
+      EnvironmentVariables = {
+        XDG_DATA_HOME = "/var/lib/openrig-proxy";
+        XDG_CONFIG_HOME = "/var/lib/openrig-proxy";
+      };
+      RunAtLoad = true;
+      KeepAlive = true;
+      StandardErrorPath = "/var/log/openrig-proxy.log";
+    };
+  };
   launchd.user.agents.ollama = {
     serviceConfig = {
       ProgramArguments = [

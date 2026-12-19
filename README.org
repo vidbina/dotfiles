@@ -6159,6 +6159,88 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 
 The user profile only links the =share/= folders listed in =environment.pathsToLink=, so that list includes =/share/openrig= for the skill links above to resolve.
 
+**** openrig.local
+
+The OpenRig daemon serves its web UI and API on =http://127.0.0.1:7433= (=daemon.host= and =daemon.port=, both defaults; =ui.enabled= is on). We open it at =http://openrig.local= instead ([[https://linear.app/asabina/issue/VID-809/open-the-local-openrig-web-ui-at-openriglocal-instead-of-localhost-and][VID-809]]). That takes three pieces, and each one alone does nothing:
+
+1. =/etc/hosts= maps =openrig.local= to the loopback address, for IPv4 and IPv6.
+2. A Caddy reverse proxy listens on port 80 of the loopback address only, and forwards to the daemon.
+3. The daemon accepts =openrig.local= as a name for itself, through =OPENRIG_ALLOWED_HOSTS=.
+
+A hosts entry maps a name, not a port, so something has to answer on port 80. We don't move the daemon there. macOS lets a user process bind port 80 on every interface (=0.0.0.0=), but not on =127.0.0.1= alone, so the daemon would have to listen on the whole network. Its web UI includes terminals into every seat, so it stays on loopback. Caddy runs as a system daemon instead: root can bind port 80 on loopback. Caddy keeps the =Host= header and passes WebSocket upgrades through, so the UI's terminals work behind it.
+
+The daemon refuses API requests addressed to a name it doesn't know (=untrusted_host=, its guard against DNS rebinding), and browser requests whose =Origin= doesn't match that name. It accepts =localhost=, IP addresses and this machine's own name, plus any name in =OPENRIG_ALLOWED_HOSTS=. With the name allowed, the page at =http://openrig.local= is the daemon's own UI: its origin and the =Host= header Caddy passes through name the same host and port. We don't rewrite =Host= or =Origin= in Caddy, since that would switch off the guard for every page in the browser. =rig start= hands its own environment to the daemon, so we set the variable for every shell. A daemon that is already running keeps its old environment until it is restarted from a new shell.
+
+=.local= is the Bonjour (mDNS) namespace. macOS still reads =/etc/hosts= first, but a name with only an IPv4 entry makes browsers wait for an mDNS answer to their IPv6 query. Listing =::1= as well avoids that delay, so Caddy listens on both addresses. If another device on the network announces =openrig.local=, this machine still uses its own entry.
+
+nix-darwin has no option for single hosts entries, so we own the whole of =/etc/hosts= through =environment.etc=. Its first lines are the macOS defaults, unchanged. The hash is that of the stock file: nix-darwin replaces =/etc/hosts= only while it still has that content, and keeps the original as =/etc/hosts.before-nix-darwin=. If the file has changed, the switch stops instead of overwriting it.
+
+We considered:
+
+| Option                                          | Cost                                                    | Risk                                                                  |
+|-------------------------------------------------+---------------------------------------------------------+-----------------------------------------------------------------------|
+| Hosts entry, daemon on port 80                  | a config change, no extra process                       | the daemon has to listen on every interface: the UI's terminals reach the network |
+| Hosts entry plus Caddy on loopback (chosen)     | one small root daemon, a hosts file owned by nix-darwin | a root process on loopback; a later macOS edit to =/etc/hosts= stops the switch |
+| =pf= redirect from port 80 to 7433              | no extra process                                        | loads rules into the packet filter that VPNs and macOS also use       |
+| mDNS (=dns-sd -P=)                              | an agent that announces the name                        | announces the name to the whole network, and still needs port 80      |
+| OpenRig setting                                 | none                                                    | there is none: only =daemon.host= and =daemon.port=, covered above    |
+
+#+begin_src nix :noweb-ref nix-darwin
+environment.etc."hosts" = {
+  text = ''
+    ##
+    # Host Database
+    #
+    # localhost is used to configure the loopback interface
+    # when the system is booting.  Do not change this entry.
+    ##
+    127.0.0.1	localhost
+    255.255.255.255	broadcasthost
+    ::1             localhost
+
+    # OpenRig web UI, behind the openrig-proxy daemon (VID-809)
+    127.0.0.1	openrig.local
+    ::1		openrig.local
+  '';
+  # The stock macOS /etc/hosts.
+  knownSha256Hashes = [ "c7dd0e2ed261ce76d76f852596c5b54026b9a894fa481381ffd399b556c0e2da" ];
+};
+
+environment.variables.OPENRIG_ALLOWED_HOSTS = "openrig.local";
+
+launchd.daemons.openrig-proxy = {
+  serviceConfig = {
+    ProgramArguments = [
+      "${pkgs.caddy}/bin/caddy"
+      "run"
+      "--adapter"
+      "caddyfile"
+      "--config"
+      "${pkgs.writeText "openrig-proxy.Caddyfile" ''
+        {
+          admin off
+          auto_https off
+          persist_config off
+        }
+
+        http://openrig.local {
+          bind 127.0.0.1 [::1]
+          reverse_proxy 127.0.0.1:7433
+        }
+      ''}"
+    ];
+    # Caddy keeps a little state even without certificates.
+    EnvironmentVariables = {
+      XDG_DATA_HOME = "/var/lib/openrig-proxy";
+      XDG_CONFIG_HOME = "/var/lib/openrig-proxy";
+    };
+    RunAtLoad = true;
+    KeepAlive = true;
+    StandardErrorPath = "/var/log/openrig-proxy.log";
+  };
+};
+#+end_src
+
 **** rignap
 
 =rignap= puts every rig to sleep with one command, so the machine can be left without agents running ([[https://linear.app/asabina/issue/VID-752/put-every-rig-to-sleep-and-wake-it-again-with-one-command-each][VID-752]]). It records which rigs were running in =~/.openrig/rignap-state.json=, takes each one down with a snapshot (other rigs first, the kernel last), closes the viewers OpenRig opened and stops the daemon. =rigwake= reads the same file to bring them back.
