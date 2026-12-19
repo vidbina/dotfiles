@@ -26,7 +26,7 @@ name: Lint PR
 # `pull_request_target` therefore buys nothing here, and the testing
 # friction is pure cost. We use `pull_request` so workflow changes are
 # testable on the PRs that introduce them. (Local deviation from the KB
-# template, which assumes a private repo; see VID-725.)
+# template, which assumes a private repo; drop it once KB-158 lands.)
 #
 # If this repo ever accepts fork contributions, migrate to
 # `pull_request_target`:

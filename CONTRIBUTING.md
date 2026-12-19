@@ -213,7 +213,7 @@ Anything that claims to enforce a convention (a CI workflow, a lint pattern, a s
 
 Both test the **same artifact CI enforces**, not a copy of it: `check-pr-title-pattern.mjs` reads the very file `lint-pr.yaml` loads into the action, so the enforced and tested patterns cannot drift apart. The PR-title fixture is a `<expect>\t<subject>` table; add a row whenever the pattern changes. The runner rejects a table with no `fail` rows, since an all-pass table goes green against an accept-everything pattern.
 
-Both bundles come from the KB (`templates/github-workflow-lint-pr/`, `templates/github-workflow-lint-settings/`) and should stay byte-identical to it, with one deliberate exception: the trigger rationale in `lint-pr.yaml`, which the KB template writes for a private repo.
+Both bundles come from the KB (`templates/github-workflow-lint-pr/`, `templates/github-workflow-lint-settings/`) and should stay byte-identical to it, with one deliberate exception: the trigger rationale in `lint-pr.yaml`, which the KB template writes for a private repo (fix tracked upstream in KB-158).
 
 ## PR Title Convention
 
