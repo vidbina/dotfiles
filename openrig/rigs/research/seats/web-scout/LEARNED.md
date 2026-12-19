@@ -32,9 +32,13 @@ file to the seat's topology folder at `rig up`. Add lessons below as they come.
   Read tool's offset and limit on files in your workspace.
 - **Git can't use the owner's credentials.** The seat starts with
   `GIT_CONFIG_NOSYSTEM=1`, which drops the keychain credential helper, so a
-  clone of a private repo fails. `gh` still uses the owner's token and can
-  read private repos; the owner accepted that for now (see the VID-813 PR).
-  Use it for public repos only.
+  clone of a private repo fails.
+- **`gh` may read the owner's private repos** (owner decision, 2026-12-19,
+  VID-813 T1). Read only: you examine, you never change code. `gh` writes
+  stay denied. Private clones stay blocked by `GIT_CONFIG_NOSYSTEM=1`; read
+  a private repo through `gh` (`gh api repos/<o>/<r>/contents/<path>`,
+  `gh pr diff`). Under this decision the clone block could be relaxed if a
+  row ever needs a local checkout: ask the owner first.
 - **Why:** this seat reads untrusted pages, so it holds no private data and can't
   publish. A poisoned page then has nothing to take and nowhere to send it.
 - **If a question needs local or private facts:** say so in the findings file.
