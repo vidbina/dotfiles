@@ -9,10 +9,13 @@ summary: >
 culture_file: CULTURE.md
 
 # Design rule (as in the research rig): no seat holds untrusted web content,
-# the owner's private data and outward writes together. The editor reads the
-# journals (owner work context) and writes only files in its own folder. It
-# has no web tools, no owner-data servers and no publishing tools; publishing
-# is the research clerk's job, since the Artifact tools are Claude-only.
+# the owner's private data and outward writes together. The editor holds two
+# of them: it reads the journals (owner work context) and, for quick lookups,
+# the web (Codex web search; owner decision 2026-12-19, which accepts this).
+# It still has no outward writes: it writes only files in its own folder, has
+# no browser, no owner-data servers and no publishing tools. Publishing is the
+# research clerk's job, since the Artifact tools are Claude-only, and bigger
+# research goes to the research rig as a row.
 #
 # The editor runs on Codex (owner decision 2026-12-19), so the paper isn't
 # written by the vendor whose seats it reports on. Codex is installed and
@@ -28,7 +31,7 @@ culture_file: CULTURE.md
 
 pods:
   - id: desk
-    label: The editor's desk (journals in, edition out; no web, no publishing)
+    label: The editor's desk (journals in, edition out; web search only, no publishing)
     members:
       - id: editor
         agent_ref: "local:agents/editor"
@@ -36,8 +39,9 @@ pods:
         profile: default
         cwd: "~/.openrig/workspace/press-editor"
         # Layers ~/.codex/press-editor.config.toml over the owner's Codex
-        # config: web search, browser, computer use, apps (ChatGPT
-        # connectors) and every MCP server in the owner's config are off.
+        # config: web search is on (live); browser, computer use, apps
+        # (ChatGPT connectors) and every MCP server in the owner's config
+        # are off.
         codex_config_profile: press-editor
         # The sandbox is the hard boundary; there are no allow and deny
         # lists as on a Claude seat. Tested with `codex sandbox` on
@@ -77,5 +81,6 @@ pods:
           # On, because the rig CLI talks to the daemon on 127.0.0.1 and
           # Codex's macOS sandbox blocks loopback with network off (tested).
           # That also lets `curl` reach the web; Codex's envelope has no
-          # localhost-only setting. See the PR.
+          # localhost-only setting. The owner accepted web access
+          # (2026-12-19); the role says to use web search, not curl.
           network_access: true

@@ -2,9 +2,10 @@
 #
 # The editor runs as the owner, so Codex loads the owner's ~/.codex/config.toml
 # with its MCP servers, plugins and web search. The rig spec selects this file
-# with `codex_config_profile: press-editor`, which layers it on top. It turns
-# off every path to the web or to owner data that the owner's Codex has, so the
-# editor works only from the journals it is sent.
+# with `codex_config_profile: press-editor`, which layers it on top. It keeps
+# Codex's web search for quick fact checks (owner decision 2026-12-19) and
+# turns off every other path to the web, the screen or owner data that the
+# owner's Codex has.
 #
 # operator-agent@kernel copies it to ~/.codex/press-editor.config.toml before
 # `rig up`; OpenRig refuses to launch the seat if the profile doesn't load.
@@ -12,8 +13,15 @@
 # A new MCP server or plugin the owner adds to config.toml later is ON for the
 # editor until it is listed here too.
 
-web_search = "disabled"
+# Basic lookups: Codex's built-in web search, with live results so a morning
+# paper can check yesterday's news ("cached" serves OpenAI's index, which can
+# lag). Search covers fact checks: a name, a release, a date, a link. Anything
+# bigger goes to the research rig (see the editor's role).
+web_search = "live"
 
+# The browser stays off. Search answers fact checks without it, and the
+# browser features can drive the owner's own Chrome (browser_use_external)
+# with their sign-ins, which would hand the editor owner data.
 [features]
 apps = false
 browser_use = false
@@ -42,7 +50,7 @@ enabled = false
 [mcp_servers.mobbin]
 enabled = false
 
-# Plugins that reach the web, the screen or owner data.
+# Plugins that browse, reach the screen or owner data.
 [plugins."browser@openai-bundled"]
 enabled = false
 

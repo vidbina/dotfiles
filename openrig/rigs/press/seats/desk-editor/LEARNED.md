@@ -19,10 +19,13 @@ allow and deny lists.
   - Network is on, because `rig` reaches the daemon on 127.0.0.1 and the
     macOS sandbox blocks loopback with network off. `curl` could reach the
     web too; the role forbids it, but nothing enforces that.
-- **Codex profile** (`press-editor`): web search, browser, computer use,
+- **Codex profile** (`press-editor`): web search is on, with live results,
+  for quick lookups (owner decision 2026-12-19). Browser, computer use,
   image generation, memories and apps (ChatGPT connectors) are off, and so
   is every MCP server in the owner's Codex config (github, posthog,
   node_repl, context7, mobbin).
+- **Bigger research** goes to `desk-clerk@research` as a row; the press rig
+  has no researcher.
 - **Publishing** goes through `desk-clerk@research`.
 
 ## Tested 2026-12-19 (`codex sandbox`, same overrides OpenRig emits)
