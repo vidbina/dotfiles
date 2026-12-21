@@ -1,0 +1,86 @@
+version: "0.2"
+name: press
+summary: >
+  Press office (VID-814). One Codex editor seat turns the rig leads' daily
+  journals into one morning newspaper by ~09:00 Berlin, and hands it to
+  desk-clerk@research to publish as an artifact. Runs for a one-week A/B test
+  against OpenRig 0.8.0's built-in The Press.
+
+culture_file: CULTURE.md
+
+# Design rule (as in the research rig): no seat holds untrusted web content,
+# the owner's private data and outward writes together. The editor holds two
+# of them: it reads the journals (owner work context) and, for quick lookups,
+# the web (Codex web search; owner decision 2026-12-19, which accepts this).
+# It still has no outward writes: it writes only files in its own folder, has
+# no browser, no owner-data servers and no publishing tools. Publishing is the
+# research clerk's job, since the Artifact tools are Claude-only, and bigger
+# research goes to the research rig as a row.
+#
+# The editor runs on Codex (owner decision 2026-12-19), so the paper isn't
+# written by the vendor whose seats it reports on. Codex is installed and
+# signed in on this Mac, and seats run as the owner, so it uses that login.
+#
+# Before `rig up`, operator-agent@kernel:
+# 1. creates ~/.openrig/workspace/press-editor (a cwd that doesn't exist stays
+#    a literal path);
+# 2. copies codex/press-editor.config.toml to ~/.codex/press-editor.config.toml
+#    (OpenRig refuses to launch the seat if that profile doesn't load);
+# 3. copies seats/desk-editor/LEARNED.md to the seat's topology folder.
+# After `rig up` it starts the daily trigger; see the editor's role.
+
+pods:
+  - id: desk
+    label: The editor's desk (journals in, edition out; web search only, no publishing)
+    members:
+      - id: editor
+        agent_ref: "local:agents/editor"
+        runtime: codex
+        profile: default
+        cwd: "~/.openrig/workspace/press-editor"
+        # Layers ~/.codex/press-editor.config.toml over the owner's Codex
+        # config: web search is on (live); browser, computer use, apps
+        # (ChatGPT connectors) and every MCP server in the owner's config
+        # are off.
+        codex_config_profile: press-editor
+        # The sandbox is the hard boundary; there are no allow and deny
+        # lists as on a Claude seat. Tested with `codex sandbox` on
+        # 2026-12-19 using the same overrides OpenRig emits.
+        codex_permissions:
+          # Never ask: a command the sandbox blocks fails instead of waiting
+          # on a prompt nobody is there to answer at 07:30.
+          approval: never
+          filesystem:
+            # System libraries and tools, the nix store and the user
+            # profile (where git, date and the rest of the tools live).
+            ":minimal": read
+            "/nix/store": read
+            "/etc/profiles": read
+            # OpenRig home: the rig CLI runs from ~/.openrig/run and reads
+            # its config. Read only, minus tokens, logs, transcripts, the
+            # database and every seat's folder.
+            "~/.openrig": read
+            "~/.openrig/secrets": deny
+            "~/.openrig/activity-hook-token": deny
+            "~/.openrig/private": deny
+            "~/.openrig/gateway": deny
+            "~/.openrig/transcripts": deny
+            "~/.openrig/compaction": deny
+            "~/.openrig/backups": deny
+            "~/.openrig/logs": deny
+            "~/.openrig/daemon.log": deny
+            "~/.openrig/openrig.sqlite": deny
+            "~/.openrig/openrig.sqlite-wal": deny
+            "~/.openrig/openrig.sqlite-shm": deny
+            "~/.openrig/openrig.sqlite.pre-vid-741": deny
+            "~/.openrig/workspace": deny
+            # Its own folder: editions and notes. Tested: with the parent
+            # denied, this stays writable and the other seats' folders
+            # stay denied.
+            ":workspace_roots": write
+          # On, because the rig CLI talks to the daemon on 127.0.0.1 and
+          # Codex's macOS sandbox blocks loopback with network off (tested).
+          # That also lets `curl` reach the web; Codex's envelope has no
+          # localhost-only setting. The owner accepted web access
+          # (2026-12-19); the role says to use web search, not curl.
+          network_access: true

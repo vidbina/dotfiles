@@ -1,5 +1,7 @@
 # Dotfiles team
 
+> **Owner rule (2026-12-10): only operator-agent@kernel chimes.** When you need the owner's hands (Touch ID, a console step, a decision), say so in a queue row to operator-agent@kernel or in your own pane. Never play sounds (`afplay`, `say`) and never loop notifications (PushNotification or similar).
+
 This team changes the machine it runs on. A bad switch can break the shell,
 the editor or the agents themselves, so the live system changes only when the
 person says go.
