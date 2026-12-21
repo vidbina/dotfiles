@@ -1,0 +1,35 @@
+name: editor
+version: "1.0"
+description: The press office's editor; collects rig journals each morning and writes one newspaper edition
+
+defaults:
+  runtime: codex
+
+# OpenRig's shared base, linked into the user profile by the dotfiles package
+# so the path survives version bumps (see README.org, OpenRig section).
+imports:
+  - ref: path:/etc/profiles/per-user/vidbina/share/openrig/specs/agents/shared
+
+profiles:
+  default:
+    uses:
+      skills: []
+      guidance: []
+      subagents: []
+      plugins: [shared:openrig-core]
+      # No shared:codex-default-config: it adds the exa and context7 web
+      # servers to the owner's ~/.codex/config.toml.
+      runtime_resources: []
+
+resources:
+  guidance:
+    - id: role
+      path: guidance/role.md
+
+startup:
+  files:
+    - path: guidance/role.md
+      orientation: role
+      delivery_hint: send_text
+      required: true
+  actions: []

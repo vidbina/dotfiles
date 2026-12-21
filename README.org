@@ -6135,16 +6135,16 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 #+begin_src nix :noweb-ref home-darwin-packages
 ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
   pname = "openrig";
-  version = "0.7.29";
+  version = "0.8.0";
   src = fetchurl {
     url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-    hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
+    hash = "sha256-7gr43tpBFhqf6C4teTF1eBfmgA/8Gi6sFtbryLb2i1w=";
   };
   sourceRoot = "package";
   postPatch = ''
     cp ${./openrig/package-lock.json} package-lock.json
   '';
-  npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
+  npmDepsHash = "sha256-4qSw1GuhVmRPtxc94ndeDiO0x1dANIuZMptPND3G2jU=";
   dontNpmBuild = true;
   # better-sqlite3 compiles its native module with node-gyp.
   nativeBuildInputs = [ python3 ];
