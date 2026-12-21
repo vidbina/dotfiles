@@ -1,39 +1,70 @@
 #!/usr/bin/env python3
-"""Claude Code worklog hooks: say which project a session tracks, and record
-a heartbeat on every prompt (VID-798).
+"""Claude Code worklog: say which project a session tracks, record a
+heartbeat on every prompt a person types (VID-798, VID-724), and plan the
+calendar entries /worklog sync writes.
 
 Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
 
   worklog.py session-start   SessionStart: print which project this folder
                              logs to, or ask the agent to confirm a guess.
-  worklog.py heartbeat       UserPromptSubmit: add a row to
-                             ~/.claude/worklog.db and print "OK".
+  worklog.py heartbeat       UserPromptSubmit: add a row (with the folder's
+                             branch) to ~/.claude/worklog.db and print "OK".
+                             Prompts nobody typed (task notifications,
+                             OpenRig deliveries) add no row.
+  worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
+                             (read-only), group them into work blocks and
+                             label each one; print JSON.
 
-Both read the hook's JSON payload from stdin and use its "cwd". Parsing the
-payload in Python keeps multi-line prompts intact: the shell versions lost
-the folder when `echo` turned the prompt's \\n escapes into raw newlines.
+The hooks read the hook's JSON payload from stdin. Parsing it in Python
+keeps multi-line prompts intact: the shell versions lost the folder when
+`echo` turned the prompt's \\n escapes into raw newlines.
 
 Standard library only, so it runs on any python3 without installs.
 """
 
 import json
 import os
+import re
 import sqlite3
 import string
 import subprocess
 import sys
-from datetime import datetime
+from collections import Counter
+from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Callable, NamedTuple, Optional
+from typing import Callable, Iterable, List, NamedTuple, Optional
 
 PROJECT_FILE = ".worklog-project"
 SOURCE = "claude-code"
 
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, "
-    "cwd TEXT NOT NULL, source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0); "
+    "cwd TEXT NOT NULL, source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0, "
+    "branch TEXT); "
     "CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);"
 )
+
+# Added after the table shipped (VID-724): databases made before it get the
+# column from this migration. NULL marks a row the hook wrote before VID-724
+# (no branch, prompts not filtered); this hook writes "" when the folder has
+# no branch (not a repository, or a detached HEAD).
+BRANCH_MIGRATION = "ALTER TABLE heartbeats ADD COLUMN branch TEXT"
+
+# Prompts nobody typed: Claude Code's background-task notifications, and
+# OpenRig deliveries (peer messages and queue wakes carry a From:/To:
+# envelope; watchdog nudges and other scheduler text a bracketed tag).
+_INJECTED = re.compile(
+    r"\A\s*(?:"
+    r"<task-notification>"
+    r"|From: \S+@\S+[^\n]*\nTo: \S+@\S+"
+    r"|\[OpenRig "
+    r")"
+)
+
+# Branches that say nothing about the work.
+_PLAIN_BRANCHES = {"main", "master", "trunk", "develop", "HEAD"}
+LABEL_WORDS = 6
+SLOT = timedelta(minutes=10)
 
 _LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)
 
@@ -64,6 +95,118 @@ def parse_cwd(payload_text: str) -> str:
     if cwd is None or cwd is False:
         return ""
     return cwd if isinstance(cwd, str) else json.dumps(cwd)
+
+
+def parse_prompt(payload_text: str) -> str:
+    """The payload's "prompt", or "" when it is missing or unreadable."""
+    try:
+        payload = json.loads(payload_text)
+    except ValueError:
+        return ""
+    prompt = payload.get("prompt") if isinstance(payload, dict) else None
+    return prompt if isinstance(prompt, str) else ""
+
+
+def is_injected_prompt(prompt: str) -> bool:
+    """True for a prompt nobody typed: a task notification or an OpenRig delivery."""
+    return bool(_INJECTED.match(prompt))
+
+
+def _words(text: str) -> Optional[str]:
+    words = text.split()
+    return " ".join(words[:LABEL_WORDS]) if words else None
+
+
+def humanize_branch(branch: Optional[str]) -> Optional[str]:
+    """A short description from a branch name, or None if it says nothing.
+
+    vidbina/vid-676-auto-log-work-sessions becomes "auto log work sessions":
+    the owner prefix and ticket ID go, dashes become spaces, at most six words.
+    """
+    if not branch or branch in _PLAIN_BRANCHES:
+        return None
+    slug = branch.rsplit("/", 1)[-1]
+    slug = re.sub(r"\A[A-Za-z]+-\d+(?:[-_]|\Z)", "", slug)
+    return _words(re.sub(r"[-_]+", " ", slug))
+
+
+def humanize_subject(subject: str) -> Optional[str]:
+    """A short description from a commit subject, without type, scope or tags.
+
+    "feat(nix): add Bun so plugins start [VID-774] (#132)" becomes
+    "add Bun so plugins start".
+    """
+    text = re.sub(r"\A\w+(?:\([^)]*\))?!?:\s*", "", subject.strip())
+    text = re.sub(r"\s*\(#\d+\)\s*\Z", "", text)
+    text = re.sub(r"\s*\[(?:[A-Za-z]+-\d+|noticket|noissue|ai:[^\]]*)\]", "", text)
+    return _words(text)
+
+
+def floor_slot(moment: datetime) -> datetime:
+    """Round down to a 10-minute boundary."""
+    return moment.replace(minute=moment.minute - moment.minute % 10, second=0, microsecond=0)
+
+
+def nearest_slot(moment: datetime) -> datetime:
+    """Round to the nearest 10-minute boundary; exactly halfway rounds up."""
+    down = floor_slot(moment)
+    return down + SLOT if moment - down >= SLOT / 2 else down
+
+
+def merge_threshold(beats_in_block: int) -> timedelta:
+    """How long a gap may be and still continue a block of N heartbeats."""
+    return timedelta(minutes=min(20, 8 + beats_in_block))
+
+
+class Beat(NamedTuple):
+    """One pending heartbeat row, as sync reads it."""
+
+    ts: str
+    project: str
+    cwd: str
+    source: str
+    branch: Optional[str]
+
+    @property
+    def moment(self) -> datetime:
+        return datetime.fromisoformat(self.ts)
+
+    @property
+    def unfiltered(self) -> bool:
+        """Written by the hook before VID-724, so it may be a bot prompt."""
+        return self.source == SOURCE and self.branch is None
+
+
+def cluster(beats: Iterable[Beat]) -> List[List[Beat]]:
+    """Group one project's heartbeats into work blocks (adaptive merging).
+
+    A gap continues the block while it is at most min(20, 8 + N) minutes,
+    where N is the number of heartbeats already in the block.
+    """
+    blocks: List[List[Beat]] = []
+    for beat in sorted(beats, key=lambda b: b.ts):
+        if blocks and beat.moment - blocks[-1][-1].moment <= merge_threshold(len(blocks[-1])):
+            blocks[-1].append(beat)
+        else:
+            blocks.append([beat])
+    return blocks
+
+
+def block_span(block: List[Beat]):
+    """The calendar times of a block: first beat rounded down, last + 10 min rounded."""
+    start = floor_slot(block[0].moment)
+    end = nearest_slot(block[-1].moment + SLOT)
+    return start, max(end, start + SLOT)
+
+
+def branch_label(block: List[Beat]) -> Optional[str]:
+    """The most common branch description in a block, latest winning a tie."""
+    labels = [humanize_branch(b.branch) for b in block]
+    counts = Counter(label for label in labels if label)
+    if not counts:
+        return None
+    top = max(counts.values())
+    return next(label for label in reversed(labels) if label and counts[label] == top)
 
 
 def project_file_code(contents: str) -> str:
@@ -145,7 +288,37 @@ def resolve_project(cwd: str, root: str, git: Callable = _git) -> Project:
     return Project(guess_project(remote if remote is not None else cwd), confirmed=False)
 
 
-def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str) -> None:
+def current_branch(cwd: str, git: Callable = _git) -> str:
+    """The folder's checked-out branch; "" outside a repository or on a detached HEAD."""
+    return git(["branch", "--show-current"], cwd) or ""
+
+
+def commit_subjects(cwd: str, since: datetime, until: datetime, git: Callable = _git) -> List[str]:
+    """Subjects of the commits made in a folder's repository in a window, newest first."""
+    if not cwd:
+        return []
+    out = git(
+        ["log", "--all", f"--since={since.isoformat()}", f"--until={until.isoformat()}", "--format=%s"],
+        cwd,
+    )
+    return [line for line in (out or "").splitlines() if line.strip()]
+
+
+def _columns(db: sqlite3.Connection) -> set:
+    return {row[1] for row in db.execute("PRAGMA table_info(heartbeats)")}
+
+
+def migrate(db: sqlite3.Connection) -> None:
+    """Create the table, or add the branch column to one made before VID-724."""
+    db.executescript(SCHEMA)
+    if "branch" not in _columns(db):
+        try:
+            db.execute(BRANCH_MIGRATION)
+        except sqlite3.OperationalError:
+            pass  # another hook added it at the same moment
+
+
+def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str, branch: str = "") -> None:
     """Add one heartbeat row; any database error is swallowed, as before."""
     try:
         db = sqlite3.connect(str(db_path))
@@ -153,10 +326,10 @@ def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str) -> None:
         return
     try:
         with db:  # commits on success
-            db.executescript(SCHEMA)
+            migrate(db)
             db.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, source) VALUES(?, ?, ?, ?)",
-                (ts, project, cwd, SOURCE),
+                "INSERT INTO heartbeats(ts, project, cwd, source, branch) VALUES(?, ?, ?, ?, ?)",
+                (ts, project, cwd, SOURCE, branch),
             )
     except sqlite3.Error:
         pass
@@ -164,15 +337,105 @@ def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str) -> None:
         db.close()
 
 
+def read_pending(db_path: Path) -> List[Beat]:
+    """The pending (flushed = 0) heartbeats, read-only; works before the migration too."""
+    db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        branch = "branch" if "branch" in _columns(db) else "NULL"
+        rows = db.execute(
+            f"SELECT ts, project, cwd, COALESCE(source, ?), {branch} FROM heartbeats "
+            "WHERE flushed = 0 ORDER BY project, ts",
+            (SOURCE,),
+        ).fetchall()
+    finally:
+        db.close()
+    return [Beat(*row) for row in rows]
+
+
+def label_block(block: List[Beat], git: Callable = _git):
+    """A block's description and where it came from: branch, commit or misc."""
+    label = branch_label(block)
+    if label:
+        return label, "branch"
+    start, end = block_span(block)
+    for cwd in dict.fromkeys(b.cwd for b in reversed(block) if b.cwd):
+        for subject in commit_subjects(cwd, start, end, git):
+            label = humanize_subject(subject)
+            if label:
+                return label, "commit"
+    return "misc", "misc"
+
+
+def plan(beats: Iterable[Beat], git: Callable = _git) -> dict:
+    """What /worklog sync should write: labelled work blocks per project.
+
+    Heartbeats without a folder are skipped: nothing can label them, and
+    almost all came from multi-line OpenRig messages (VID-798). Blocks made
+    only of rows the hook wrote before VID-724 are flagged needs_review,
+    since they may be bot prompts. latest_ts is the newest row read per
+    project, skipped ones included, for marking them synced.
+    """
+    by_project = {}
+    for beat in beats:
+        by_project.setdefault(beat.project, []).append(beat)
+
+    blocks, skipped, latest = [], {}, {}
+    for project, rows in sorted(by_project.items()):
+        latest[project] = max(b.ts for b in rows)
+        with_folder = [b for b in rows if b.cwd]
+        if len(with_folder) < len(rows):
+            skipped[project] = {"no_folder": len(rows) - len(with_folder)}
+        for block in cluster(with_folder):
+            start, end = block_span(block)
+            label, label_from = label_block(block, git)
+            blocks.append(
+                {
+                    "project": project,
+                    "summary": f"{project}: {label}",
+                    "start": start.isoformat(timespec="minutes"),
+                    "end": end.isoformat(timespec="minutes"),
+                    "label_from": label_from,
+                    "needs_review": all(b.unfiltered for b in block),
+                    "heartbeats": len(block),
+                    "sources": dict(Counter(b.source for b in block)),
+                    "first_ts": block[0].ts,
+                    "last_ts": block[-1].ts,
+                }
+            )
+    totals = {
+        "blocks": len(blocks),
+        "needs_review": sum(b["needs_review"] for b in blocks),
+        "label_from": dict(Counter(b["label_from"] for b in blocks)),
+        "heartbeats_in_blocks": sum(b["heartbeats"] for b in blocks),
+        "heartbeats_skipped": sum(s["no_folder"] for s in skipped.values()),
+    }
+    return {"totals": totals, "blocks": blocks, "skipped": skipped, "latest_ts": latest}
+
+
 # --- Entry point -------------------------------------------------------------
+
+
+USAGE = "usage: worklog.py session-start|heartbeat < hook-payload.json\n       worklog.py plan [--db PATH]"
 
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    default_db = Path.home() / ".claude" / "worklog.db"
+    if argv == ["plan"] or (len(argv) == 3 and argv[:2] == ["plan", "--db"]):
+        db_path = Path(argv[2]) if len(argv) == 3 else default_db
+        if not db_path.exists():
+            print(f"no worklog database at {db_path}", file=sys.stderr)
+            return 1
+        print(json.dumps(plan(read_pending(db_path)), indent=2))
+        return 0
     if argv not in (["session-start"], ["heartbeat"]):
-        print("usage: worklog.py session-start|heartbeat < hook-payload.json", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
         return 2
-    cwd = parse_cwd(sys.stdin.read())
+    payload = sys.stdin.read()
+    if argv == ["heartbeat"] and is_injected_prompt(parse_prompt(payload)):
+        print("OK")  # nobody typed this: no heartbeat
+        return 0
+    cwd = parse_cwd(payload)
     root = repo_root(cwd)
     project = resolve_project(cwd, root)
     if argv == ["session-start"]:
@@ -180,7 +443,7 @@ def main(argv=None) -> int:
         return 0
     if project.code:
         ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        record_heartbeat(Path.home() / ".claude" / "worklog.db", ts, project.code, cwd)
+        record_heartbeat(default_db, ts, project.code, cwd, current_branch(cwd))
     print("OK")
     return 0
 

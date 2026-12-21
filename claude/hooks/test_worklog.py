@@ -20,10 +20,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import worklog  # noqa: E402
 from worklog import (  # noqa: E402
+    Beat,
     Project,
+    block_span,
+    cluster,
+    current_branch,
     guess_project,
+    humanize_branch,
+    humanize_subject,
+    is_injected_prompt,
+    nearest_slot,
     parse_cwd,
+    parse_prompt,
+    plan,
     project_file_code,
+    read_pending,
     record_heartbeat,
     repo_root,
     resolve_project,
@@ -31,7 +42,8 @@ from worklog import (  # noqa: E402
 )
 
 # A UserPromptSubmit payload as Claude Code sends it: the multi-line prompt
-# arrives with \n escapes inside the JSON string.
+# arrives with \n escapes inside the JSON string. This one is an OpenRig
+# delivery, so the heartbeat hook skips it (VID-724).
 MULTI_LINE = json.dumps(
     {
         "session_id": "s1",
@@ -40,6 +52,22 @@ MULTI_LINE = json.dumps(
         "prompt": "From: dev-lead@dotfiles\nTo: dev-builder@dotfiles\n---\nQueue handoff\twith a tab",
     }
 )
+
+# A multi-line prompt a person typed.
+HUMAN_MULTI_LINE = json.dumps(
+    {
+        "session_id": "s1",
+        "hook_event_name": "UserPromptSubmit",
+        "cwd": "/Users/me/Code/org/dotfiles--b",
+        "prompt": "Two things:\n1. fix the hook\n\t2. then open the PR",
+    }
+)
+
+T0 = "2026-12-21T14:"
+
+
+def beat(ts, project="dotfiles", cwd="/r", source="claude-code", branch=""):
+    return Beat(ts, project, cwd, source, branch)
 
 
 def fake_git(answers):
@@ -185,7 +213,7 @@ class EntryPoint(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
             Path(home, ".claude").mkdir()
             Path(project, ".worklog-project").write_text("dotfiles\n")
-            payload = json.loads(MULTI_LINE)
+            payload = json.loads(HUMAN_MULTI_LINE)
             payload["cwd"] = project
             stdin = json.dumps(payload)
 
@@ -196,11 +224,316 @@ class EntryPoint(unittest.TestCase):
             beat = self.run_hook("heartbeat", stdin, home)
             self.assertEqual((beat.returncode, beat.stdout), (0, "OK\n"))
             with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
-                self.assertEqual(conn.execute("SELECT project, cwd FROM heartbeats").fetchall(), [("dotfiles", project)])
+                self.assertEqual(
+                    conn.execute("SELECT project, cwd, branch FROM heartbeats").fetchall(),
+                    [("dotfiles", project, "")],  # not a repository: no branch
+                )
+
+    def test_injected_prompts_add_no_heartbeat(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            Path(home, ".claude").mkdir()
+            Path(project, ".worklog-project").write_text("dotfiles\n")
+            for prompt in [
+                json.loads(MULTI_LINE)["prompt"],
+                "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+            ]:
+                with self.subTest(prompt[:20]):
+                    stdin = json.dumps({"cwd": project, "prompt": prompt})
+                    result = self.run_hook("heartbeat", stdin, home)
+                    self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
+            self.assertFalse(Path(home, ".claude", "worklog.db").exists())
+
+    def test_session_start_still_answers_for_an_injected_prompt(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            Path(project, ".worklog-project").write_text("dotfiles\n")
+            stdin = json.dumps({"cwd": project, "prompt": json.loads(MULTI_LINE)["prompt"]})
+            self.assertIn("project 'dotfiles'", self.run_hook("session-start", stdin, home).stdout)
 
     def test_bad_usage(self):
-        result = self.run_hook("nonsense", "{}", tempfile.gettempdir())
-        self.assertEqual(result.returncode, 2)
+        for mode in (["nonsense"], ["plan", "--db"], ["plan", "--nope", "x"]):
+            with self.subTest(mode):
+                env = dict(os.environ, HOME=tempfile.gettempdir())
+                result = subprocess.run(
+                    [sys.executable, str(self.script), *mode],
+                    input="{}",
+                    capture_output=True,
+                    text=True,
+                    env=env,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 2)
+
+    def test_plan_without_a_database(self):
+        result = subprocess.run(
+            [sys.executable, str(self.script), "plan", "--db", "/no/such/worklog.db"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 1)
+
+
+class InjectedPrompts(unittest.TestCase):
+    def test_prompts_nobody_typed(self):
+        for prompt in [
+            "<task-notification>\n<task-id>abc</task-id>",
+            "  <task-notification>x",
+            "From: dev-lead@dotfiles\nTo: dev-builder2@dotfiles\nSent: 12-21 01:36Z\n---\nQueue handoff",
+            "From: operator-agent@kernel · gen 1\nTo: x@y\n---\nhi",
+            "[OpenRig watchdog scheduler · policy: parked-owner-consumer]\nYou are parked",
+        ]:
+            with self.subTest(prompt[:30]):
+                self.assertTrue(is_injected_prompt(prompt))
+
+    def test_prompts_a_person_typed(self):
+        for prompt in [
+            "",
+            "hi",
+            "fix the From: header parsing",
+            "From: me\nTo: you\nplease look at this",  # no seat addresses
+            "Two lines\nFrom: a@b\nTo: c@d",  # envelope not at the start
+            "what does [OpenRig watchdog] mean?",
+            "/worklog sync",
+        ]:
+            with self.subTest(prompt[:30]):
+                self.assertFalse(is_injected_prompt(prompt))
+
+    def test_parse_prompt(self):
+        self.assertEqual(parse_prompt('{"prompt": "a\\nb"}'), "a\nb")
+        for text in ["", "nope", "[1]", '{"prompt": 3}', "{}"]:
+            with self.subTest(text):
+                self.assertEqual(parse_prompt(text), "")
+
+
+class Labels(unittest.TestCase):
+    def test_branch_descriptions(self):
+        for branch, want in [
+            ("vidbina/vid-676-auto-log-work-sessions", "auto log work sessions"),
+            ("vidbina/vid-724-fix-worklog-heartbeats-losing-branch-and", "fix worklog heartbeats losing branch and"),
+            ("builder2/vid-813-permission-gaps", "permission gaps"),
+            ("feat/dark_mode", "dark mode"),
+            ("kb-135", None),
+            ("one-two-three-four-five-six-seven", "one two three four five six"),
+        ]:
+            with self.subTest(branch):
+                self.assertEqual(humanize_branch(branch), want)
+
+    def test_branches_that_say_nothing(self):
+        for branch in [None, "", "main", "master", "HEAD"]:
+            with self.subTest(branch):
+                self.assertIsNone(humanize_branch(branch))
+
+    def test_commit_subjects(self):
+        for subject, want in [
+            ("feat(nix): add Bun so plugins start [VID-774] (#132)", "add Bun so plugins start"),
+            ("fix: drop the stale cache", "drop the stale cache"),
+            ("refactor(api)!: rename the endpoint [noticket]", "rename the endpoint"),
+            ("Merge branch 'main'", "Merge branch 'main'"),
+            ("feat: [VID-1]", None),
+        ]:
+            with self.subTest(subject):
+                self.assertEqual(humanize_subject(subject), want)
+
+
+class Blocks(unittest.TestCase):
+    def test_worked_example_from_the_skill(self):
+        # SKILL.md's "mixed seated/road session": six blocks.
+        times = (
+            "14:34 14:38 14:45 14:50 14:58 15:06 15:14 15:43 15:55 16:07 "
+            "16:36 16:43 18:10 18:15 18:22 18:30 18:42 18:52"
+        ).split()
+        beats = [beat(f"2026-12-21T{t}:00") for t in times]
+        spans = [tuple(m.strftime("%H:%M") for m in block_span(b)) for b in cluster(beats)]
+        self.assertEqual(
+            spans,
+            [
+                ("14:30", "15:20"),
+                ("15:40", "15:50"),
+                ("15:50", "16:10"),
+                ("16:00", "16:20"),
+                ("16:30", "16:50"),
+                ("18:10", "19:00"),
+            ],
+        )
+
+    def test_gap_equal_to_the_threshold_merges(self):
+        # One beat: threshold 9 min.
+        self.assertEqual(len(cluster([beat(T0 + "00:00"), beat(T0 + "09:00")])), 1)
+        self.assertEqual(len(cluster([beat(T0 + "00:00"), beat(T0 + "09:01")])), 2)
+
+    def test_rounding(self):
+        from datetime import datetime as dt
+
+        self.assertEqual(nearest_slot(dt(2026, 1, 1, 14, 4, 59)).minute, 0)
+        self.assertEqual(nearest_slot(dt(2026, 1, 1, 14, 5)).minute, 10)
+
+
+class Plan(unittest.TestCase):
+    def no_git(self, args, cwd):
+        return None
+
+    def test_branch_label_beats_commits(self):
+        beats = [beat(T0 + "00:00", branch="main"), beat(T0 + "05:00", branch="vidbina/vid-9-ship-it")]
+        block = plan(beats, self.no_git)["blocks"][0]
+        self.assertEqual((block["summary"], block["label_from"]), ("dotfiles: ship it", "branch"))
+
+    def test_most_common_branch_wins(self):
+        beats = [
+            beat(T0 + "00:00", branch="x/vid-1-alpha"),
+            beat(T0 + "01:00", branch="x/vid-2-beta"),
+            beat(T0 + "02:00", branch="x/vid-2-beta"),
+            beat(T0 + "03:00", branch="x/vid-1-alpha"),
+            beat(T0 + "04:00", branch="x/vid-1-alpha"),
+        ]
+        self.assertEqual(plan(beats, self.no_git)["blocks"][0]["summary"], "dotfiles: alpha")
+
+    def test_falls_back_to_commits_in_the_window(self):
+        calls = []
+
+        def git(args, cwd):
+            calls.append((args[0], cwd))
+            return "feat(x): add the thing [VID-3]\nfix: older" if args[0] == "log" else None
+
+        beats = [beat(T0 + "03:00", cwd="/wt", branch="main")]
+        block = plan(beats, git)["blocks"][0]
+        self.assertEqual((block["summary"], block["label_from"]), ("dotfiles: add the thing", "commit"))
+        self.assertEqual(calls, [("log", "/wt")])
+
+    def test_falls_back_to_misc(self):
+        block = plan([beat(T0 + "03:00", branch="")], self.no_git)["blocks"][0]
+        self.assertEqual((block["summary"], block["label_from"]), ("dotfiles: misc", "misc"))
+
+    def test_rows_without_a_folder_are_skipped_not_timed(self):
+        beats = [
+            beat(T0 + "00:00", cwd=""),
+            beat(T0 + "01:00", cwd=""),
+            beat(T0 + "02:00", cwd="/r", branch="x/vid-1-real-work"),
+            beat("2026-12-21T23:00:00", cwd="", project="pb"),
+        ]
+        result = plan(beats, self.no_git)
+        self.assertEqual([b["summary"] for b in result["blocks"]], ["dotfiles: real work"])
+        self.assertEqual(result["blocks"][0]["heartbeats"], 1)
+        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "pb": {"no_folder": 1}})
+        # Skipped rows still count for marking them synced.
+        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "pb": "2026-12-21T23:00:00"})
+        self.assertEqual(
+            result["totals"],
+            {
+                "blocks": 1,
+                "needs_review": 0,
+                "label_from": {"branch": 1},
+                "heartbeats_in_blocks": 1,
+                "heartbeats_skipped": 3,
+            },
+        )
+
+    def test_blocks_of_old_unfiltered_rows_need_review(self):
+        old = [beat(T0 + "00:00", branch=None), beat(T0 + "01:00", branch=None)]
+        mixed = [beat("2026-12-21T16:00:00", branch=None), beat("2026-12-21T16:01:00", branch="")]
+        other_tool = [beat("2026-12-21T18:00:00", source="opencode", branch=None)]
+        flags = [b["needs_review"] for b in plan(old + mixed + other_tool, self.no_git)["blocks"]]
+        self.assertEqual(flags, [True, False, False])
+
+    def test_sources_and_counts(self):
+        beats = [beat(T0 + "00:00"), beat(T0 + "01:00", source="opencode")]
+        block = plan(beats, self.no_git)["blocks"][0]
+        self.assertEqual(block["sources"], {"claude-code": 1, "opencode": 1})
+        self.assertEqual((block["first_ts"], block["last_ts"], block["heartbeats"]), (T0 + "00:00", T0 + "01:00", 2))
+
+
+# The live database's schema before VID-724, column order included.
+OLD_SCHEMA = (
+    "CREATE TABLE heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL, "
+    "flushed INTEGER DEFAULT 0, source TEXT DEFAULT 'claude-code'); "
+    "CREATE INDEX idx_hb ON heartbeats(project, flushed);"
+)
+
+
+class Migration(unittest.TestCase):
+    def old_db(self, tmp):
+        db = Path(tmp, "worklog.db")
+        with closing(sqlite3.connect(str(db))) as conn:
+            conn.executescript(OLD_SCHEMA)
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'pb', '')")
+            conn.execute(
+                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'pb', '/p', 1)"
+            )
+            conn.commit()
+        return db
+
+    def columns(self, db):
+        with closing(sqlite3.connect(str(db))) as conn:
+            return [row[1] for row in conn.execute("PRAGMA table_info(heartbeats)")]
+
+    def test_first_heartbeat_adds_a_nullable_branch_column(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self.old_db(tmp)
+            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
+            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "")
+            self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch"])
+            with closing(sqlite3.connect(str(db))) as conn:
+                rows = conn.execute("SELECT ts, cwd, flushed, source, branch FROM heartbeats ORDER BY ts").fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("2026-12-01T10:00:00", "/p", 1, "claude-code", None),
+                    ("2026-12-20T10:00:00", "", 0, "claude-code", None),
+                    ("2026-12-21T10:00:00", "/p", 0, "claude-code", "x/vid-1-a"),
+                    ("2026-12-21T10:01:00", "/p", 0, "claude-code", ""),
+                ],
+            )
+
+    def test_reading_an_old_database_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self.old_db(tmp)
+            before = db.read_bytes()
+            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None)])
+            self.assertEqual(db.read_bytes(), before)
+            self.assertNotIn("branch", self.columns(db))
+
+    def test_reading_is_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self.old_db(tmp)
+            os.chmod(db, 0o444)
+            try:
+                self.assertEqual(len(read_pending(db)), 1)
+            finally:
+                os.chmod(db, 0o644)
+
+
+class WorktreeSession(unittest.TestCase):
+    """Done when: a sync over a worktree session yields a branch-derived label."""
+
+    def git(self, env, *args):
+        subprocess.run(["git", *args], env=env, check=True, capture_output=True)
+
+    def test_heartbeat_in_a_worktree_then_plan(self):
+        script = Path(worklog.__file__).resolve()
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, GIT_CONFIG_NOSYSTEM="1")
+            env.pop("GIT_CONFIG_GLOBAL", None)
+            repo, worktree = Path(home, "repo"), Path(home, "repo--b")
+            Path(home, ".claude").mkdir()
+            self.git(env, "init", "-q", "-b", "main", str(repo))
+            Path(repo, ".worklog-project").write_text("dotfiles\n")
+            self.git(env, "-C", str(repo), "add", ".worklog-project")
+            self.git(env, "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init")
+            self.git(env, "-C", str(repo), "worktree", "add", "-q", "-b", "vidbina/vid-9-ship-the-fix", str(worktree))
+            # The main checkout stays on main, as in the bug.
+            self.assertEqual(current_branch(str(repo)), "main")
+
+            stdin = json.dumps({"cwd": str(worktree), "prompt": "go"})
+            beat_run = subprocess.run([sys.executable, str(script), "heartbeat"], input=stdin,
+                                      capture_output=True, text=True, env=env, check=False)
+            self.assertEqual(beat_run.stdout, "OK\n")
+
+            db = Path(home, ".claude", "worklog.db")
+            planned = subprocess.run([sys.executable, str(script), "plan", "--db", str(db)],
+                                     capture_output=True, text=True, env=env, check=False)
+            self.assertEqual(planned.returncode, 0, planned.stderr)
+            block = json.loads(planned.stdout)["blocks"][0]
+            self.assertEqual((block["summary"], block["label_from"]), ("dotfiles: ship the fix", "branch"))
 
 
 if __name__ == "__main__":
