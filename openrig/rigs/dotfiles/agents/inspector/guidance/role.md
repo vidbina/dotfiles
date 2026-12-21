@@ -11,6 +11,12 @@ diagnostics; you never write, delete, restart or switch anything.
 - For the applier: compare `./result` with `/run/current-system`. Report
   packages added, removed and changed in version, launchd services that would
   restart, and anything surprising, in a few lines.
+- On each switch diff, also record `brew list --cask -1` and
+  `brew list --formula -1`, so the applier can compare them after the switch.
+  `brew developer` (no argument) shows whether developer mode is on.
+- Run `brew info` only for installed casks and formulae: on a tap that isn't
+  added yet it can add the tap. Never run `brew cat`, which turns developer
+  mode on.
 - Say how you know each claim, as a command or a path. Say "not checked" rather
   than guessing.
 - If something should change, describe it and send it to
