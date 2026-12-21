@@ -241,6 +241,7 @@ class EntryPoint(unittest.TestCase):
             for prompt in [
                 json.loads(MULTI_LINE)["prompt"],
                 "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+                '\n\n<pasted_content id="2dfa">\nFrom: a@rig\nTo: b@rig\nSent: 12-21 18:00Z\n---\nhi',
                 "go on",
             ]:
                 with self.subTest(prompt[:20]):
@@ -249,7 +250,9 @@ class EntryPoint(unittest.TestCase):
                     self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
             with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
                 rows = conn.execute("SELECT cwd, origin FROM heartbeats ORDER BY rowid").fetchall()
-            self.assertEqual(rows, [(project, "agent"), (project, "agent"), (project, "human")])
+            self.assertEqual(
+                rows, [(project, "agent"), (project, "agent"), (project, "agent"), (project, "human")]
+            )
 
     def test_session_start_still_answers_for_an_injected_prompt(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
@@ -289,6 +292,15 @@ class InjectedPrompts(unittest.TestCase):
             "From: dev-lead@dotfiles\nTo: dev-builder2@dotfiles\nSent: 12-21 01:36Z\n---\nQueue handoff",
             "From: operator-agent@kernel · gen 1\nTo: x@y\n---\nhi",
             "[OpenRig watchdog scheduler · policy: parked-owner-consumer]\nYou are parked",
+            # VID-828: deliveries arrive as pastes. Shape captured from a real
+            # UserPromptSubmit payload (body redacted).
+            '\n\n<pasted_content id="2dfa">\nFrom: probe-lead@probe\nTo: probe-builder@probe\n'
+            "Sent: 12-21 18:00Z · gen 00000000\n---\nQueue handoff",
+            '<pasted_content id="dc70">\nFrom: dev-lead@dotfiles\nTo: dev-builder@dotfiles\n'
+            "Sent: 12-21 17:07Z\n---\ndev-lead correction",
+            '<pasted_content id="dc70">\nRecovered queue notification: a wake that failed '
+            "before input is retried once when the current binding is reachable again.\n"
+            "From: dev-lead@dotfiles\nTo: dev-builder@dotfiles\nSent: 12-21 17:15Z · gen 1\n---\nQueue handoff",
         ]:
             with self.subTest(prompt[:30]):
                 self.assertTrue(is_injected_prompt(prompt))
@@ -302,6 +314,13 @@ class InjectedPrompts(unittest.TestCase):
             "Two lines\nFrom: a@b\nTo: c@d",  # envelope not at the start
             "what does [OpenRig watchdog] mean?",
             "/worklog sync",
+            # A pasted email keeps its human origin: its Sent: line isn't OpenRig's.
+            '<pasted_content id="ab12">\nFrom: alice@example.com\nTo: bob@example.com\n'
+            "Sent: Monday, December 21, 2026 9:12 AM\nSubject: invoice",
+            '<pasted_content id="ab12">\nFrom: Alice <alice@example.com>\nTo: bob@example.com\nhello',
+            # Typed text before a pasted delivery: a person wrote this prompt.
+            'look at this:\n<pasted_content id="ab12">\nFrom: dev-lead@dotfiles\n'
+            "To: dev-builder@dotfiles\nSent: 12-21 17:07Z\n---\nhi",
         ]:
             with self.subTest(prompt[:30]):
                 self.assertFalse(is_injected_prompt(prompt))

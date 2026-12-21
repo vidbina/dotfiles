@@ -60,11 +60,20 @@ HUMAN, AGENT = "human", "agent"
 # Prompts nobody typed: Claude Code's background-task notifications, and
 # OpenRig deliveries (peer messages and queue wakes carry a From:/To:
 # envelope; watchdog nudges and other scheduler text a bracketed tag).
+#
+# OpenRig types a delivery into the pane as a paste, so the hook usually sees
+# it wrapped: '\n\n<pasted_content id="2dfa">\nFrom: …' (VID-828), sometimes
+# with a "Recovered queue notification: …" line before From:. A person can
+# paste an email too, so a wrapped envelope counts only with OpenRig's own
+# "Sent: 12-21 17:07Z" line; an email's Sent: line has a different format.
 _INJECTED = re.compile(
     r"\A\s*(?:"
     r"<task-notification>"
     r"|From: \S+@\S+[^\n]*\nTo: \S+@\S+"
     r"|\[OpenRig "
+    r"|<pasted_content id=\"[^\"]*\">\s*"
+    r"(?:Recovered queue notification:[^\n]*\n)?"
+    r"From: \S+@\S+[^\n]*\nTo: \S+@\S+[^\n]*\nSent: \d\d-\d\d \d\d:\d\dZ"
     r")"
 )
 
