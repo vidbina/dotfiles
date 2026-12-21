@@ -10,3 +10,13 @@ auto_switch = false
 # address (dev-builder@dotfiles), so the title carries the rig and the seat.
 # {workspace} follows for Herdr workspaces that aren't OpenRig views.
 window_title = "{terminal_title} · {workspace}"
+
+# Spaces: name only. The default second row showed the git branch of the space's
+# folder (e.g. vidbina/ha-2-devenv…), which read as noise in the sidebar.
+[ui.sidebar.spaces]
+rows = [["state_icon", "workspace"]]
+
+# Agents: one row with the seat address (dev-lead@hands), which OpenRig sets as the
+# pane title, instead of "space · openrig:rig:<id>" over "claude".
+[ui.sidebar.agents]
+rows = [["state_icon", "terminal_title_stripped"]]
