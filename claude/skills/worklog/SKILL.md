@@ -1,6 +1,6 @@
 ---
 name: worklog
-description: "Auto-log working time to the Work Log Google Calendar. Three modes: (1) collect — silent heartbeat recording via UserPromptSubmit hook, (2) sync — flush pending heartbeats across all projects to Calendar (run in a dedicated session), (3) review — show all unreviewed entries for approval. Heartbeats are never purged until the user explicitly approves them. On first use per project, backpopulates 30 days of history from git log (HITL). The skill only writes to the dedicated Work Log calendar, never to any other calendar."
+description: "Auto-log working time to the Work Log Google Calendar. Three modes: (1) collect — silent heartbeat recording via UserPromptSubmit hook, (2) sync — flush pending heartbeats across all projects to Calendar (run in a dedicated session), (3) review — show all unreviewed entries for approval. Heartbeats are never purged until the user explicitly approves them. On first use per project, backpopulates 30 days of history from git log (HITL). The skill only writes to two calendars: the Work Log calendar for the owner's time and 'Work log [agents]' for agents' time, never to any other calendar."
 api_description: "Work time logging to Google Calendar with three modes: collect (hook, silent), sync (dedicated session, cross-project flush), and review (/worklog, cross-project approval). Three-state heartbeat lifecycle: pending → synced → approved."
 allowed-tools: Bash Grep Read AskUserQuestion mcp__claude_ai_Google_Calendar__list_events mcp__claude_ai_Google_Calendar__create_event mcp__claude_ai_Google_Calendar__update_event mcp__claude_ai_Google_Calendar__list_calendars
 ---
@@ -21,7 +21,7 @@ Auto-log working time to Google Calendar. **Three modes: collect (automatic), sy
 >
 > **10-minute granularity.** All timestamps round to the nearest 10-min boundary. Good enough for time allocation; not a timeclock.
 >
-> **One calendar per context.** All writes go to a single Work Log calendar resolved from config. No other calendar is ever touched.
+> **Two calendars, nothing else.** The owner's time goes to the Work Log calendar resolved from config; agents' time (prompts nobody typed) goes to the calendar named exactly `Work log [agents]`. No other calendar is ever touched.
 >
 > **Git history as ground truth for backpopulation.** On first use per project, reconstruct 30 days of work blocks from commit timestamps. Backpopulation is HITL.
 
@@ -40,7 +40,13 @@ The calendar ID is resolved in this order (first match wins):
 }
 ```
 
-**This is the only calendar the skill writes to per session.** The resolved calendar ID is used for all sync operations in that session. To switch calendars for a project, add a `.worklog-config` in its repo root.
+**This is the only calendar for the owner's time per session.** The resolved calendar ID is used for all human blocks in that session. To switch calendars for a project, add a `.worklog-config` in its repo root.
+
+### Agents calendar
+
+Agent blocks (`scope: "agent"` in the plan: time when only task notifications and OpenRig deliveries arrived) go to a second calendar the owner created, named exactly **`Work log [agents]`**. Find its ID with `list_calendars`, matching the name exactly (case and brackets included). If no calendar has that name, **stop the sync and say so**: don't fall back to the Work Log calendar or any other, and don't create one. A `.worklog-config` override changes only the human calendar.
+
+The two calendars together are the only ones the skill writes to. Same entry format in both; the calendar is the filter, so agent entries carry no prefix or colour.
 
 ## Entry format
 
@@ -83,16 +89,16 @@ For repos under an org folder (e.g. `Code/asabina-de/yo-convo-bot`), the first s
 
 ### Short description
 
-Derive from (in priority order):
-1. **Branch name** — strip the owner prefix and ticket ID, humanize the slug (e.g. `vidbina/vid-676-auto-log-work-sessions` → `auto-log work sessions`)
-2. **Last commit subject** — if no meaningful branch
-3. **Project code alone** — as a last resort (e.g. `dotfiles: misc`)
+`worklog.py plan` derives it for each work block (in priority order):
+1. **Branch name** recorded with the heartbeats (the most common one in the block): strip the owner prefix and ticket ID, humanize the slug (e.g. `vidbina/vid-676-auto-log-work-sessions` → `auto log work sessions`). `main`, `master` and the like say nothing and are passed over.
+2. **Commit subject** of the newest commit made in the block's window in one of its folders, without type, scope and tags
+3. **`misc`** as a last resort (e.g. `dotfiles: misc`)
 
-Keep to ~3-6 words. This is for calendar glanceability, not precision.
+At most 6 words. This is for calendar glanceability, not precision.
 
 ## Heartbeat database
 
-Activity is tracked via a SQLite database at `~/.claude/worklog.db`. A `UserPromptSubmit` hook appends a heartbeat on every user message — this captures thinking/reviewing/discussing time that git history misses.
+Activity is tracked via a SQLite database at `~/.claude/worklog.db`. A `UserPromptSubmit` hook appends a heartbeat on every prompt a session receives, tagged with whether a person typed it — this captures thinking/reviewing/discussing time that git history misses, and agents' time apart from it.
 
 ### Schema
 
@@ -102,18 +108,33 @@ CREATE TABLE IF NOT EXISTS heartbeats (
   project TEXT    NOT NULL,
   cwd     TEXT    NOT NULL,
   source  TEXT    DEFAULT 'claude-code',  -- which tool recorded this heartbeat
-  flushed INTEGER DEFAULT 0              -- 0 = pending, 1 = synced, 2 = approved
+  flushed INTEGER DEFAULT 0,             -- 0 = pending, 1 = synced, 2 = approved
+  branch  TEXT,                          -- the folder's branch when the heartbeat was written
+  origin  TEXT                           -- 'human' or 'agent': who sent the prompt
 );
-CREATE INDEX IF NOT EXISTS idx_heartbeats_project_flushed ON heartbeats(project, flushed);
+CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);
 ```
 
-**Migration for existing databases:** The hook's `CREATE TABLE IF NOT EXISTS` handles new installs. For existing DBs, run once:
+**Migrations for existing databases:**
 
-```sql
-ALTER TABLE heartbeats ADD COLUMN source TEXT DEFAULT 'claude-code';
-```
+- `source`: run once by hand when it was added: `ALTER TABLE heartbeats ADD COLUMN source TEXT DEFAULT 'claude-code';`. Existing rows got `source='claude-code'`.
+- `branch` and `origin` (VID-724): the hook adds them on its first write (`ALTER TABLE heartbeats ADD COLUMN branch TEXT`, likewise `origin`); nothing to run. Both are nullable, so queries that don't select them keep working.
 
-Existing rows get `source='claude-code'` (the default). This is backwards-compatible — queries that don't select `source` continue to work.
+**`origin` values:**
+
+| Value | Meaning |
+|---|---|
+| `human` | a person typed the prompt |
+| `agent` | nobody typed it: a background-task notification or an OpenRig delivery (see the hook below) |
+| `NULL` | written before VID-724, or by another tool (`opencode`): not checked. The planner counts these as the owner's time, and flags blocks made only of old `claude-code` rows for review |
+
+**`branch` values:**
+
+| Value | Meaning |
+|---|---|
+| a branch name | the folder's checked-out branch when the heartbeat was written |
+| `''` | the folder has no branch (not a repository, or a detached HEAD) |
+| `NULL` | written before VID-724, or by another tool: no branch recorded |
 
 **Source values:**
 
@@ -132,31 +153,20 @@ Existing rows get `source='claude-code'` (the default). This is backwards-compat
 
 ### UserPromptSubmit hook (collect mode)
 
-The hook appends one row per user message:
+`settings.json` runs `python3 <dotfiles>/claude/hooks/worklog.py heartbeat`, which reads the hook's JSON payload from stdin and appends one row with the time, project, folder (`cwd`), the folder's branch (`git branch --show-current`) and the prompt's `origin`.
 
-```bash
-INPUT=$(cat)
-DIR=$(echo "$INPUT" | jq -r '.cwd // empty')
-PROJECT=$(cd "$DIR" 2>/dev/null && basename "$(git remote get-url origin 2>/dev/null || echo "$DIR")" .git | cut -d- -f1 | tr '[:upper:]' '[:lower:]')
-[ -n "$PROJECT" ] && sqlite3 ~/.claude/worklog.db "
-  CREATE TABLE IF NOT EXISTS heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL, source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0);
-  INSERT INTO heartbeats(ts, project, cwd, source) VALUES(
-    strftime('%Y-%m-%dT%H:%M:%S', 'now', 'localtime'),
-    '$PROJECT',
-    '$DIR',
-    'claude-code'
-  );
-"
-```
+**Prompts nobody typed are recorded as `origin = 'agent'`.** The hook fires on every prompt a session receives. These count as agents':
+- Claude Code's background-task notifications (`<task-notification>…`);
+- OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope) and watchdog or scheduler nudges (`[OpenRig …`).
 
-**Note:** Claude Code passes session context (including `cwd`) via JSON on stdin. The hook reads stdin first.
+Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them. The prompt text itself is never stored.
 
-The `CREATE TABLE IF NOT EXISTS` makes the hook idempotent — first run creates the table, subsequent runs just insert.
+`claude/hooks/test_worklog.py` covers the hook; CI runs it in the `hook-tests` job.
 
 ### Lifecycle
 
-1. **Hook writes heartbeats** — one per user prompt, with project code and timestamp (`flushed=0`)
-2. **User runs `/worklog sync`** — reads pending heartbeats, clusters into work blocks, writes to calendar
+1. **Hook writes heartbeats** — one per prompt, with project code, timestamp, branch and origin (`flushed=0`)
+2. **User runs `/worklog sync`** — reads pending heartbeats, clusters into human and agent work blocks, writes each to its calendar
 3. **Sync marks heartbeats as synced** — `UPDATE heartbeats SET flushed = 1 WHERE ...`
 4. **User runs `/worklog review`** — reviews all `flushed=1` rows across all projects
 5. **User approves** — `UPDATE heartbeats SET flushed = 2 WHERE ...`
@@ -164,7 +174,7 @@ The `CREATE TABLE IF NOT EXISTS` makes the hook idempotent — first run creates
 
 ## Sync mode (`/worklog sync`)
 
-Flushes pending heartbeats across **all projects** to the Work Log calendar. This is the only mode that writes to Google Calendar.
+Flushes pending heartbeats across **all projects** to the Work Log calendar (the owner's time) and the `Work log [agents]` calendar (agents' time). This is the only mode that writes to Google Calendar.
 
 **Intended usage:** Run in a dedicated Claude session whose sole purpose is time-tracking. The user spins up a "worklog" session, runs `/worklog sync` (or sets up a `/loop` to repeat it), and leaves it running. The sync session is allowed to produce visible output — tool calls, status messages — because the user has opted into that by opening the session.
 
@@ -178,23 +188,47 @@ Before reading heartbeats, resolve the calendar ID:
 
 Store the resolved `calendar_id` and `timezone` for use in all subsequent steps.
 
-### 1. Read all unflushed heartbeats
+Then find the agents calendar: `list_calendars`, and keep the ID of the one named exactly `Work log [agents]`. If there is none, stop here and report "No calendar named 'Work log [agents]' — create it or fix its name; nothing was synced." Don't fall back to another calendar.
 
-```sql
-SELECT project, ts, cwd FROM heartbeats
-WHERE flushed = 0
-ORDER BY project, ts;
+### 1. Plan the blocks
+
+Don't cluster or label by hand. Run the tested planner, which reads the pending heartbeats read-only and prints JSON:
+
+```bash
+python3 ~/Code/vidbina/dotfiles/claude/hooks/worklog.py plan
 ```
 
-If no unflushed heartbeats exist, report "Nothing to sync — no pending heartbeats." and exit.
+```json
+{
+  "totals": {"blocks": 2, "human": 1, "agent": 1, "needs_review": 0,
+             "label_from": {"branch": 2}, "heartbeats_in_blocks": 10,
+             "heartbeats_absorbed": 2, "heartbeats_skipped": 4},
+  "blocks": [
+    {"project": "dotfiles", "scope": "human",
+     "summary": "dotfiles: fix worklog heartbeats losing branch and",
+     "start": "2026-12-21T14:30", "end": "2026-12-21T15:20", "label_from": "branch",
+     "needs_review": false, "heartbeats": 7, "agent_absorbed": 2, "sources": {"claude-code": 7},
+     "first_ts": "2026-12-21T14:34:00", "last_ts": "2026-12-21T15:14:00"},
+    {"project": "dotfiles", "scope": "agent",
+     "summary": "dotfiles: fix worklog heartbeats losing branch and",
+     "start": "2026-12-21T15:40", "end": "2026-12-21T16:00", "label_from": "branch",
+     "needs_review": false, "heartbeats": 3, "agent_absorbed": 0, "sources": {"claude-code": 3},
+     "first_ts": "2026-12-21T15:41:00", "last_ts": "2026-12-21T15:49:00"}
+  ],
+  "skipped": {"pb": {"no_folder": 4}},
+  "latest_ts": {"dotfiles": "2026-12-21T15:14:00", "pb": "2026-12-21T16:02:11"}
+}
+```
 
-### 2. Group by project
+If `totals.blocks` is 0 and nothing was skipped, report "Nothing to sync — no pending heartbeats." and exit.
 
-Cluster heartbeats by project. For each project:
+- **`scope`**: which calendar the block goes to. `human` blocks are built from heartbeats a person typed (and from unchecked `NULL`-origin rows); `agent` blocks only from agents' heartbeats. An agent heartbeat inside a human block's time adds nothing (`agent_absorbed` counts them), and one between two human blocks never joins them.
+- **`skipped`**: heartbeats without a folder. Nothing can label them, and almost all came from multi-line OpenRig messages before the VID-798 fix. They never become calendar time.
+- **`needs_review: true`**: every heartbeat in the block was written before VID-724, when the hook still counted task notifications and OpenRig deliveries. The block may be agents working with nobody at the keyboard. Don't write these blocks on your own. Show the owner how many there are, per project and day, and ask once which to do: write them, leave them pending, or mark them synced without writing them (they stay in the database for review either way). Never delete heartbeats.
 
-### 3. Cluster into work blocks
+### 2. How the planner clusters (reference)
 
-Group heartbeats into continuous work blocks using **adaptive merging**. Instead of a fixed merge window, the gap threshold grows with the size of the current cluster:
+`worklog.py plan` groups each project's heartbeats into continuous work blocks using **adaptive merging**. Instead of a fixed merge window, the gap threshold grows with the size of the current cluster:
 
 1. Sort heartbeats chronologically.
 2. Walk the sorted list. For each consecutive pair, compute the gap.
@@ -255,18 +289,22 @@ The dense seated block (A) stays merged because the threshold grows with each he
 **Key insight:** the algorithm is self-correcting. Each merged heartbeat grows N, raising the threshold for the next gap. Each split resets N to 1, tightening the threshold. This means dense work earns progressively more tolerance, while sporadic check-ins stay conservative.
 
 Each block's:
-- `startTime` = first heartbeat in the cluster (rounded down to 10-min)
-- `endTime` = last heartbeat in the cluster + 10 min (rounded up to 10-min)
+- `startTime` = first heartbeat in the cluster, rounded down to 10 min
+- `endTime` = last heartbeat in the cluster + 10 min, rounded to the nearest 10 min (half up)
+
+`claude/hooks/test_worklog.py` checks the planner against this worked example.
 
 **Known imprecision: pre-prompt thinking time.** Heartbeats fire on user messages, not on session start. Time spent before the first prompt — reading context, researching, formulating the question — is only captured incidentally via the round-down on `startTime`. A prompt at 14:07 gets a start of 14:00 (7 min buffer); a prompt at 14:01 gets 14:00 (1 min buffer). This is inconsistent and unrelated to actual thinking time. The tail end is more generous (`+ 10 min` after the last heartbeat), which roughly compensates. Both imprecisions are a trade-off for calendar legibility at 10-minute granularity.
 
-### 4. Find or create calendar entries
+### 3. Find or create calendar entries
 
-For each work block, search for today's entries on the Work Log calendar matching this project:
+Each block goes to the calendar its `scope` names: `human` → the Work Log calendar, `agent` → `Work log [agents]`. Human and agent blocks may overlap in time; they never share a calendar, so they never extend each other.
+
+For each block from the plan (minus any `needs_review` blocks the owner didn't approve), search for today's entries on the block's calendar matching this project:
 
 ```
 list_events(
-  calendarId: {resolved_calendar_id},
+  calendarId: {the block's calendar ID},
   startTime: block date 00:00,
   endTime: block date 23:59,
   fullText: "{project}:"
@@ -278,23 +316,25 @@ list_events(
 **If a matching entry exists but its `endTime` is >20 min before the block's start:** this is a previous work block. Create a new entry.
 
 **If no matching entry exists:** create a new entry:
-- `summary`: `{project}: {short description}`
-- `startTime`: block start
-- `endTime`: block end
-- `calendarId`: the Work Log calendar ID
+- `summary`: the block's `summary` (`{project}: {short description}`)
+- `startTime`: the block's `start`
+- `endTime`: the block's `end`
+- `calendarId`: the block's calendar ID (by `scope`)
 
-For the short description, derive it from the `cwd` field of the heartbeats — look up the branch name via `git -C {cwd} branch --show-current` for each unique cwd, then apply the short description heuristic.
+Use the planner's `summary` as it is. Don't look up a folder's branch at sync time: by then a worktree may be on another branch, and the main checkout sits on `main` (VID-724).
 
-### 5. Mark heartbeats as synced
+### 4. Mark heartbeats as synced
 
-After successfully writing to the calendar:
+After successfully writing a project's blocks to the calendar, mark everything the plan read for it, skipped rows included, using that project's `latest_ts`:
 
 ```sql
 UPDATE heartbeats SET flushed = 1
 WHERE project = '{project}' AND flushed = 0 AND ts <= '{latest_ts}';
 ```
 
-### 6. Purge approved data
+If the owner chose to leave a project's `needs_review` blocks pending, mark only up to the `last_ts` before its first such block instead.
+
+### 5. Purge approved data
 
 Clean up approved heartbeats older than 30 days:
 
@@ -302,14 +342,15 @@ Clean up approved heartbeats older than 30 days:
 DELETE FROM heartbeats WHERE flushed = 2 AND ts < datetime('now', '-30 days');
 ```
 
-### 7. Report
+### 6. Report
 
-After processing all projects, print a summary. When heartbeats come from multiple sources, show the breakdown:
+After processing all projects, print a summary. When heartbeats come from multiple sources, show the breakdown, and say how many were skipped or held for review:
 
 ```
 Synced {N} projects:
-  dotfiles: 1 entry extended (07:30–08:20) [claude-code: 8, opencode: 4]
+  dotfiles: 1 entry extended (07:30–08:20) [claude-code: 8, opencode: 4]; agents: 2 new entries
   yo: 1 new entry (09:10–10:40) [opencode: 6]
+  pb: 12 heartbeats skipped (no folder); 3 blocks held for review
   kb: nothing to sync
 
 Next sync: run `/worklog sync` again or set up `/loop 31m /worklog sync`
@@ -327,10 +368,9 @@ This fires every 31 minutes, flushing all projects. The loop runs in the dedicat
 
 ### Round to 10-min boundaries
 
-All times round to the nearest 10 minutes:
-- 14:03 → 14:00
-- 14:07 → 14:10
-- 14:25 → 14:30
+The planner rounds a block's start down and its end (last heartbeat + 10 min) to the nearest 10 minutes, half up:
+- start 14:07 → 14:00
+- end 15:24 → 15:20, 15:25 → 15:30
 
 ## Review mode (`/worklog` or `/worklog review`)
 
@@ -427,7 +467,7 @@ If `.worklog-project` does not exist: output a prompt telling the agent to confi
 
 ## Anti-patterns
 
-- **Don't write to any calendar other than the resolved Work Log calendar.** The calendar ID comes from config (project-local → global → first-use prompt). Never override it ad-hoc.
+- **Don't write to any calendar other than the resolved Work Log calendar and `Work log [agents]`.** The Work Log ID comes from config (project-local → global → first-use prompt); the agents calendar is found by its exact name. Never override either ad-hoc, and never fall back from one to the other.
 - **Don't sync in work sessions.** Sync belongs in a dedicated session. Work sessions only collect heartbeats.
 - **Don't create duplicate entries.** Always search before creating. Extend existing entries within the 30-min window.
 - **Don't backpopulate twice.** Check for existing entries before backpopulating.

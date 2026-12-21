@@ -5984,6 +5984,8 @@ Plugins run in-process (Bun runtime) — they are TypeScript functions, not shel
 
 The Claude Code side is [[file:claude/hooks/worklog.py]], a standard-library Python script that =settings.json= runs as =worklog.py session-start= (=SessionStart=) and =worklog.py heartbeat= (=UserPromptSubmit=). The parsing and project resolution are pure functions, kept apart from the thin entry point that reads the hook's JSON from stdin. [[file:claude/hooks/test_worklog.py]] covers them, multi-line prompts included (VID-798), and CI runs it in the =hook-tests= job (=.github/workflows/hook-tests.yml=).
 
+Since VID-724 the heartbeat also records the folder's branch and the prompt's origin (nullable =branch= and =origin= columns the hook adds on its first write). =origin= is =agent= for prompts nobody typed (task notifications and OpenRig deliveries) and =human= otherwise. =worklog.py plan= is the tested half of =/worklog sync=: it reads the pending heartbeats read-only, groups the owner's heartbeats into human blocks and the rest into agent blocks (an agent heartbeat inside a human block adds nothing), labels each from its branch, then the commits in its window, then =misc=, and flags what it can't trust (no folder, or written before VID-724). The skill keeps only the calendar writes: human blocks to the Work Log calendar, agent blocks to =Work log [agents]=.
+
 **** Anthropic Tools
 
 In order to use [[https://platform.claude.com/docs/en/managed-agents/quickstart#homebrew-(macos)]Claude Managed Agents] for background work, we're installing ant:
