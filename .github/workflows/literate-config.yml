@@ -47,6 +47,8 @@ jobs:
       # The v2 prefix keeps the broken caches saved from the multi-user store
       # from being restored. Caches older than a week, the current key
       # included, are purged after the job, so the next run saves a fresh one.
+      # purge-primary-key stays unset: "always" purged the current key on
+      # every run, whatever its age, and re-saved 1 GB each time.
       - uses: nix-community/cache-nix-action@v6
         if: steps.filter.outputs.literate == 'true'
         with:
@@ -56,7 +58,6 @@ jobs:
           purge: true
           purge-prefixes: nix-v2-${{ runner.os }}-
           purge-created: 604800
-          purge-primary-key: always
 
       - name: Check config
         if: steps.filter.outputs.literate == 'true'
