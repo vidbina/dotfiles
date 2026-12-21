@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,6 +23,8 @@ import worklog  # noqa: E402
 from worklog import (  # noqa: E402
     Beat,
     Project,
+    backfill,
+    backfill_change,
     block_span,
     cluster,
     current_branch,
@@ -29,17 +32,22 @@ from worklog import (  # noqa: E402
     humanize_branch,
     humanize_subject,
     is_injected_prompt,
+    mark_synced,
+    match_origin,
     nearest_slot,
     parse_cwd,
     parse_prompt,
     plan,
     project_file_code,
+    prompt_index,
     prompt_origin,
+    prompt_text,
     read_pending,
     record_heartbeat,
     repo_root,
     resolve_project,
     session_message,
+    transcript_prompts,
 )
 
 # A UserPromptSubmit payload as Claude Code sends it: the multi-line prompt
@@ -634,6 +642,241 @@ class WorktreeSession(unittest.TestCase):
             self.assertEqual(planned.returncode, 0, planned.stderr)
             block = json.loads(planned.stdout)["blocks"][0]
             self.assertEqual((block["summary"], block["label_from"]), ("dotfiles: ship the fix", "branch"))
+
+
+def utc(local_ts):
+    """A heartbeat's naive local time as the UTC stamp a transcript records."""
+    moment = datetime.fromisoformat(local_ts).astimezone().astimezone(timezone.utc)
+    return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def user_record(local_ts, cwd, content, **extra):
+    return json.dumps({"type": "user", "cwd": cwd, "timestamp": utc(local_ts), "message": {"role": "user", "content": content}, **extra})
+
+
+def queued_record(local_ts, cwd, prompt):
+    return json.dumps(
+        {"type": "attachment", "cwd": cwd, "timestamp": utc(local_ts), "attachment": {"type": "queued_command", "prompt": prompt}}
+    )
+
+
+def scheduled_record(local_ts, cwd):
+    return json.dumps({"type": "system", "cwd": cwd, "timestamp": utc(local_ts), "content": "Running scheduled task (Dec 15 1:25pm)"})
+
+
+DELIVERY = '\n\n<pasted_content id="2dfa">\nFrom: a@rig\nTo: b@rig\nSent: 12-21 18:00Z\n---\nQueue handoff'
+
+
+class TranscriptPrompts(unittest.TestCase):
+    def test_prompt_text(self):
+        self.assertEqual(prompt_text("hi"), "hi")
+        self.assertEqual(prompt_text([{"type": "text", "text": "a"}, {"type": "image"}, {"type": "text", "text": "b"}]), "a\nb")
+        self.assertIsNone(prompt_text([{"type": "tool_result", "tool_use_id": "t"}]))
+        self.assertIsNone(prompt_text(None))
+
+    def test_prompts_and_their_origin(self):
+        lines = [
+            user_record("2026-12-20T10:00:00", "/r", "fix it"),
+            user_record("2026-12-20T10:01:00", "/r", DELIVERY),
+            user_record("2026-12-20T10:02:00", "/r", [{"type": "text", "text": "look"}]),
+            queued_record("2026-12-20T10:03:00", "/r", DELIVERY),
+            queued_record("2026-12-20T10:04:00", "/r", "and also this"),
+            scheduled_record("2026-12-20T10:05:00", "/r"),
+        ]
+        found = [(cwd, origin) for _, cwd, origin in transcript_prompts(lines)]
+        self.assertEqual(
+            found,
+            [("/r", "human"), ("/r", "agent"), ("/r", "human"), ("/r", "agent"), ("/r", "human"), ("/r", "scheduled")],
+        )
+
+    def test_records_that_are_not_prompts(self):
+        lines = [
+            user_record("2026-12-20T10:00:00", "/r", [{"type": "tool_result", "tool_use_id": "t", "content": "x"}]),
+            user_record("2026-12-20T10:00:00", "/r", "Builder watch, hourly", isMeta=True),
+            user_record("2026-12-20T10:00:00", "/r", "summary", isCompactSummary=True),
+            json.dumps({"type": "assistant", "cwd": "/r", "timestamp": utc("2026-12-20T10:00:00")}),
+            json.dumps({"type": "user", "timestamp": utc("2026-12-20T10:00:00"), "message": {"content": "no folder"}}),
+            json.dumps({"type": "user", "cwd": "/r", "timestamp": "nonsense", "message": {"content": "x"}}),
+            "not json {",
+        ]
+        self.assertEqual(list(transcript_prompts(lines)), [])
+
+    def test_the_timestamp_is_utc(self):
+        (moment, _, _), = transcript_prompts([user_record("2026-12-20T10:00:00", "/r", "hi")])
+        self.assertEqual(moment, datetime.fromisoformat("2026-12-20T10:00:00").astimezone())
+
+
+class MatchOrigin(unittest.TestCase):
+    def index(self, *lines):
+        return prompt_index(transcript_prompts(lines))
+
+    def test_match_within_the_window_in_the_same_folder(self):
+        index = self.index(user_record("2026-12-20T10:00:01", "/r", DELIVERY), user_record("2026-12-20T10:00:00", "/other", "hi"))
+        self.assertEqual(match_origin("2026-12-20T10:00:00", "/r", index), "agent")
+        self.assertEqual(match_origin("2026-12-20T10:00:00", "/other", index), "human")
+
+    def test_unmatched(self):
+        index = self.index(user_record("2026-12-20T10:00:03", "/r", "hi"))
+        self.assertEqual(match_origin("2026-12-20T10:00:00", "/r", index), "unmatched")  # 3 s off
+        self.assertEqual(match_origin("2026-12-20T10:00:03", "/elsewhere", index), "unmatched")
+
+    def test_disagreeing_prompts_are_ambiguous(self):
+        index = self.index(user_record("2026-12-20T10:00:00", "/r", "y"), queued_record("2026-12-20T10:00:01", "/r", DELIVERY))
+        self.assertEqual(match_origin("2026-12-20T10:00:00", "/r", index), "ambiguous")
+
+    def test_a_scheduled_task_outranks_its_own_prompt_record(self):
+        # A scheduled slash command logs its prompt as a plain user message.
+        index = self.index(scheduled_record("2026-12-20T10:00:00", "/r"), user_record("2026-12-20T10:00:00", "/r", "<command-message>worklog"))
+        self.assertEqual(match_origin("2026-12-20T10:00:00", "/r", index), "agent")
+
+    def test_what_a_backfill_may_change(self):
+        for old, found, new in [
+            (None, "human", "human"),
+            (None, "agent", "agent"),
+            (None, "unmatched", None),
+            (None, "ambiguous", None),
+            ("human", "agent", "agent"),
+            ("human", "human", None),
+            ("human", "ambiguous", None),
+            ("human", "unmatched", None),
+            ("agent", "human", None),  # never agent to human
+            ("agent", "agent", None),
+        ]:
+            with self.subTest(old=old, found=found):
+                self.assertEqual(backfill_change(old, found), new)
+
+
+class Backfill(unittest.TestCase):
+    """End to end on a temporary database and transcript folder."""
+
+    ROWS = [
+        # (ts, project, cwd, origin, flushed)
+        ("2026-12-20T09:00:00", "dotfiles", "/r", None, 0),  # typed prompt -> human
+        ("2026-12-20T09:30:00", "dotfiles", "/r", None, 0),  # delivery -> agent
+        ("2026-12-20T11:00:00", "dotfiles", "/r", None, 0),  # no transcript record -> stays NULL
+        ("2026-12-21T18:10:00", "dotfiles", "/r", "human", 0),  # missed delivery -> agent
+        ("2026-12-21T18:20:00", "dotfiles", "/r", "human", 0),  # really typed -> stays human
+        ("2026-12-21T18:30:00", "dotfiles", "/r", "agent", 0),  # agent never becomes human
+        ("2026-12-20T09:45:00", "dotfiles", "/r", None, 1),  # already synced: not touched
+        ("2026-12-20T09:50:00", "dotfiles", "", None, 0),  # no folder: not touched
+    ]
+    TRANSCRIPT = [
+        user_record("2026-12-20T09:00:00", "/r", "fix the build"),
+        user_record("2026-12-20T09:30:01", "/r", DELIVERY),
+        user_record("2026-12-20T09:45:00", "/r", "fix the build"),
+        queued_record("2026-12-21T18:10:00", "/r", DELIVERY),
+        user_record("2026-12-21T18:20:00", "/r", "looks good"),
+        user_record("2026-12-21T18:30:00", "/r", "typed"),
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.db = tmp / "worklog.db"
+        with closing(sqlite3.connect(str(self.db))) as conn, conn:
+            worklog.migrate(conn)
+            conn.executemany(
+                "INSERT INTO heartbeats(ts, project, cwd, source, flushed, origin) VALUES(?, ?, ?, 'claude-code', ?, ?)",
+                [(ts, p, cwd, flushed, origin) for ts, p, cwd, origin, flushed in self.ROWS],
+            )
+        self.root = tmp / "projects"
+        session = self.root / "-r"
+        (session / "s1" / "subagents").mkdir(parents=True)
+        (session / "s1.jsonl").write_text("\n".join(self.TRANSCRIPT) + "\n")
+        # A subagent's transcript is not where prompts are typed.
+        (session / "s1" / "subagents" / "a.jsonl").write_text(user_record("2026-12-20T11:00:00", "/r", "sub") + "\n")
+
+    def rows(self):
+        with closing(sqlite3.connect(str(self.db))) as conn:
+            return conn.execute("SELECT ts, cwd, origin, flushed FROM heartbeats ORDER BY ts, cwd").fetchall()
+
+    def test_dry_run_reports_and_writes_nothing(self):
+        before = self.rows()
+        report = backfill(self.db, [self.root])
+        self.assertEqual(self.rows(), before)
+        self.assertFalse(report["write"])
+        self.assertEqual(report["changes"], 3)
+        days = report["per_project_day"]["dotfiles"]
+        self.assertEqual((days["2026-12-20"]["human"], days["2026-12-20"]["agent"], days["2026-12-20"]["unmatched"]), (1, 1, 1))
+        self.assertEqual((days["2026-12-21"]["human_to_agent"], days["2026-12-21"]["human_kept"]), (1, 1))
+        # Three NULL blocks on 12-20; only the unmatched 11:00 one stays held.
+        self.assertEqual(report["needs_review"], {"before": 3, "after": 1})
+        self.assertEqual((days["2026-12-20"]["needs_review_before"], days["2026-12-20"]["needs_review_after"]), (3, 1))
+
+    def test_write_sets_only_the_allowed_origins(self):
+        report = backfill(self.db, [self.root], write=True)
+        self.assertTrue(report["write"])
+        self.assertEqual(
+            self.rows(),
+            [
+                ("2026-12-20T09:00:00", "/r", "human", 0),
+                ("2026-12-20T09:30:00", "/r", "agent", 0),
+                ("2026-12-20T09:45:00", "/r", None, 1),
+                ("2026-12-20T09:50:00", "", None, 0),
+                ("2026-12-20T11:00:00", "/r", None, 0),
+                ("2026-12-21T18:10:00", "/r", "agent", 0),
+                ("2026-12-21T18:20:00", "/r", "human", 0),
+                ("2026-12-21T18:30:00", "/r", "agent", 0),
+            ],
+        )
+        self.assertEqual(backfill(self.db, [self.root], write=True)["changes"], 0)  # idempotent
+
+    def test_old_transcripts_are_not_read(self):
+        transcript = self.root / "-r" / "s1.jsonl"
+        os.utime(transcript, (0, 0))
+        self.assertEqual(backfill(self.db, [self.root])["changes"], 0)
+
+    def test_the_cli_takes_transcript_folders_and_is_a_dry_run_by_default(self):
+        script = str(Path(worklog.__file__).resolve())
+        base = [sys.executable, script, "backfill", "--db", str(self.db)]
+        before = self.rows()
+        dry = subprocess.run(base + ["--transcripts", str(self.root), "--transcripts", str(self.root / "missing")], capture_output=True, text=True, check=False)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(json.loads(dry.stdout)["changes"], 3)
+        self.assertEqual(self.rows(), before)
+        wet = subprocess.run(base + ["--transcripts", str(self.root), "--write"], capture_output=True, text=True, check=False)
+        self.assertEqual(json.loads(wet.stdout)["changes"], 3)
+        self.assertNotEqual(self.rows(), before)
+        bad = subprocess.run(base + ["--transcripts"], capture_output=True, text=True, check=False)
+        self.assertEqual(bad.returncode, 2)
+
+
+class MarkSynced(unittest.TestCase):
+    def test_rows_without_a_folder_stay_pending(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp, "worklog.db")
+            with closing(sqlite3.connect(str(db))) as conn, conn:
+                worklog.migrate(conn)
+                conn.executemany(
+                    "INSERT INTO heartbeats(ts, project, cwd) VALUES(?, ?, ?)",
+                    [
+                        ("2026-12-20T09:00:00", "dotfiles", "/r"),
+                        ("2026-12-20T09:05:00", "dotfiles", ""),  # skipped by the plan
+                        ("2026-12-20T09:10:00", "dotfiles", "/r"),  # after latest_ts
+                        ("2026-12-20T09:00:00", "pb", "/w"),  # another project
+                    ],
+                )
+            self.assertEqual(mark_synced(db, "dotfiles", "2026-12-20T09:05:00"), 1)
+            with closing(sqlite3.connect(str(db))) as conn:
+                rows = conn.execute("SELECT ts, project, cwd, flushed FROM heartbeats ORDER BY project, ts").fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("2026-12-20T09:00:00", "dotfiles", "/r", 1),
+                    ("2026-12-20T09:05:00", "dotfiles", "", 0),
+                    ("2026-12-20T09:10:00", "dotfiles", "/r", 0),
+                    ("2026-12-20T09:00:00", "pb", "/w", 0),
+                ],
+            )
+            script = str(Path(worklog.__file__).resolve())
+            out = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:10:00", "--db", str(db)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
+            bad = subprocess.run([sys.executable, script, "mark", "dotfiles", "--db", str(db)], capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 2)
 
 
 if __name__ == "__main__":

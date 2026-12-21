@@ -15,6 +15,10 @@ Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
   worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
                              (read-only), group them into human and agent
                              work blocks and label each one; print JSON.
+  worklog.py mark P TS       For /worklog sync: mark project P's pending rows
+                             up to TS synced, except rows without a folder.
+  worklog.py backfill        Recover the origin of pending rows from the Claude
+     [--write]               transcripts (VID-830). A dry run unless --write.
 
 The hooks read the hook's JSON payload from stdin. Parsing it in Python
 keeps multi-line prompts intact: the shell versions lost the folder when
@@ -425,7 +429,7 @@ def plan(beats: Iterable[Beat], git: Callable = _git) -> dict:
     almost all came from multi-line OpenRig messages (VID-798). Blocks made
     only of rows the hook wrote before VID-724 are flagged needs_review,
     since they may be agents' prompts. latest_ts is the newest row read per
-    project, skipped ones included, for marking them synced.
+    project, for `mark`; skipped rows stay pending even so (VID-830).
     """
     by_project = {}
     for beat in beats:
@@ -463,21 +467,294 @@ def plan(beats: Iterable[Beat], git: Callable = _git) -> dict:
     return {"totals": totals, "blocks": blocks, "skipped": skipped, "latest_ts": latest}
 
 
+# --- Backfill: recover origin from Claude transcripts (VID-830) --------------
+
+# A heartbeat and its prompt's transcript record are written within a second
+# of each other (measured on 2026-12-21: 73 of 90 rows within +-1 s).
+MATCH_WINDOW = timedelta(seconds=2)
+AMBIGUOUS, UNMATCHED = "ambiguous", "unmatched"
+
+
+def prompt_text(content) -> Optional[str]:
+    """A transcript message's prompt text; None for tool results and the like."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    texts = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") == "tool_result":
+            return None
+        if part.get("type") == "text" and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+    return "\n".join(texts)
+
+
+SCHEDULED_TASK = "Running scheduled task"
+# A scheduled task's marker: "agent", and it outranks the task's own prompt
+# record, which a scheduled slash command logs as a plain user message.
+SCHEDULED = "scheduled"
+
+
+def transcript_prompts(lines: Iterable[str]):
+    """(UTC time, folder, origin) for each prompt in a transcript's JSONL lines.
+
+    Prompts are the user's messages and the messages queued while a turn ran
+    (attachment "queued_command"), both classified by is_injected_prompt.
+    A scheduled task gives "scheduled": Claude Code logs a "Running
+    scheduled task" system record before the task's prompt. Other meta and
+    compaction records are not prompts.
+    """
+    for line in lines:
+        if '"user"' not in line and "queued_command" not in line and SCHEDULED_TASK not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or not isinstance(record.get("cwd"), str):
+            continue
+        attachment = record.get("attachment")
+        kind = record.get("type")
+        if kind == "user" and not record.get("isMeta") and not record.get("isCompactSummary"):
+            text = prompt_text((record.get("message") or {}).get("content"))
+            origin = None if text is None else prompt_origin(text)
+        elif kind == "attachment" and isinstance(attachment, dict) and attachment.get("type") == "queued_command":
+            text = prompt_text(attachment.get("prompt"))
+            origin = None if text is None else prompt_origin(text)
+        elif kind == "system" and str(record.get("content", "")).startswith(SCHEDULED_TASK):
+            origin = SCHEDULED
+        else:
+            continue
+        try:
+            moment = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if origin is not None and moment.tzinfo is not None:
+            yield moment, record["cwd"], origin
+
+
+def prompt_index(prompts) -> dict:
+    """Prompts by folder, sorted by time, each as (UTC time, origin)."""
+    index = {}
+    for moment, cwd, origin in prompts:
+        index.setdefault(cwd, []).append((moment, origin))
+    for entries in index.values():
+        entries.sort(key=lambda entry: entry[0])
+    return index
+
+
+def match_origin(ts: str, cwd: str, index: dict, window: timedelta = MATCH_WINDOW) -> str:
+    """The origin of the prompt behind a heartbeat, from the transcripts.
+
+    ts is the heartbeat's local time, as the hook writes it. "unmatched" when
+    no prompt from that folder lies within the window, "ambiguous" when the
+    prompts there disagree. A scheduled task in the window makes it "agent".
+    """
+    moment = datetime.fromisoformat(ts).astimezone()  # naive local time
+    origins = {o for t, o in index.get(cwd, ()) if abs(t - moment) <= window}
+    if SCHEDULED in origins:
+        return AGENT
+    if not origins:
+        return UNMATCHED
+    return origins.pop() if len(origins) == 1 else AMBIGUOUS
+
+
+def backfill_change(old: Optional[str], found: str) -> Optional[str]:
+    """The origin to write for a row, or None to leave it.
+
+    NULL rows take whatever the transcript shows. A "human" row only becomes
+    "agent", for deliveries the hook missed before VID-828. Never the reverse.
+    """
+    if found not in (HUMAN, AGENT):
+        return None
+    if old is None:
+        return found
+    if old == HUMAN and found == AGENT:
+        return AGENT
+    return None
+
+
+def transcript_files(roots: Iterable[Path], since: datetime) -> List[Path]:
+    """Session transcripts (not subagents') changed since a moment."""
+    cutoff = since.timestamp()
+    files = []
+    for root in roots:
+        for path in sorted(root.glob("*/*.jsonl")):
+            try:
+                if path.stat().st_mtime >= cutoff:
+                    files.append(path)
+            except OSError:
+                pass
+    return files
+
+
+def _read_lines(path: Path):
+    try:
+        with path.open(encoding="utf-8", errors="replace") as f:
+            yield from f
+    except OSError:
+        return
+
+
+def _needs_review(beats: List[Beat]) -> Counter:
+    """needs_review blocks per (project, day); labels don't matter, so no git."""
+    found = Counter()
+    for block in plan(beats, lambda *args, **kwargs: None)["blocks"]:
+        if block["needs_review"]:
+            found[(block["project"], block["start"][:10])] += 1
+    return found
+
+
+def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
+    """Recover pending heartbeats' origin from transcripts; write only if asked.
+
+    Looks at the pending (flushed = 0) claude-code rows with a folder whose
+    origin is NULL or "human", finds each one's prompt in the transcripts,
+    and reports per project and day what it found, with the needs_review
+    blocks before and after. With write, it sets origin on the rows
+    backfill_change allows. It never deletes a row or changes flushed.
+    """
+    db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={'rw' if write else 'ro'}", uri=True)
+    try:
+        if "origin" not in _columns(db):
+            raise SystemExit("this database has no origin column yet; run a heartbeat first")
+        rows = db.execute(
+            "SELECT rowid, ts, project, cwd, COALESCE(source, ?), branch, origin FROM heartbeats "
+            "WHERE flushed = 0 ORDER BY project, ts",
+            (SOURCE,),
+        ).fetchall()
+        beats = {rowid: Beat(*rest) for rowid, *rest in rows}
+        candidates = {
+            rowid: b for rowid, b in beats.items() if b.source == SOURCE and b.cwd and b.origin in (None, HUMAN)
+        }
+        index = {}
+        if candidates:
+            since = min(b.moment for b in candidates.values()) - timedelta(days=1)
+            files = transcript_files(roots, since)
+            index = prompt_index(p for f in files for p in transcript_prompts(_read_lines(f)))
+        report, changes = {}, {}
+        for rowid, beat in candidates.items():
+            found = match_origin(beat.ts, beat.cwd, index)
+            new = backfill_change(beat.origin, found)
+            day = report.setdefault(beat.project, {}).setdefault(beat.ts[:10], Counter())
+            if beat.origin is None:
+                day[found] += 1
+            else:
+                day["human_to_agent" if new else "human_kept"] += 1
+            if new:
+                changes[rowid] = new
+        if write and changes:
+            with db:
+                db.executemany(
+                    "UPDATE heartbeats SET origin = ? WHERE rowid = ? AND flushed = 0 "
+                    "AND (origin IS NULL OR origin = 'human')",
+                    [(new, rowid) for rowid, new in changes.items()],
+                )
+    finally:
+        db.close()
+    after = [b._replace(origin=changes[r]) if r in changes else b for r, b in beats.items()]
+    before_review, after_review = _needs_review(list(beats.values())), _needs_review(after)
+    for project, day in set(before_review) | set(after_review):
+        counts = report.setdefault(project, {}).setdefault(day, Counter())
+        counts["needs_review_before"] = before_review[(project, day)]
+        counts["needs_review_after"] = after_review[(project, day)]
+    return {
+        "write": write,
+        "changes": len(changes),
+        "needs_review": {"before": sum(before_review.values()), "after": sum(after_review.values())},
+        "per_project_day": {
+            p: {d: dict(c) for d, c in sorted(days.items())} for p, days in sorted(report.items())
+        },
+    }
+
+
+MARK_SYNCED = (
+    "UPDATE heartbeats SET flushed = 1 "
+    "WHERE project = ? AND flushed = 0 AND ts <= ? AND cwd != ''"
+)
+
+
+def mark_synced(db_path: Path, project: str, until: str) -> int:
+    """Mark a project's pending rows up to `until` synced; returns how many.
+
+    Rows without a folder stay pending: the plan skips them, so they never
+    reached the calendar and must not look as if they had (VID-830).
+    """
+    db = sqlite3.connect(str(db_path))
+    try:
+        with db:
+            return db.execute(MARK_SYNCED, (project, until)).rowcount
+    finally:
+        db.close()
+
+
 # --- Entry point -------------------------------------------------------------
 
 
-USAGE = "usage: worklog.py session-start|heartbeat < hook-payload.json\n       worklog.py plan [--db PATH]"
+USAGE = (
+    "usage: worklog.py session-start|heartbeat < hook-payload.json\n"
+    "       worklog.py plan [--db PATH]\n"
+    "       worklog.py backfill [--db PATH] [--transcripts DIR]... [--write]\n"
+    "       worklog.py mark PROJECT UNTIL_TS [--db PATH]"
+)
+
+# Where Claude Code keeps session transcripts by default. Other profiles'
+# folders are passed with --transcripts, never named here (VID-830).
+DEFAULT_TRANSCRIPTS = ".claude/projects"
+
+
+def _take_transcripts(args: List[str], default: Path) -> Optional[List[Path]]:
+    """Remove every `--transcripts DIR` from args; the default when none."""
+    roots = []
+    while "--transcripts" in args:
+        at = args.index("--transcripts")
+        if at + 1 >= len(args):
+            return None
+        roots.append(Path(args[at + 1]).expanduser())
+        del args[at : at + 2]
+    return roots or [default]
+
+
+def _take_db(args: List[str], default: Path) -> Optional[Path]:
+    """Remove `--db PATH` from args and return the path; None if malformed."""
+    if "--db" not in args:
+        return default
+    at = args.index("--db")
+    if at + 1 >= len(args):
+        return None
+    path = Path(args[at + 1])
+    del args[at : at + 2]
+    return path
 
 
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     default_db = Path.home() / ".claude" / "worklog.db"
-    if argv == ["plan"] or (len(argv) == 3 and argv[:2] == ["plan", "--db"]):
-        db_path = Path(argv[2]) if len(argv) == 3 else default_db
+    if argv[:1] in (["plan"], ["backfill"], ["mark"]):
+        args = list(argv[1:])
+        db_path = _take_db(args, default_db)
+        roots = [Path.home() / DEFAULT_TRANSCRIPTS]
+        write = False
+        if argv[0] == "backfill":
+            roots = _take_transcripts(args, roots[0])
+            write = "--write" in args
+            if write:
+                args.remove("--write")
+        expected = 2 if argv[0] == "mark" else 0
+        if db_path is None or roots is None or len(args) != expected:
+            print(USAGE, file=sys.stderr)
+            return 2
         if not db_path.exists():
             print(f"no worklog database at {db_path}", file=sys.stderr)
             return 1
-        print(json.dumps(plan(read_pending(db_path)), indent=2))
+        if argv[0] == "plan":
+            result = plan(read_pending(db_path))
+        elif argv[0] == "backfill":
+            result = backfill(db_path, roots, write)
+        else:
+            result = {"marked": mark_synced(db_path, args[0], args[1])}
+        print(json.dumps(result, indent=2))
         return 0
     if argv not in (["session-start"], ["heartbeat"]):
         print(USAGE, file=sys.stderr)

@@ -220,11 +220,11 @@ python3 ~/Code/vidbina/dotfiles/claude/hooks/worklog.py plan
 }
 ```
 
-If `totals.blocks` is 0 and nothing was skipped, report "Nothing to sync — no pending heartbeats." and exit.
+If `totals.blocks` is 0, report "Nothing to sync — no pending heartbeats." (adding how many were skipped, if any) and exit.
 
 - **`scope`**: which calendar the block goes to. `human` blocks are built from heartbeats a person typed (and from unchecked `NULL`-origin rows); `agent` blocks only from agents' heartbeats. An agent heartbeat inside a human block's time adds nothing (`agent_absorbed` counts them), and one between two human blocks never joins them.
-- **`skipped`**: heartbeats without a folder. Nothing can label them, and almost all came from multi-line OpenRig messages before the VID-798 fix. They never become calendar time.
-- **`needs_review: true`**: every heartbeat in the block was written before VID-724, when the hook still counted task notifications and OpenRig deliveries. The block may be agents working with nobody at the keyboard. Don't write these blocks on your own. Show the owner how many there are, per project and day, and ask once which to do: write them, leave them pending, or mark them synced without writing them (they stay in the database for review either way). Never delete heartbeats.
+- **`skipped`**: heartbeats without a folder. Nothing can label them, and almost all came from multi-line OpenRig messages before the VID-798 fix. They never become calendar time, and `mark` leaves them pending, so they show up as skipped on every sync until reviewed.
+- **`needs_review: true`**: every heartbeat in the block was written before VID-724, when the hook still counted task notifications and OpenRig deliveries, and `worklog.py backfill` (VID-830) couldn't recover its origin from the transcripts. The block may be agents working with nobody at the keyboard. Don't write these blocks on your own. Show the owner how many there are, per project and day, and ask once which to do: write them, leave them pending, or mark them synced without writing them (they stay in the database for review either way). Never delete heartbeats.
 
 ### 2. How the planner clusters (reference)
 
@@ -325,12 +325,13 @@ Use the planner's `summary` as it is. Don't look up a folder's branch at sync ti
 
 ### 4. Mark heartbeats as synced
 
-After successfully writing a project's blocks to the calendar, mark everything the plan read for it, skipped rows included, using that project's `latest_ts`:
+After successfully writing a project's blocks to the calendar, mark what the plan read for it as synced, using that project's `latest_ts`:
 
-```sql
-UPDATE heartbeats SET flushed = 1
-WHERE project = '{project}' AND flushed = 0 AND ts <= '{latest_ts}';
+```bash
+python3 ~/Code/vidbina/dotfiles/claude/hooks/worklog.py mark '{project}' '{latest_ts}'
 ```
+
+It prints `{"marked": N}`. Rows without a folder (`skipped`) stay pending: they never reached the calendar, so they must not look synced (VID-830). Don't mark with your own SQL.
 
 If the owner chose to leave a project's `needs_review` blocks pending, mark only up to the `last_ts` before its first such block instead.
 
