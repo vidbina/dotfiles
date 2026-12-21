@@ -17,6 +17,15 @@ summary: >
 
 culture_file: CULTURE.md
 
+# VID-835: never auto mode. With no policy, OpenRig 0.8 launches a new Claude
+# team in native Auto (--permission-mode auto). builtin:standard keeps the
+# launch the pre-0.8 teams have: Claude --permission-mode acceptEdits plus the
+# team default's allowances (ordinary `rig` commands, project reads, common
+# tests; lifecycle commands such as `rig up` still ask). Seats here need those
+# `rig` commands and don't list them. The policy's own allow/ask lists are
+# recorded only, not applied at launch.
+permission_policy: builtin:standard
+
 env:
   DEVENV_TUI: "false"
   # VID-802: faint suggestion text in an idle seat's prompt reads as a draft and holds deliveries.

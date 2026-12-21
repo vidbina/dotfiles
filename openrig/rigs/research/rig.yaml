@@ -9,6 +9,15 @@ summary: >
 
 culture_file: CULTURE.md
 
+# VID-835: never auto mode. With no policy, OpenRig 0.8 launches a new Claude
+# team in native Auto (--permission-mode auto), which is how both seats came up
+# on 12-21. `none` records the floor: Claude --permission-mode acceptEdits,
+# without the team default's allowances (broad `rig` commands, `rig send`
+# included, which the web-reading scout must not get). Each seat's own
+# claude_permissions below stay its whole allow list. A member-level
+# permission_policy would override this one.
+permission_policy: none
+
 env:
   # VID-802: faint suggestion text in an idle seat's prompt reads as a draft and
   # holds deliveries. Seats only: the owner's own sessions keep suggestions.
