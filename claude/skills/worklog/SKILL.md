@@ -153,13 +153,18 @@ CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);
 
 ### UserPromptSubmit hook (collect mode)
 
-`settings.json` runs `python3 <dotfiles>/claude/hooks/worklog.py heartbeat`, which reads the hook's JSON payload from stdin and appends one row with the time, project, folder (`cwd`), the folder's branch (`git branch --show-current`) and the prompt's `origin`.
+`settings.json` runs `python3 <dotfiles>/claude/hooks/worklog.py heartbeat`, which reads the hook's JSON payload from stdin and appends one row with the time, project, folder (`cwd`), the folder's branch (`git branch --show-current`) and the prompt's `origin`. Since VID-832 the row also stores:
+
+- the payload's `session_id`, `transcript_path` and `prompt_id`;
+- `origin_set`, which says who set `origin`: `hook`, or `backfill` for `worklog.py backfill`;
+- the OpenRig `seat`, from `OPENRIG_SESSION_NAME`, or `""` outside a rig.
 
 **Prompts nobody typed are recorded as `origin = 'agent'`.** The hook fires on every prompt a session receives. These count as agents':
 - Claude Code's background-task notifications (`<task-notification>…`);
-- OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope) and watchdog or scheduler nudges (`[OpenRig …`).
+- OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope) and watchdog or scheduler nudges (`[OpenRig …`);
+- scheduled tasks (a `/loop` wake or a cron run). Their text looks typed, so the hook checks the end of the session transcript for the task's own record.
 
-Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them. The prompt text itself is never stored.
+Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them, and slash commands typed by hand. The prompt text itself is never stored.
 
 `claude/hooks/test_worklog.py` covers the hook; CI runs it in the `hook-tests` job.
 
