@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """Claude Code worklog: say which project a session tracks, record a
-heartbeat on every prompt a person types (VID-798, VID-724), and plan the
-calendar entries /worklog sync writes.
+heartbeat on every prompt (VID-798, VID-724), and plan the calendar
+entries /worklog sync writes.
 
 Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
 
   worklog.py session-start   SessionStart: print which project this folder
                              logs to, or ask the agent to confirm a guess.
   worklog.py heartbeat       UserPromptSubmit: add a row (with the folder's
-                             branch) to ~/.claude/worklog.db and print "OK".
-                             Prompts nobody typed (task notifications,
-                             OpenRig deliveries) add no row.
+                             branch and the prompt's origin) to
+                             ~/.claude/worklog.db and print "OK". origin is
+                             "agent" for prompts nobody typed (task
+                             notifications, OpenRig deliveries), else "human".
   worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
-                             (read-only), group them into work blocks and
-                             label each one; print JSON.
+                             (read-only), group them into human and agent
+                             work blocks and label each one; print JSON.
 
 The hooks read the hook's JSON payload from stdin. Parsing it in Python
 keeps multi-line prompts intact: the shell versions lost the folder when
@@ -40,15 +41,21 @@ SOURCE = "claude-code"
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, "
     "cwd TEXT NOT NULL, source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0, "
-    "branch TEXT); "
+    "branch TEXT, origin TEXT); "
     "CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);"
 )
 
-# Added after the table shipped (VID-724): databases made before it get the
-# column from this migration. NULL marks a row the hook wrote before VID-724
-# (no branch, prompts not filtered); this hook writes "" when the folder has
-# no branch (not a repository, or a detached HEAD).
-BRANCH_MIGRATION = "ALTER TABLE heartbeats ADD COLUMN branch TEXT"
+# Columns added after the table shipped (VID-724): databases made before it
+# get them from these migrations, on the hook's first write. In both, NULL
+# marks a row written before VID-724 (or by another tool).
+#   branch  the folder's branch when the prompt arrived; "" when it has none
+#           (not a repository, or a detached HEAD).
+#   origin  "human" for a prompt a person typed, "agent" for one nobody did.
+MIGRATIONS = {
+    "branch": "ALTER TABLE heartbeats ADD COLUMN branch TEXT",
+    "origin": "ALTER TABLE heartbeats ADD COLUMN origin TEXT",
+}
+HUMAN, AGENT = "human", "agent"
 
 # Prompts nobody typed: Claude Code's background-task notifications, and
 # OpenRig deliveries (peer messages and queue wakes carry a From:/To:
@@ -112,6 +119,11 @@ def is_injected_prompt(prompt: str) -> bool:
     return bool(_INJECTED.match(prompt))
 
 
+def prompt_origin(prompt: str) -> str:
+    """"agent" for a prompt nobody typed, "human" for one a person did."""
+    return AGENT if is_injected_prompt(prompt) else HUMAN
+
+
 def _words(text: str) -> Optional[str]:
     words = text.split()
     return " ".join(words[:LABEL_WORDS]) if words else None
@@ -166,6 +178,7 @@ class Beat(NamedTuple):
     cwd: str
     source: str
     branch: Optional[str]
+    origin: Optional[str] = None
 
     @property
     def moment(self) -> datetime:
@@ -173,8 +186,8 @@ class Beat(NamedTuple):
 
     @property
     def unfiltered(self) -> bool:
-        """Written by the hook before VID-724, so it may be a bot prompt."""
-        return self.source == SOURCE and self.branch is None
+        """Written by the hook before VID-724, so it may be an agent's prompt."""
+        return self.source == SOURCE and self.origin is None
 
 
 def cluster(beats: Iterable[Beat]) -> List[List[Beat]]:
@@ -309,16 +322,20 @@ def _columns(db: sqlite3.Connection) -> set:
 
 
 def migrate(db: sqlite3.Connection) -> None:
-    """Create the table, or add the branch column to one made before VID-724."""
+    """Create the table, or add the columns a table made before VID-724 lacks."""
     db.executescript(SCHEMA)
-    if "branch" not in _columns(db):
-        try:
-            db.execute(BRANCH_MIGRATION)
-        except sqlite3.OperationalError:
-            pass  # another hook added it at the same moment
+    present = _columns(db)
+    for column, statement in MIGRATIONS.items():
+        if column not in present:
+            try:
+                db.execute(statement)
+            except sqlite3.OperationalError:
+                pass  # another hook added it at the same moment
 
 
-def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str, branch: str = "") -> None:
+def record_heartbeat(
+    db_path: Path, ts: str, project: str, cwd: str, branch: str = "", origin: str = HUMAN
+) -> None:
     """Add one heartbeat row; any database error is swallowed, as before."""
     try:
         db = sqlite3.connect(str(db_path))
@@ -328,8 +345,8 @@ def record_heartbeat(db_path: Path, ts: str, project: str, cwd: str, branch: str
         with db:  # commits on success
             migrate(db)
             db.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, source, branch) VALUES(?, ?, ?, ?, ?)",
-                (ts, project, cwd, SOURCE, branch),
+                "INSERT INTO heartbeats(ts, project, cwd, source, branch, origin) VALUES(?, ?, ?, ?, ?, ?)",
+                (ts, project, cwd, SOURCE, branch, origin),
             )
     except sqlite3.Error:
         pass
@@ -341,9 +358,10 @@ def read_pending(db_path: Path) -> List[Beat]:
     """The pending (flushed = 0) heartbeats, read-only; works before the migration too."""
     db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
     try:
-        branch = "branch" if "branch" in _columns(db) else "NULL"
+        present = _columns(db)
+        branch, origin = (c if c in present else "NULL" for c in ("branch", "origin"))
         rows = db.execute(
-            f"SELECT ts, project, cwd, COALESCE(source, ?), {branch} FROM heartbeats "
+            f"SELECT ts, project, cwd, COALESCE(source, ?), {branch}, {origin} FROM heartbeats "
             "WHERE flushed = 0 ORDER BY project, ts",
             (SOURCE,),
         ).fetchall()
@@ -366,13 +384,38 @@ def label_block(block: List[Beat], git: Callable = _git):
     return "misc", "misc"
 
 
+def _block(project: str, scope: str, block: List[Beat], absorbed: int, git: Callable) -> dict:
+    start, end = block_span(block)
+    label, label_from = label_block(block, git)
+    return {
+        "project": project,
+        "scope": scope,
+        "summary": f"{project}: {label}",
+        "start": start.isoformat(timespec="minutes"),
+        "end": end.isoformat(timespec="minutes"),
+        "label_from": label_from,
+        "needs_review": all(b.unfiltered for b in block),
+        "heartbeats": len(block),
+        "agent_absorbed": absorbed,
+        "sources": dict(Counter(b.source for b in block)),
+        "first_ts": block[0].ts,
+        "last_ts": block[-1].ts,
+    }
+
+
 def plan(beats: Iterable[Beat], git: Callable = _git) -> dict:
     """What /worklog sync should write: labelled work blocks per project.
+
+    Human beats (origin "human", or NULL: rows from before VID-724 and from
+    other tools) cluster into human blocks. Agent beats cluster separately:
+    one inside a human block's span is absorbed (it adds no time), the rest
+    form agent blocks. An agent beat never joins or bridges human blocks.
+    Each block's scope says which calendar it goes to.
 
     Heartbeats without a folder are skipped: nothing can label them, and
     almost all came from multi-line OpenRig messages (VID-798). Blocks made
     only of rows the hook wrote before VID-724 are flagged needs_review,
-    since they may be bot prompts. latest_ts is the newest row read per
+    since they may be agents' prompts. latest_ts is the newest row read per
     project, skipped ones included, for marking them synced.
     """
     by_project = {}
@@ -385,28 +428,27 @@ def plan(beats: Iterable[Beat], git: Callable = _git) -> dict:
         with_folder = [b for b in rows if b.cwd]
         if len(with_folder) < len(rows):
             skipped[project] = {"no_folder": len(rows) - len(with_folder)}
-        for block in cluster(with_folder):
-            start, end = block_span(block)
-            label, label_from = label_block(block, git)
-            blocks.append(
-                {
-                    "project": project,
-                    "summary": f"{project}: {label}",
-                    "start": start.isoformat(timespec="minutes"),
-                    "end": end.isoformat(timespec="minutes"),
-                    "label_from": label_from,
-                    "needs_review": all(b.unfiltered for b in block),
-                    "heartbeats": len(block),
-                    "sources": dict(Counter(b.source for b in block)),
-                    "first_ts": block[0].ts,
-                    "last_ts": block[-1].ts,
-                }
-            )
+        human = cluster(b for b in with_folder if b.origin != AGENT)
+        spans = [block_span(block) for block in human]
+        absorbed = [0] * len(human)
+        loose = []
+        for beat in (b for b in with_folder if b.origin == AGENT):
+            inside = next((i for i, (s, e) in enumerate(spans) if s <= beat.moment < e), None)
+            if inside is None:
+                loose.append(beat)
+            else:
+                absorbed[inside] += 1
+        found = [_block(project, HUMAN, block, n, git) for block, n in zip(human, absorbed)]
+        found += [_block(project, AGENT, block, 0, git) for block in cluster(loose)]
+        blocks += sorted(found, key=lambda b: (b["start"], b["scope"]))
     totals = {
         "blocks": len(blocks),
+        "human": sum(b["scope"] == HUMAN for b in blocks),
+        "agent": sum(b["scope"] == AGENT for b in blocks),
         "needs_review": sum(b["needs_review"] for b in blocks),
         "label_from": dict(Counter(b["label_from"] for b in blocks)),
         "heartbeats_in_blocks": sum(b["heartbeats"] for b in blocks),
+        "heartbeats_absorbed": sum(b["agent_absorbed"] for b in blocks),
         "heartbeats_skipped": sum(s["no_folder"] for s in skipped.values()),
     }
     return {"totals": totals, "blocks": blocks, "skipped": skipped, "latest_ts": latest}
@@ -432,9 +474,6 @@ def main(argv=None) -> int:
         print(USAGE, file=sys.stderr)
         return 2
     payload = sys.stdin.read()
-    if argv == ["heartbeat"] and is_injected_prompt(parse_prompt(payload)):
-        print("OK")  # nobody typed this: no heartbeat
-        return 0
     cwd = parse_cwd(payload)
     root = repo_root(cwd)
     project = resolve_project(cwd, root)
@@ -443,7 +482,8 @@ def main(argv=None) -> int:
         return 0
     if project.code:
         ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        record_heartbeat(default_db, ts, project.code, cwd, current_branch(cwd))
+        origin = prompt_origin(parse_prompt(payload))
+        record_heartbeat(default_db, ts, project.code, cwd, current_branch(cwd), origin)
     print("OK")
     return 0
 

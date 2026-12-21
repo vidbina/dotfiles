@@ -34,6 +34,7 @@ from worklog import (  # noqa: E402
     parse_prompt,
     plan,
     project_file_code,
+    prompt_origin,
     read_pending,
     record_heartbeat,
     repo_root,
@@ -43,7 +44,7 @@ from worklog import (  # noqa: E402
 
 # A UserPromptSubmit payload as Claude Code sends it: the multi-line prompt
 # arrives with \n escapes inside the JSON string. This one is an OpenRig
-# delivery, so the heartbeat hook skips it (VID-724).
+# delivery, so the heartbeat hook records it as an agent's (VID-724).
 MULTI_LINE = json.dumps(
     {
         "session_id": "s1",
@@ -66,8 +67,12 @@ HUMAN_MULTI_LINE = json.dumps(
 T0 = "2026-12-21T14:"
 
 
-def beat(ts, project="dotfiles", cwd="/r", source="claude-code", branch=""):
-    return Beat(ts, project, cwd, source, branch)
+def beat(ts, project="dotfiles", cwd="/r", source="claude-code", branch="", origin="human"):
+    return Beat(ts, project, cwd, source, branch, origin)
+
+
+def agent(ts, **kw):
+    return beat(ts, origin="agent", **kw)
 
 
 def fake_git(answers):
@@ -225,23 +230,26 @@ class EntryPoint(unittest.TestCase):
             self.assertEqual((beat.returncode, beat.stdout), (0, "OK\n"))
             with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
                 self.assertEqual(
-                    conn.execute("SELECT project, cwd, branch FROM heartbeats").fetchall(),
-                    [("dotfiles", project, "")],  # not a repository: no branch
+                    conn.execute("SELECT project, cwd, branch, origin FROM heartbeats").fetchall(),
+                    [("dotfiles", project, "", "human")],  # not a repository: no branch
                 )
 
-    def test_injected_prompts_add_no_heartbeat(self):
+    def test_injected_prompts_are_recorded_as_agent(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
             Path(home, ".claude").mkdir()
             Path(project, ".worklog-project").write_text("dotfiles\n")
             for prompt in [
                 json.loads(MULTI_LINE)["prompt"],
                 "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+                "go on",
             ]:
                 with self.subTest(prompt[:20]):
                     stdin = json.dumps({"cwd": project, "prompt": prompt})
                     result = self.run_hook("heartbeat", stdin, home)
                     self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
-            self.assertFalse(Path(home, ".claude", "worklog.db").exists())
+            with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
+                rows = conn.execute("SELECT cwd, origin FROM heartbeats ORDER BY rowid").fetchall()
+            self.assertEqual(rows, [(project, "agent"), (project, "agent"), (project, "human")])
 
     def test_session_start_still_answers_for_an_injected_prompt(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
@@ -297,6 +305,11 @@ class InjectedPrompts(unittest.TestCase):
         ]:
             with self.subTest(prompt[:30]):
                 self.assertFalse(is_injected_prompt(prompt))
+
+    def test_prompt_origin(self):
+        self.assertEqual(prompt_origin("<task-notification>x"), "agent")
+        self.assertEqual(prompt_origin("fix it"), "human")
+        self.assertEqual(prompt_origin(""), "human")
 
     def test_parse_prompt(self):
         self.assertEqual(parse_prompt('{"prompt": "a\\nb"}'), "a\nb")
@@ -420,25 +433,81 @@ class Plan(unittest.TestCase):
             result["totals"],
             {
                 "blocks": 1,
+                "human": 1,
+                "agent": 0,
                 "needs_review": 0,
                 "label_from": {"branch": 1},
                 "heartbeats_in_blocks": 1,
+                "heartbeats_absorbed": 0,
                 "heartbeats_skipped": 3,
             },
         )
 
     def test_blocks_of_old_unfiltered_rows_need_review(self):
-        old = [beat(T0 + "00:00", branch=None), beat(T0 + "01:00", branch=None)]
-        mixed = [beat("2026-12-21T16:00:00", branch=None), beat("2026-12-21T16:01:00", branch="")]
-        other_tool = [beat("2026-12-21T18:00:00", source="opencode", branch=None)]
-        flags = [b["needs_review"] for b in plan(old + mixed + other_tool, self.no_git)["blocks"]]
-        self.assertEqual(flags, [True, False, False])
+        old = [beat(T0 + "00:00", branch=None, origin=None), beat(T0 + "01:00", branch=None, origin=None)]
+        mixed = [beat("2026-12-21T16:00:00", branch=None, origin=None), beat("2026-12-21T16:01:00")]
+        other_tool = [beat("2026-12-21T18:00:00", source="opencode", branch=None, origin=None)]
+        blocks = plan(old + mixed + other_tool, self.no_git)["blocks"]
+        self.assertEqual([b["needs_review"] for b in blocks], [True, False, False])
+        self.assertEqual({b["scope"] for b in blocks}, {"human"})
 
     def test_sources_and_counts(self):
         beats = [beat(T0 + "00:00"), beat(T0 + "01:00", source="opencode")]
         block = plan(beats, self.no_git)["blocks"][0]
         self.assertEqual(block["sources"], {"claude-code": 1, "opencode": 1})
         self.assertEqual((block["first_ts"], block["last_ts"], block["heartbeats"]), (T0 + "00:00", T0 + "01:00", 2))
+
+
+class AgentBlocks(unittest.TestCase):
+    """Agents' prompts go to their own calendar and never stretch human time."""
+
+    def no_git(self, args, cwd):
+        return None
+
+    def shape(self, result):
+        return [
+            (b["scope"], b["start"][11:], b["end"][11:], b["heartbeats"], b["agent_absorbed"])
+            for b in result["blocks"]
+        ]
+
+    def test_agent_only_block(self):
+        result = plan([agent(T0 + "00:00", branch="x/vid-5-nightly-run"), agent(T0 + "05:00")], self.no_git)
+        self.assertEqual(self.shape(result), [("agent", "14:00", "14:20", 2, 0)])
+        block = result["blocks"][0]
+        self.assertEqual((block["summary"], block["needs_review"]), ("dotfiles: nightly run", False))
+        self.assertEqual((result["totals"]["human"], result["totals"]["agent"]), (0, 1))
+
+    def test_agent_beats_inside_a_human_block_are_absorbed(self):
+        beats = [beat(T0 + "00:00"), agent(T0 + "03:00"), beat(T0 + "08:00"), agent(T0 + "10:00")]
+        result = plan(beats, self.no_git)
+        self.assertEqual(self.shape(result), [("human", "14:00", "14:20", 2, 2)])
+        self.assertEqual(result["totals"]["heartbeats_absorbed"], 2)
+
+    def test_agent_beats_do_not_bridge_human_blocks(self):
+        beats = [
+            beat(T0 + "00:00"),
+            agent(T0 + "05:00"),  # inside the first human block
+            agent(T0 + "12:00"),
+            agent(T0 + "20:00"),
+            agent(T0 + "28:00"),
+            beat(T0 + "30:00"),
+        ]
+        self.assertEqual(
+            self.shape(plan(beats, self.no_git)),
+            [
+                ("human", "14:00", "14:10", 1, 1),
+                ("agent", "14:10", "14:40", 3, 0),
+                ("human", "14:30", "14:40", 1, 0),
+            ],
+        )
+
+    def test_rows_from_before_origin_are_unchanged(self):
+        legacy = [beat(T0 + "00:00", branch=None, origin=None), beat(T0 + "05:00", branch=None, origin=None)]
+        result = plan(legacy, self.no_git)
+        self.assertEqual(self.shape(result), [("human", "14:00", "14:20", 2, 0)])
+        self.assertTrue(result["blocks"][0]["needs_review"])
+        # The same rows read from a database without the origin column.
+        self.assertEqual(plan([Beat(*b[:5]) for b in legacy], self.no_git), result)
 
 
 # The live database's schema before VID-724, column order included.
@@ -465,31 +534,43 @@ class Migration(unittest.TestCase):
         with closing(sqlite3.connect(str(db))) as conn:
             return [row[1] for row in conn.execute("PRAGMA table_info(heartbeats)")]
 
-    def test_first_heartbeat_adds_a_nullable_branch_column(self):
+    def test_first_heartbeat_adds_nullable_branch_and_origin_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
             record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
-            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "")
-            self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch"])
+            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "", "agent")
+            self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch", "origin"])
             with closing(sqlite3.connect(str(db))) as conn:
-                rows = conn.execute("SELECT ts, cwd, flushed, source, branch FROM heartbeats ORDER BY ts").fetchall()
+                rows = conn.execute(
+                    "SELECT ts, cwd, flushed, source, branch, origin FROM heartbeats ORDER BY ts"
+                ).fetchall()
             self.assertEqual(
                 rows,
                 [
-                    ("2026-12-01T10:00:00", "/p", 1, "claude-code", None),
-                    ("2026-12-20T10:00:00", "", 0, "claude-code", None),
-                    ("2026-12-21T10:00:00", "/p", 0, "claude-code", "x/vid-1-a"),
-                    ("2026-12-21T10:01:00", "/p", 0, "claude-code", ""),
+                    ("2026-12-01T10:00:00", "/p", 1, "claude-code", None, None),
+                    ("2026-12-20T10:00:00", "", 0, "claude-code", None, None),
+                    ("2026-12-21T10:00:00", "/p", 0, "claude-code", "x/vid-1-a", "human"),
+                    ("2026-12-21T10:01:00", "/p", 0, "claude-code", "", "agent"),
                 ],
             )
+
+    def test_a_database_with_branch_but_no_origin_gets_origin(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self.old_db(tmp)
+            with closing(sqlite3.connect(str(db))) as conn:
+                conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
+                conn.commit()
+            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            self.assertEqual(self.columns(db)[-2:], ["branch", "origin"])
 
     def test_reading_an_old_database_changes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
             before = db.read_bytes()
-            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None)])
+            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None, None)])
             self.assertEqual(db.read_bytes(), before)
             self.assertNotIn("branch", self.columns(db))
+            self.assertNotIn("origin", self.columns(db))
 
     def test_reading_is_read_only(self):
         with tempfile.TemporaryDirectory() as tmp:
