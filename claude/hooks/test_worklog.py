@@ -32,6 +32,7 @@ from worklog import (  # noqa: E402
     humanize_branch,
     humanize_subject,
     is_injected_prompt,
+    is_scheduled_prompt,
     mark_synced,
     match_origin,
     nearest_slot,
@@ -566,7 +567,11 @@ class Migration(unittest.TestCase):
             db = self.old_db(tmp)
             record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
             record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "", "agent")
-            self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch", "origin"])
+            self.assertEqual(
+                self.columns(db),
+                ["ts", "project", "cwd", "flushed", "source", "branch", "origin",
+                 "session_id", "transcript_path", "prompt_id", "origin_set", "seat"],
+            )
             with closing(sqlite3.connect(str(db))) as conn:
                 rows = conn.execute(
                     "SELECT ts, cwd, flushed, source, branch, origin FROM heartbeats ORDER BY ts"
@@ -588,7 +593,37 @@ class Migration(unittest.TestCase):
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
                 conn.commit()
             record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
-            self.assertEqual(self.columns(db)[-2:], ["branch", "origin"])
+            self.assertEqual(self.columns(db)[-7:-5], ["branch", "origin"])
+
+    def test_a_vid_830_database_gets_the_vid_832_columns(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self.old_db(tmp)
+            with closing(sqlite3.connect(str(db))) as conn:
+                conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
+                conn.execute("ALTER TABLE heartbeats ADD COLUMN origin TEXT")
+                conn.commit()
+            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "b", "agent", "s1", "/t/s1.jsonl", "p1", "lead@rig")
+            self.assertEqual(self.columns(db)[-5:], ["session_id", "transcript_path", "prompt_id", "origin_set", "seat"])
+            with closing(sqlite3.connect(str(db))) as conn:
+                rows = conn.execute(
+                    "SELECT ts, origin, session_id, transcript_path, prompt_id, origin_set, seat FROM heartbeats ORDER BY ts"
+                ).fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("2026-12-01T10:00:00", None, None, None, None, None, None),  # older rows stay NULL
+                    ("2026-12-20T10:00:00", None, None, None, None, None, None),
+                    ("2026-12-21T10:00:00", "agent", "s1", "/t/s1.jsonl", "p1", "hook", "lead@rig"),
+                ],
+            )
+
+    def test_missing_payload_ids_are_null_and_no_seat_is_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp, "worklog.db")
+            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            with closing(sqlite3.connect(str(db))) as conn:
+                row = conn.execute("SELECT session_id, transcript_path, prompt_id, origin_set, seat FROM heartbeats").fetchone()
+            self.assertEqual(row, (None, None, None, "hook", ""))
 
     def test_reading_an_old_database_changes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -683,7 +718,7 @@ class TranscriptPrompts(unittest.TestCase):
             queued_record("2026-12-20T10:04:00", "/r", "and also this"),
             scheduled_record("2026-12-20T10:05:00", "/r"),
         ]
-        found = [(cwd, origin) for _, cwd, origin in transcript_prompts(lines)]
+        found = [(cwd, origin) for _, cwd, origin, _ in transcript_prompts(lines)]
         self.assertEqual(
             found,
             [("/r", "human"), ("/r", "agent"), ("/r", "human"), ("/r", "agent"), ("/r", "human"), ("/r", "scheduled")],
@@ -702,7 +737,7 @@ class TranscriptPrompts(unittest.TestCase):
         self.assertEqual(list(transcript_prompts(lines)), [])
 
     def test_the_timestamp_is_utc(self):
-        (moment, _, _), = transcript_prompts([user_record("2026-12-20T10:00:00", "/r", "hi")])
+        (moment, _, _, _), = transcript_prompts([user_record("2026-12-20T10:00:00", "/r", "hi")])
         self.assertEqual(moment, datetime.fromisoformat("2026-12-20T10:00:00").astimezone())
 
 
@@ -840,6 +875,175 @@ class Backfill(unittest.TestCase):
         self.assertNotEqual(self.rows(), before)
         bad = subprocess.run(base + ["--transcripts"], capture_output=True, text=True, check=False)
         self.assertEqual(bad.returncode, 2)
+
+
+def scheduled_prompt_record(local_ts, cwd, text, prompt_id):
+    """A scheduled task's prompt record, as Claude Code writes it (VID-832)."""
+    return user_record(
+        local_ts, cwd, text, isMeta=True, promptId=prompt_id, promptSource="system",
+        turnOrigin="scheduled", scheduledTaskId="t1", wakeupSource="schedule_wakeup",
+    )
+
+
+def typed_record(local_ts, cwd, text, prompt_id):
+    return user_record(local_ts, cwd, text, promptId=prompt_id, promptSource="typed", turnOrigin="human")
+
+
+def fire_record(local_ts, cwd):
+    return json.dumps(
+        {"type": "system", "subtype": "scheduled_task_fire", "cwd": cwd, "timestamp": utc(local_ts),
+         "content": "Running scheduled task (Dec 21 9:00pm)"}
+    )
+
+
+class ScheduledPrompts(unittest.TestCase):
+    """VID-832: the hook tags a scheduled task's prompt agent, a typed one human."""
+
+    NOW = "2026-12-21T21:00:00"
+
+    def now(self):
+        return datetime.fromisoformat(self.NOW).astimezone()
+
+    def transcript(self, tmp, *lines):
+        path = Path(tmp, "s1.jsonl")
+        path.write_text("\n".join(lines) + "\n")
+        return str(path)
+
+    def test_the_prompts_own_record_decides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.transcript(
+                tmp,
+                fire_record("2026-12-21T20:59:59", "/r"),
+                scheduled_prompt_record("2026-12-21T20:59:59", "/r", "/worklog sync", "p-sched"),
+                typed_record("2026-12-21T21:00:00", "/r", "/worklog sync", "p-typed"),
+            )
+            self.assertTrue(is_scheduled_prompt(path, "p-sched", self.now()))
+            # A slash command typed by hand, even right after a scheduled run.
+            self.assertFalse(is_scheduled_prompt(path, "p-typed", self.now()))
+
+    def test_a_recent_fire_counts_when_the_prompt_record_is_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            recent = self.transcript(tmp, fire_record("2026-12-21T20:59:58", "/r"))
+            self.assertTrue(is_scheduled_prompt(recent, "p-unknown", self.now()))
+            self.assertTrue(is_scheduled_prompt(recent, "", self.now()))
+        with tempfile.TemporaryDirectory() as tmp:
+            old = self.transcript(tmp, fire_record("2026-12-21T20:50:00", "/r"))
+            self.assertFalse(is_scheduled_prompt(old, "p-unknown", self.now()))
+
+    def test_tool_results_with_the_same_prompt_id_do_not_decide(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.transcript(
+                tmp,
+                scheduled_prompt_record("2026-12-21T20:59:59", "/r", "watch", "p1"),
+                user_record("2026-12-21T21:00:00", "/r", [{"type": "tool_result", "tool_use_id": "t"}], promptId="p1"),
+            )
+            self.assertTrue(is_scheduled_prompt(path, "p1", self.now()))
+
+    def test_no_transcript_means_the_text_decides(self):
+        self.assertFalse(is_scheduled_prompt("", "p1", self.now()))
+        self.assertFalse(is_scheduled_prompt("/no/such/transcript.jsonl", "p1", self.now()))
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertFalse(is_scheduled_prompt(self.transcript(tmp, "not json {", ""), "p1", self.now()))
+
+    def test_the_hook_records_ids_seat_and_scheduled_origin(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            Path(home, ".claude").mkdir()
+            Path(project, ".worklog-project").write_text("dotfiles\n")
+            now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            transcript = self.transcript(
+                home,
+                scheduled_prompt_record(now, project, "/loop watch", "p-sched"),
+                typed_record(now, project, "/worklog sync", "p-typed"),
+            )
+            env = {k: v for k, v in os.environ.items() if k != "OPENRIG_SESSION_NAME"}
+            env["HOME"] = home
+            runs = [
+                ("p-sched", "/loop watch", dict(env, OPENRIG_SESSION_NAME="lead@rig")),
+                ("p-typed", "/worklog sync", env),  # outside a rig
+            ]
+            for prompt_id, prompt, run_env in runs:
+                stdin = json.dumps({"cwd": project, "prompt": prompt, "session_id": "s1",
+                                    "transcript_path": transcript, "prompt_id": prompt_id})
+                out = subprocess.run([sys.executable, script, "heartbeat"], input=stdin,
+                                     capture_output=True, text=True, env=run_env, check=False)
+                self.assertEqual(out.stdout, "OK\n", out.stderr)
+            with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
+                rows = conn.execute(
+                    "SELECT origin, session_id, transcript_path, prompt_id, origin_set, seat FROM heartbeats ORDER BY rowid"
+                ).fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("agent", "s1", transcript, "p-sched", "hook", "lead@rig"),
+                    ("human", "s1", transcript, "p-typed", "hook", ""),
+                ],
+            )
+
+
+class BackfillByPromptId(unittest.TestCase):
+    """VID-832: a row with a prompt_id is matched by it, and the write marks origin_set."""
+
+    def test_prompt_id_beats_folder_and_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            db = tmp / "worklog.db"
+            with closing(sqlite3.connect(str(db))) as conn, conn:
+                worklog.migrate(conn)
+                conn.executemany(
+                    "INSERT INTO heartbeats(ts, project, cwd, origin, prompt_id) VALUES(?, 'dotfiles', '/r', ?, ?)",
+                    [
+                        # A typed reply and a delivery in the same second: by time it's ambiguous.
+                        ("2026-12-21T18:00:00", None, "p-delivery"),
+                        ("2026-12-21T18:00:00", None, "p-typed"),
+                        ("2026-12-21T18:30:00", "human", "p-sched"),  # scheduled, tagged human by the old hook
+                        ("2026-12-21T19:00:00", None, None),  # no id: folder and time
+                    ],
+                )
+            session = tmp / "projects" / "-r"
+            session.mkdir(parents=True)
+            (session / "s1.jsonl").write_text("\n".join([
+                user_record("2026-12-21T18:00:00", "/r", DELIVERY, promptId="p-delivery"),
+                typed_record("2026-12-21T18:00:00", "/r", "y", "p-typed"),
+                scheduled_prompt_record("2026-12-21T18:30:00", "/r", "<command-message>worklog", "p-sched"),
+                typed_record("2026-12-21T18:30:00", "/r", "<command-message>worklog", "p-sched"),
+                typed_record("2026-12-21T19:00:01", "/r", "go on", "p-other"),
+            ]) + "\n")
+            dry = backfill(db, [tmp / "projects"])
+            self.assertEqual(dry["matched_by"], {"prompt_id": 3, "folder_and_time": 1})
+            self.assertEqual(dry["changes"], 4)
+            backfill(db, [tmp / "projects"], write=True)
+            with closing(sqlite3.connect(str(db))) as conn:
+                rows = conn.execute("SELECT prompt_id, origin, origin_set FROM heartbeats ORDER BY ts, rowid").fetchall()
+            self.assertEqual(
+                rows,
+                [
+                    ("p-delivery", "agent", "backfill"),
+                    ("p-typed", "human", "backfill"),
+                    ("p-sched", "agent", "backfill"),
+                    (None, "human", "backfill"),
+                ],
+            )
+
+    def test_a_write_migrates_a_vid_830_database(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            db = tmp / "worklog.db"
+            with closing(sqlite3.connect(str(db))) as conn, conn:
+                conn.executescript(
+                    "CREATE TABLE heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, cwd TEXT NOT NULL, "
+                    "source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0, branch TEXT, origin TEXT);"
+                )
+                conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-21T19:00:00', 'dotfiles', '/r')")
+            session = tmp / "projects" / "-r"
+            session.mkdir(parents=True)
+            (session / "s1.jsonl").write_text(user_record("2026-12-21T19:00:00", "/r", "hi") + "\n")
+            before = db.read_bytes()
+            self.assertEqual(backfill(db, [tmp / "projects"])["changes"], 1)
+            self.assertEqual(db.read_bytes(), before)  # the dry run neither migrates nor writes
+            backfill(db, [tmp / "projects"], write=True)
+            with closing(sqlite3.connect(str(db))) as conn:
+                self.assertEqual(conn.execute("SELECT origin, origin_set FROM heartbeats").fetchall(), [("human", "backfill")])
 
 
 class MarkSynced(unittest.TestCase):

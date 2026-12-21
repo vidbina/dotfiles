@@ -8,10 +8,12 @@ Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
   worklog.py session-start   SessionStart: print which project this folder
                              logs to, or ask the agent to confirm a guess.
   worklog.py heartbeat       UserPromptSubmit: add a row (with the folder's
-                             branch and the prompt's origin) to
-                             ~/.claude/worklog.db and print "OK". origin is
-                             "agent" for prompts nobody typed (task
-                             notifications, OpenRig deliveries), else "human".
+                             branch, the prompt's origin, the payload's
+                             session, transcript and prompt ids, and the
+                             OpenRig seat) to ~/.claude/worklog.db and print
+                             "OK". origin is "agent" for prompts nobody typed
+                             (task notifications, OpenRig deliveries,
+                             scheduled tasks), else "human".
   worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
                              (read-only), group them into human and agent
                              work blocks and label each one; print JSON.
@@ -45,21 +47,37 @@ SOURCE = "claude-code"
 SCHEMA = (
     "CREATE TABLE IF NOT EXISTS heartbeats (ts TEXT NOT NULL, project TEXT NOT NULL, "
     "cwd TEXT NOT NULL, source TEXT DEFAULT 'claude-code', flushed INTEGER DEFAULT 0, "
-    "branch TEXT, origin TEXT); "
+    "branch TEXT, origin TEXT, session_id TEXT, transcript_path TEXT, prompt_id TEXT, "
+    "origin_set TEXT, seat TEXT); "
     "CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);"
 )
 
-# Columns added after the table shipped (VID-724): databases made before it
-# get them from these migrations, on the hook's first write. In both, NULL
-# marks a row written before VID-724 (or by another tool).
-#   branch  the folder's branch when the prompt arrived; "" when it has none
-#           (not a repository, or a detached HEAD).
-#   origin  "human" for a prompt a person typed, "agent" for one nobody did.
+# Columns added after the table shipped: databases made before them get them
+# from these migrations, on the hook's first write. NULL marks a row written
+# before the column existed (or by another tool).
+#   branch       the folder's branch when the prompt arrived; "" when it has
+#                none (not a repository, or a detached HEAD). VID-724.
+#   origin       "human" for a prompt a person typed, "agent" for one nobody
+#                did. VID-724.
+#   session_id, transcript_path, prompt_id
+#                the UserPromptSubmit payload's own fields, so a later check
+#                can find the exact prompt in its transcript. VID-832.
+#   origin_set   who set origin: "hook" when the prompt arrived, "backfill"
+#                when `worklog.py backfill` recovered it later. VID-832.
+#   seat         the OpenRig seat (OPENRIG_SESSION_NAME) the prompt reached;
+#                "" outside a rig. VID-832.
 MIGRATIONS = {
     "branch": "ALTER TABLE heartbeats ADD COLUMN branch TEXT",
     "origin": "ALTER TABLE heartbeats ADD COLUMN origin TEXT",
+    "session_id": "ALTER TABLE heartbeats ADD COLUMN session_id TEXT",
+    "transcript_path": "ALTER TABLE heartbeats ADD COLUMN transcript_path TEXT",
+    "prompt_id": "ALTER TABLE heartbeats ADD COLUMN prompt_id TEXT",
+    "origin_set": "ALTER TABLE heartbeats ADD COLUMN origin_set TEXT",
+    "seat": "ALTER TABLE heartbeats ADD COLUMN seat TEXT",
 }
 HUMAN, AGENT = "human", "agent"
+SET_BY_HOOK, SET_BY_BACKFILL = "hook", "backfill"
+SEAT_VARIABLE = "OPENRIG_SESSION_NAME"
 
 # Prompts nobody typed: Claude Code's background-task notifications, and
 # OpenRig deliveries (peer messages and queue wakes carry a From:/To:
@@ -117,14 +135,19 @@ def parse_cwd(payload_text: str) -> str:
     return cwd if isinstance(cwd, str) else json.dumps(cwd)
 
 
-def parse_prompt(payload_text: str) -> str:
-    """The payload's "prompt", or "" when it is missing or unreadable."""
+def parse_field(payload_text: str, key: str) -> str:
+    """A string field of the payload, or "" when it is missing or unreadable."""
     try:
         payload = json.loads(payload_text)
     except ValueError:
         return ""
-    prompt = payload.get("prompt") if isinstance(payload, dict) else None
-    return prompt if isinstance(prompt, str) else ""
+    value = payload.get(key) if isinstance(payload, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def parse_prompt(payload_text: str) -> str:
+    """The payload's "prompt", or "" when it is missing or unreadable."""
+    return parse_field(payload_text, "prompt")
 
 
 def is_injected_prompt(prompt: str) -> bool:
@@ -135,6 +158,98 @@ def is_injected_prompt(prompt: str) -> bool:
 def prompt_origin(prompt: str) -> str:
     """"agent" for a prompt nobody typed, "human" for one a person did."""
     return AGENT if is_injected_prompt(prompt) else HUMAN
+
+
+# A scheduled task's prompt (a /loop wake or a cron run) carries no envelope,
+# so its text looks typed. Claude Code marks it in the transcript instead: a
+# "scheduled_task_fire" system record ("Running scheduled task (…)"), and a
+# prompt record with turnOrigin "scheduled" and a scheduledTaskId. A slash
+# command typed by hand has turnOrigin "human". VID-832.
+SCHEDULED_TASK = "Running scheduled task"
+SCHEDULED_FIRE = "scheduled_task_fire"
+# How much of the transcript's end the hook reads, and how close before the
+# prompt a scheduled-task fire must be when the prompt's own record is missing.
+TRANSCRIPT_TAIL = 256 * 1024
+FIRE_WINDOW = timedelta(seconds=5)
+
+
+def is_scheduled_record(record: dict) -> bool:
+    """True for a transcript record that marks a scheduled task's prompt."""
+    kind = record.get("type")
+    if kind == "system":
+        return record.get("subtype") == SCHEDULED_FIRE or str(record.get("content", "")).startswith(SCHEDULED_TASK)
+    if kind == "user":
+        return (
+            record.get("turnOrigin") == "scheduled"
+            or bool(record.get("scheduledTaskId"))
+            or record.get("wakeupSource") == "schedule_wakeup"
+        )
+    return False
+
+
+def utc_moment(stamp) -> Optional[datetime]:
+    """A transcript timestamp ("…Z") as an aware datetime, or None."""
+    try:
+        moment = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+def is_scheduled_prompt(transcript_path: str, prompt_id: str, now: datetime) -> bool:
+    """True when the transcript shows the arriving prompt came from a scheduled task.
+
+    Claude Code writes the task's records before UserPromptSubmit fires, so
+    the hook can read them from the end of the payload's transcript_path. The
+    prompt's own record (same promptId) decides. Without one, a scheduled-task
+    fire within FIRE_WINDOW of now counts. `now` must be timezone-aware. Any
+    read error means False: the prompt text decides, as before.
+    """
+    if not transcript_path:
+        return False
+    try:
+        with open(transcript_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
+            tail = f.read()
+    except OSError:
+        return False
+    fired = False
+    for line in reversed(tail.decode("utf-8", "replace").splitlines()):
+        if '"type"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if (
+            prompt_id
+            and record.get("type") == "user"
+            and record.get("promptId") == prompt_id
+            and prompt_text((record.get("message") or {}).get("content")) is not None
+        ):
+            return is_scheduled_record(record)
+        if not fired and record.get("type") == "system" and is_scheduled_record(record):
+            moment = utc_moment(record.get("timestamp"))
+            fired = moment is not None and abs(now - moment) <= FIRE_WINDOW
+    return fired
+
+
+def prompt_text(content) -> Optional[str]:
+    """A transcript message's prompt text; None for tool results and the like."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return None
+    texts = []
+    for part in content:
+        if not isinstance(part, dict) or part.get("type") == "tool_result":
+            return None
+        if part.get("type") == "text" and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+    return "\n".join(texts)
 
 
 def _words(text: str) -> Optional[str]:
@@ -347,7 +462,16 @@ def migrate(db: sqlite3.Connection) -> None:
 
 
 def record_heartbeat(
-    db_path: Path, ts: str, project: str, cwd: str, branch: str = "", origin: str = HUMAN
+    db_path: Path,
+    ts: str,
+    project: str,
+    cwd: str,
+    branch: str = "",
+    origin: str = HUMAN,
+    session_id: str = "",
+    transcript_path: str = "",
+    prompt_id: str = "",
+    seat: str = "",
 ) -> None:
     """Add one heartbeat row; any database error is swallowed, as before."""
     try:
@@ -358,8 +482,10 @@ def record_heartbeat(
         with db:  # commits on success
             migrate(db)
             db.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, source, branch, origin) VALUES(?, ?, ?, ?, ?, ?)",
-                (ts, project, cwd, SOURCE, branch, origin),
+                "INSERT INTO heartbeats(ts, project, cwd, source, branch, origin, session_id, "
+                "transcript_path, prompt_id, origin_set, seat) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ts, project, cwd, SOURCE, branch, origin, session_id or None, transcript_path or None,
+                 prompt_id or None, SET_BY_HOOK, seat),
             )
     except sqlite3.Error:
         pass
@@ -475,35 +601,20 @@ MATCH_WINDOW = timedelta(seconds=2)
 AMBIGUOUS, UNMATCHED = "ambiguous", "unmatched"
 
 
-def prompt_text(content) -> Optional[str]:
-    """A transcript message's prompt text; None for tool results and the like."""
-    if isinstance(content, str):
-        return content
-    if not isinstance(content, list):
-        return None
-    texts = []
-    for part in content:
-        if not isinstance(part, dict) or part.get("type") == "tool_result":
-            return None
-        if part.get("type") == "text" and isinstance(part.get("text"), str):
-            texts.append(part["text"])
-    return "\n".join(texts)
-
-
-SCHEDULED_TASK = "Running scheduled task"
 # A scheduled task's marker: "agent", and it outranks the task's own prompt
 # record, which a scheduled slash command logs as a plain user message.
 SCHEDULED = "scheduled"
 
 
 def transcript_prompts(lines: Iterable[str]):
-    """(UTC time, folder, origin) for each prompt in a transcript's JSONL lines.
+    """(UTC time, folder, origin, prompt id) for each prompt in a transcript's lines.
 
     Prompts are the user's messages and the messages queued while a turn ran
     (attachment "queued_command"), both classified by is_injected_prompt.
-    A scheduled task gives "scheduled": Claude Code logs a "Running
-    scheduled task" system record before the task's prompt. Other meta and
-    compaction records are not prompts.
+    A scheduled task gives "scheduled", from its "Running scheduled task"
+    system record or its prompt record (is_scheduled_record). Other meta and
+    compaction records are not prompts. The prompt id is the record's
+    promptId, or None.
     """
     for line in lines:
         if '"user"' not in line and "queued_command" not in line and SCHEDULED_TASK not in line:
@@ -516,32 +627,51 @@ def transcript_prompts(lines: Iterable[str]):
             continue
         attachment = record.get("attachment")
         kind = record.get("type")
-        if kind == "user" and not record.get("isMeta") and not record.get("isCompactSummary"):
+        if kind == "user" and is_scheduled_record(record):
+            text = prompt_text((record.get("message") or {}).get("content"))
+            origin = None if text is None else SCHEDULED
+        elif kind == "user" and not record.get("isMeta") and not record.get("isCompactSummary"):
             text = prompt_text((record.get("message") or {}).get("content"))
             origin = None if text is None else prompt_origin(text)
         elif kind == "attachment" and isinstance(attachment, dict) and attachment.get("type") == "queued_command":
             text = prompt_text(attachment.get("prompt"))
             origin = None if text is None else prompt_origin(text)
-        elif kind == "system" and str(record.get("content", "")).startswith(SCHEDULED_TASK):
+        elif kind == "system" and is_scheduled_record(record):
             origin = SCHEDULED
         else:
             continue
-        try:
-            moment = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if origin is not None and moment.tzinfo is not None:
-            yield moment, record["cwd"], origin
+        moment = utc_moment(record.get("timestamp"))
+        if origin is not None and moment is not None:
+            prompt_id = record.get("promptId") if kind != "system" else None
+            yield moment, record["cwd"], origin, prompt_id if isinstance(prompt_id, str) else None
 
 
 def prompt_index(prompts) -> dict:
     """Prompts by folder, sorted by time, each as (UTC time, origin)."""
     index = {}
-    for moment, cwd, origin in prompts:
+    for moment, cwd, origin, *_ in prompts:
         index.setdefault(cwd, []).append((moment, origin))
     for entries in index.values():
         entries.sort(key=lambda entry: entry[0])
     return index
+
+
+def prompt_id_index(prompts) -> dict:
+    """Prompt origins by prompt id, decided as match_origin decides a window."""
+    seen = {}
+    for _, _, origin, prompt_id in prompts:
+        if prompt_id:
+            seen.setdefault(prompt_id, set()).add(origin)
+    return {prompt_id: _decide(origins) for prompt_id, origins in seen.items()}
+
+
+def _decide(origins: set) -> str:
+    """One origin from a prompt's records: a scheduled task wins, else they must agree."""
+    if SCHEDULED in origins:
+        return AGENT
+    if not origins:
+        return UNMATCHED
+    return next(iter(origins)) if len(origins) == 1 else AMBIGUOUS
 
 
 def match_origin(ts: str, cwd: str, index: dict, window: timedelta = MATCH_WINDOW) -> str:
@@ -552,12 +682,7 @@ def match_origin(ts: str, cwd: str, index: dict, window: timedelta = MATCH_WINDO
     prompts there disagree. A scheduled task in the window makes it "agent".
     """
     moment = datetime.fromisoformat(ts).astimezone()  # naive local time
-    origins = {o for t, o in index.get(cwd, ()) if abs(t - moment) <= window}
-    if SCHEDULED in origins:
-        return AGENT
-    if not origins:
-        return UNMATCHED
-    return origins.pop() if len(origins) == 1 else AMBIGUOUS
+    return _decide({o for t, o in index.get(cwd, ()) if abs(t - moment) <= window})
 
 
 def backfill_change(old: Optional[str], found: str) -> Optional[str]:
@@ -612,30 +737,44 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
     Looks at the pending (flushed = 0) claude-code rows with a folder whose
     origin is NULL or "human", finds each one's prompt in the transcripts,
     and reports per project and day what it found, with the needs_review
-    blocks before and after. With write, it sets origin on the rows
-    backfill_change allows. It never deletes a row or changes flushed.
+    blocks before and after. A row with a prompt_id (VID-832) is matched by
+    that id; others by folder and time. With write, it sets origin on the
+    rows backfill_change allows, and origin_set to "backfill". It never
+    deletes a row or changes flushed.
     """
     db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={'rw' if write else 'ro'}", uri=True)
     try:
         if "origin" not in _columns(db):
             raise SystemExit("this database has no origin column yet; run a heartbeat first")
+        if write:
+            migrate(db)  # adds origin_set to a database made before VID-832
+        prompt_col = "prompt_id" if "prompt_id" in _columns(db) else "NULL"
         rows = db.execute(
-            "SELECT rowid, ts, project, cwd, COALESCE(source, ?), branch, origin FROM heartbeats "
+            f"SELECT rowid, {prompt_col}, ts, project, cwd, COALESCE(source, ?), branch, origin FROM heartbeats "
             "WHERE flushed = 0 ORDER BY project, ts",
             (SOURCE,),
         ).fetchall()
-        beats = {rowid: Beat(*rest) for rowid, *rest in rows}
+        beats = {rowid: Beat(*rest) for rowid, _, *rest in rows}
+        prompt_ids = {rowid: pid for rowid, pid, *_ in rows if pid}
         candidates = {
             rowid: b for rowid, b in beats.items() if b.source == SOURCE and b.cwd and b.origin in (None, HUMAN)
         }
-        index = {}
+        index, by_id = {}, {}
         if candidates:
             since = min(b.moment for b in candidates.values()) - timedelta(days=1)
             files = transcript_files(roots, since)
-            index = prompt_index(p for f in files for p in transcript_prompts(_read_lines(f)))
+            prompts = [p for f in files for p in transcript_prompts(_read_lines(f))]
+            index, by_id = prompt_index(prompts), prompt_id_index(prompts)
         report, changes = {}, {}
+        matched_by = Counter()
         for rowid, beat in candidates.items():
-            found = match_origin(beat.ts, beat.cwd, index)
+            pid = prompt_ids.get(rowid)
+            if pid in by_id:
+                found = by_id[pid]
+                matched_by["prompt_id"] += 1
+            else:
+                found = match_origin(beat.ts, beat.cwd, index)
+                matched_by["folder_and_time"] += 1
             new = backfill_change(beat.origin, found)
             day = report.setdefault(beat.project, {}).setdefault(beat.ts[:10], Counter())
             if beat.origin is None:
@@ -647,9 +786,9 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
         if write and changes:
             with db:
                 db.executemany(
-                    "UPDATE heartbeats SET origin = ? WHERE rowid = ? AND flushed = 0 "
+                    "UPDATE heartbeats SET origin = ?, origin_set = ? WHERE rowid = ? AND flushed = 0 "
                     "AND (origin IS NULL OR origin = 'human')",
-                    [(new, rowid) for rowid, new in changes.items()],
+                    [(new, SET_BY_BACKFILL, rowid) for rowid, new in changes.items()],
                 )
     finally:
         db.close()
@@ -662,6 +801,7 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
     return {
         "write": write,
         "changes": len(changes),
+        "matched_by": dict(matched_by),
         "needs_review": {"before": sum(before_review.values()), "after": sum(after_review.values())},
         "per_project_day": {
             p: {d: dict(c) for d, c in sorted(days.items())} for p, days in sorted(report.items())
@@ -767,9 +907,26 @@ def main(argv=None) -> int:
         print(session_message(project, cwd, root))
         return 0
     if project.code:
-        ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        origin = prompt_origin(parse_prompt(payload))
-        record_heartbeat(default_db, ts, project.code, cwd, current_branch(cwd), origin)
+        now = datetime.now()
+        ts = now.strftime("%Y-%m-%dT%H:%M:%S")
+        transcript_path = parse_field(payload, "transcript_path")
+        prompt_id = parse_field(payload, "prompt_id")
+        if is_scheduled_prompt(transcript_path, prompt_id, now.astimezone()):
+            origin = AGENT
+        else:
+            origin = prompt_origin(parse_prompt(payload))
+        record_heartbeat(
+            default_db,
+            ts,
+            project.code,
+            cwd,
+            current_branch(cwd),
+            origin,
+            session_id=parse_field(payload, "session_id"),
+            transcript_path=transcript_path,
+            prompt_id=prompt_id,
+            seat=os.environ.get(SEAT_VARIABLE, ""),
+        )
     print("OK")
     return 0
 
