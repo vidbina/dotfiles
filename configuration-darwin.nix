@@ -76,6 +76,9 @@ with lib;
         "root"
         username
       ];
+
+      extra-substituters = [ "https://devenv.cachix.org" ];
+      extra-trusted-public-keys = [ "devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw=" ];
     };
   };
 
@@ -207,6 +210,7 @@ with lib;
     };
     taps = [
       "FelixKratz/formulae"
+      "docker/tap"
       "anomalyco/tap"
     ];
     brews = [
@@ -235,7 +239,7 @@ with lib;
     ];
     casks = builtins.filter (x: x != null) [
       "zed"
-      "cursor"
+      "grok-build-app"
       "copilot-cli"
       "android-file-transfer"
       "1password"
@@ -244,6 +248,7 @@ with lib;
       "kitty"
       "ghostty"
       "cmux"
+      "rex-app"
       "kap"
       "shottr"
       "drawio"
@@ -253,6 +258,7 @@ with lib;
       "paper-design"
       "rive"
       "docker-desktop"
+      "docker/tap/sbx"
       "utm"
       "raycast"
       (if pkgs.stdenv.hostPlatform.system == "x86_64-darwin" then "aldente" else null)
@@ -273,7 +279,7 @@ with lib;
       "obsidian" # best-in-class with mobile app support
       "linear"
       "claude"
-      "claude-code"
+      "claude-code@latest"
       "anthropics/tap/ant"
       "granola"
       "antigravity-cli"

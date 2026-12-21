@@ -8,6 +8,11 @@ summary: >
 
 culture_file: CULTURE.md
 
+env:
+  # VID-802: faint suggestion text in an idle seat's prompt reads as a draft and
+  # holds deliveries. Seats only: the owner's own sessions keep suggestions.
+  CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false"
+
 pods:
   - id: dev
     label: Repo changes
