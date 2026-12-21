@@ -284,6 +284,7 @@ with lib;
       "granola"
       "antigravity-cli"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
+      "t3-code"
       "herdr-app"
     ];
     masApps = {

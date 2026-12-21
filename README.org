@@ -6057,6 +6057,16 @@ Just in case the internet fails, we want to have a OSS coding tool that can wiel
 "anomalyco/tap/opencode"
 #+end_src
 
+*** T3 Code
+
+[[https://t3.codes/][T3 Code]] is a minimal desktop GUI for AI coding agents. We install the official =t3-code= cask from homebrew-cask. The app updates itself.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"t3-code"
+#+end_src
+
+The same tap also has =t3-code-cli= (the =t3= server and command line) and =t3-code@nightly=. We don't install either for now.
+
 *** herdr
 
 [[https://herdr.dev][herdr]] is an agent multiplexer: a terminal view that keeps coding agent sessions running and shows which ones are working, stuck or idle. We install it from Homebrew, which tracks upstream releases closely, rather than nixpkgs, which lags behind on this fast-moving 0.x tool.
