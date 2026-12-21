@@ -18,6 +18,12 @@ concurrency:
 jobs:
   validate:
     runs-on: macos-latest
+    # actions: write lets cache-nix-action purge old caches; the rest are the
+    # defaults checkout and paths-filter need.
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
 
@@ -32,15 +38,26 @@ jobs:
               - 'Makefile'
               - '.github/workflows/**'
 
-      - uses: cachix/install-nix-action@v31
+      # Single-user Nix with /nix owned by the runner user: cache-nix-action
+      # requires it (VID-827). With the multi-user cachix/install-nix-action,
+      # /nix belonged to root and every restore failed with gtar errors.
+      - uses: nixbuild/nix-quick-install-action@v36
         if: steps.filter.outputs.literate == 'true'
 
+      # The v2 prefix keeps the broken caches saved from the multi-user store
+      # from being restored. Caches older than a week, the current key
+      # included, are purged after the job, so the next run saves a fresh one.
+      # purge-primary-key stays unset: "always" purged the current key on
+      # every run, whatever its age, and re-saved 1 GB each time.
       - uses: nix-community/cache-nix-action@v6
         if: steps.filter.outputs.literate == 'true'
         with:
-          primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
-          restore-prefixes-first-match: nix-${{ runner.os }}-
+          primary-key: nix-v2-${{ runner.os }}-${{ hashFiles('flake.lock') }}
+          restore-prefixes-first-match: nix-v2-${{ runner.os }}-
           gc-max-store-size-macos: 4000000000
+          purge: true
+          purge-prefixes: nix-v2-${{ runner.os }}-
+          purge-created: 604800
 
       - name: Check config
         if: steps.filter.outputs.literate == 'true'
