@@ -6037,6 +6037,19 @@ It replaces Gemini CLI, which I used to install as =pkgs.gemini-cli=. Homebrew d
 "antigravity-cli"
 #+end_src
 
+*** xAI
+**** Grok Build CLI
+
+[[https://github.com/xai-org/grok-build][Grok Build]] is xAI's coding agent for the terminal; its command is =grok= ([[https://docs.grok.com/build/overview][docs]]). It isn't the Grok Build app further up (the =grok-build-app= cask, formerly Cursor). Nor is it the npm =grok-cli= or =@vibe-kit/grok-cli= packages, or the Homebrew formula =grok=: those are other people's tools.
+
+We install the =grok-build= cask (2.0.25 on <2026-12-21 Mon>), like Claude Code and Codex. It follows the "unified" line that xAI's docs install, while nixpkgs (1.0.112) and npm (=@xai-official/grok=, 1.0.116) still carry the older line. The cask links three commands into =/opt/homebrew/bin=: =grok=, =agent= and =agent-host=. None of them clashes with another cask we declare: =grok-build-app= links =cursor= and =grok-build=. Upgrade it with =brew upgrade= (or a switch), not =grok update=.
+
+Signing in is a one-time step for the owner: =grok= opens a browser login on first run and keeps the token in =~/.grok/auth.json= (=grok login --device-auth= over SSH). =XAI_API_KEY= is used only when no session is active.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"grok-build"
+#+end_src
+
 *** OpenAI
 **** ChatGPT
 
