@@ -5982,6 +5982,8 @@ Plugins run in-process (Bun runtime) — they are TypeScript functions, not shel
 
 **Worklog plugin:** =plugins/worklog.ts= hooks =chat.message= to record heartbeats to =~/.claude/worklog.db= with =source='opencode'=. It uses the same project-resolution logic as the Claude Code hook (=.worklog-project= file → git remote heuristic → directory name fallback).
 
+The Claude Code side is [[file:claude/hooks/worklog.py]], a standard-library Python script that =settings.json= runs as =worklog.py session-start= (=SessionStart=) and =worklog.py heartbeat= (=UserPromptSubmit=). The parsing and project resolution are pure functions, kept apart from the thin entry point that reads the hook's JSON from stdin. [[file:claude/hooks/test_worklog.py]] covers them, multi-line prompts included (VID-798), and CI runs it in the =hook-tests= job (=.github/workflows/hook-tests.yml=).
+
 **** Anthropic Tools
 
 In order to use [[https://platform.claude.com/docs/en/managed-agents/quickstart#homebrew-(macos)]Claude Managed Agents] for background work, we're installing ant:
@@ -6070,6 +6072,16 @@ Just in case the internet fails, we want to have a OSS coding tool that can wiel
 "anomalyco/tap/opencode"
 #+end_src
 
+*** T3 Code
+
+[[https://t3.codes/][T3 Code]] is a minimal desktop GUI for AI coding agents. We install the official =t3-code= cask from homebrew-cask. The app updates itself.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"t3-code"
+#+end_src
+
+The same tap also has =t3-code-cli= (the =t3= server and command line) and =t3-code@nightly=. We don't install either for now.
+
 *** herdr
 
 [[https://herdr.dev][herdr]] is an agent multiplexer: a terminal view that keeps coding agent sessions running and shows which ones are working, stuck or idle. We install it from Homebrew, which tracks upstream releases closely, rather than nixpkgs, which lags behind on this fast-moving 0.x tool.
@@ -6146,16 +6158,16 @@ It also exposes OpenRig's bundled specs under =share/openrig/specs=. The dotfile
 #+begin_src nix :noweb-ref home-darwin-packages
 ((buildNpmPackage.override { nodejs = nodejs_22; }) rec {
   pname = "openrig";
-  version = "0.7.29";
+  version = "0.8.0";
   src = fetchurl {
     url = "https://registry.npmjs.org/@openrig/cli/-/cli-${version}.tgz";
-    hash = "sha256-5uIxZHllQx8ROyXefesFWQtSnNt98DZ3holROMUtojQ=";
+    hash = "sha256-7gr43tpBFhqf6C4teTF1eBfmgA/8Gi6sFtbryLb2i1w=";
   };
   sourceRoot = "package";
   postPatch = ''
     cp ${./openrig/package-lock.json} package-lock.json
   '';
-  npmDepsHash = "sha256-4nD3g4UQWn6eiqvzBsr9JdkSAtY6RlxNbxcLZy3a5vo=";
+  npmDepsHash = "sha256-4qSw1GuhVmRPtxc94ndeDiO0x1dANIuZMptPND3G2jU=";
   dontNpmBuild = true;
   # better-sqlite3 compiles its native module with node-gyp.
   nativeBuildInputs = [ python3 ];

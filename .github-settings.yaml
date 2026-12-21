@@ -22,6 +22,12 @@ merge:
   # in git log.
   squash_title: pr_title
 
+  # Squash-merge commit body source. REQUIRED org norm (KB-82): only
+  # "commit_messages" keeps the Co-authored-by / Assisted-by trailers of
+  # the individual commits in the squash body, so AI provenance survives
+  # the merge. Pinned as `const` in schemas/github-settings.schema.json.
+  squash_message: commit_messages
+
   # Auto-delete head branch after merge.
   delete_branch_on_merge: true
 
