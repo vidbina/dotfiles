@@ -6048,10 +6048,12 @@ ChatGPT is the premiere LLM tool that I've been using. On some systems (tokyo23)
 
 **** OpenAI Codex CLI
 
-Use [[https://github.com/openai/codex][Codex]] as a coding agent, directly from your CLI:
+Use [[https://github.com/openai/codex][Codex]] as a coding agent, directly from your CLI.
 
-#+begin_src nix :noweb-ref dev-packages
-pkgs.codex
+Installed via Homebrew cask rather than nixpkgs, like Claude Code above. nixpkgs had =codex= at 0.147.0 when the =codex= cask was at 0.179.0 (<2026-12-21 Mon>). The cask installs =/opt/homebrew/bin/codex=.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"codex"
 #+end_src
 
 **** COMMENT OpenAI Codex VsCode Extension
