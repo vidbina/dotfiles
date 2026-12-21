@@ -1046,6 +1046,95 @@ class BackfillByPromptId(unittest.TestCase):
                 self.assertEqual(conn.execute("SELECT origin, origin_set FROM heartbeats").fetchall(), [("human", "backfill")])
 
 
+class FolderlessBackfill(unittest.TestCase):
+    """VID-830 follow-on: rows without a folder get it back from the transcript."""
+
+    PROJECTS = {"/w/dotfiles": "dotfiles", "/w/dotfiles--b": "dotfiles", "/w/pb": "pb", "/w/other": "other"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        tmp = Path(self.tmp.name)
+        self.db = tmp / "worklog.db"
+        with closing(sqlite3.connect(str(self.db))) as conn, conn:
+            worklog.migrate(conn)
+            conn.executemany(
+                "INSERT INTO heartbeats(ts, project, cwd, origin, flushed) VALUES(?, ?, '', ?, ?)",
+                [
+                    ("2026-12-21T07:00:00", "dotfiles", None, 0),  # typed -> human, folder back
+                    ("2026-12-21T07:10:00", "dotfiles", None, 0),  # delivery -> agent
+                    ("2026-12-21T07:20:00", "dotfiles", "agent", 0),  # agent stays agent, folder back
+                    ("2026-12-21T07:30:00", "dotfiles", None, 0),  # two folders of the project: ambiguous
+                    ("2026-12-21T07:40:00", "dotfiles", None, 0),  # only another project's prompt: unmatched
+                    ("2026-12-21T07:50:00", "pb", None, 0),  # typed reply and delivery together: ambiguous
+                    ("2026-12-21T08:00:00", "pb", None, 1),  # synced: not touched
+                ],
+            )
+        session = tmp / "projects" / "-w"
+        session.mkdir(parents=True)
+        (session / "s1.jsonl").write_text("\n".join([
+            user_record("2026-12-21T07:00:01", "/w/dotfiles--b", "fix the build"),
+            user_record("2026-12-21T07:10:00", "/w/dotfiles", DELIVERY),
+            user_record("2026-12-21T07:20:00", "/w/dotfiles--b", "y"),
+            user_record("2026-12-21T07:30:00", "/w/dotfiles", "a"),
+            user_record("2026-12-21T07:30:01", "/w/dotfiles--b", "b"),
+            user_record("2026-12-21T07:40:00", "/w/other", "hi"),
+            user_record("2026-12-21T07:50:00", "/w/pb", "y"),
+            queued_record("2026-12-21T07:50:01", "/w/pb", DELIVERY),
+            user_record("2026-12-21T08:00:00", "/w/pb", "x"),
+        ]) + "\n")
+        self.roots = [tmp / "projects"]
+
+    def project_of(self, cwd):
+        return self.PROJECTS.get(cwd, "")
+
+    def rows(self):
+        with closing(sqlite3.connect(str(self.db))) as conn:
+            return conn.execute("SELECT ts, cwd, origin, origin_set, flushed FROM heartbeats ORDER BY ts").fetchall()
+
+    def test_dry_run_counts_and_writes_nothing(self):
+        before = self.rows()
+        report = backfill(self.db, self.roots, project_of=self.project_of)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual((report["changes"], report["folders_recovered"]), (3, 3))
+        self.assertEqual(report["matched_by"], {"project_and_time": 3})
+        self.assertEqual(
+            {k: v for k, v in report["per_project_day"]["dotfiles"]["2026-12-21"].items() if k.startswith("folderless")},
+            {"folderless_human": 2, "folderless_agent": 1, "folderless_ambiguous": 1, "folderless_unmatched": 1},
+        )
+        self.assertEqual(report["per_project_day"]["pb"]["2026-12-21"]["folderless_ambiguous"], 1)
+
+    def test_write_fills_folder_and_origin_only_where_matched(self):
+        backfill(self.db, self.roots, write=True, project_of=self.project_of)
+        self.assertEqual(
+            self.rows(),
+            [
+                ("2026-12-21T07:00:00", "/w/dotfiles--b", "human", "backfill", 0),
+                ("2026-12-21T07:10:00", "/w/dotfiles", "agent", "backfill", 0),
+                ("2026-12-21T07:20:00", "/w/dotfiles--b", "agent", "backfill", 0),
+                ("2026-12-21T07:30:00", "", None, None, 0),
+                ("2026-12-21T07:40:00", "", None, None, 0),
+                ("2026-12-21T07:50:00", "", None, None, 0),
+                ("2026-12-21T08:00:00", "", None, None, 1),
+            ],
+        )
+        again = backfill(self.db, self.roots, write=True, project_of=self.project_of)
+        self.assertEqual(again["folders_recovered"], 0)  # recovered rows now have a folder
+
+    def test_match_folder(self):
+        index = worklog.project_index(
+            transcript_prompts([
+                user_record("2026-12-21T07:00:00", "/w/pb", "y"),
+                user_record("2026-12-21T07:00:06", "/w/pb", DELIVERY),
+            ]),
+            self.project_of,
+        )
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:01", "pb", index), ("/w/pb", "human"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:05", "pb", index), ("/w/pb", "agent"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:03", "pb", index), (None, "unmatched"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:00", "dotfiles", index), (None, "unmatched"))
+
+
 class MarkSynced(unittest.TestCase):
     def test_rows_without_a_folder_stay_pending(self):
         with tempfile.TemporaryDirectory() as tmp:

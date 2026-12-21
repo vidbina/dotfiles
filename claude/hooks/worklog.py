@@ -29,6 +29,7 @@ keeps multi-line prompts intact: the shell versions lost the folder when
 Standard library only, so it runs on any python3 without installs.
 """
 
+import bisect
 import json
 import os
 import re
@@ -685,6 +686,53 @@ def match_origin(ts: str, cwd: str, index: dict, window: timedelta = MATCH_WINDO
     return _decide({o for t, o in index.get(cwd, ()) if abs(t - moment) <= window})
 
 
+def project_index(prompts, project_of: Callable[[str], str]) -> dict:
+    """Prompts by project code, sorted by time, each as (UTC time, folder, origin).
+
+    For rows the hook wrote without a folder (before VID-798): their project
+    code is known, so the transcript's prompt at the same moment in a folder
+    of that project gives the folder back. project_of maps a folder to its
+    code and is called once per folder.
+    """
+    codes, index = {}, {}
+    for moment, cwd, origin, *_ in prompts:
+        if cwd not in codes:
+            codes[cwd] = project_of(cwd)
+        if codes[cwd]:
+            index.setdefault(codes[cwd], []).append((moment, cwd, origin))
+    for entries in index.values():
+        entries.sort(key=lambda entry: entry[0])
+    return index
+
+
+def match_folder(ts: str, project: str, index: dict, window: timedelta = MATCH_WINDOW):
+    """(folder, origin) of the prompt behind a folderless heartbeat.
+
+    The folder is None unless every prompt of that project within the window
+    came from one folder: "unmatched" when there are none, "ambiguous" when
+    they span folders. The origin is decided as match_origin decides it.
+    """
+    moment = datetime.fromisoformat(ts).astimezone()  # naive local time
+    entries = index.get(project, ())
+    lo = bisect.bisect_left(entries, (moment - window,))
+    hits = []
+    for t, cwd, origin in entries[lo:]:
+        if t > moment + window:
+            break
+        hits.append((cwd, origin))
+    if not hits:
+        return None, UNMATCHED
+    folders = {cwd for cwd, _ in hits}
+    if len(folders) > 1:
+        return None, AMBIGUOUS
+    return folders.pop(), _decide({origin for _, origin in hits})
+
+
+def _project_of(cwd: str) -> str:
+    """A folder's project code, as the hook would have resolved it."""
+    return resolve_project(cwd, repo_root(cwd)).code
+
+
 def backfill_change(old: Optional[str], found: str) -> Optional[str]:
     """The origin to write for a row, or None to leave it.
 
@@ -731,16 +779,25 @@ def _needs_review(beats: List[Beat]) -> Counter:
     return found
 
 
-def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
-    """Recover pending heartbeats' origin from transcripts; write only if asked.
+def backfill(
+    db_path: Path, roots: Iterable[Path], write: bool = False, project_of: Callable[[str], str] = _project_of
+) -> dict:
+    """Recover pending heartbeats' origin and folder from transcripts; write only if asked.
 
     Looks at the pending (flushed = 0) claude-code rows with a folder whose
     origin is NULL or "human", finds each one's prompt in the transcripts,
     and reports per project and day what it found, with the needs_review
     blocks before and after. A row with a prompt_id (VID-832) is matched by
-    that id; others by folder and time. With write, it sets origin on the
-    rows backfill_change allows, and origin_set to "backfill". It never
-    deletes a row or changes flushed.
+    that id; others by folder and time.
+
+    Rows without a folder are matched by project code and time instead
+    (match_folder), and reported as folderless_* counts. A match gives the
+    row its folder and an origin by the same rules; unmatched and ambiguous
+    rows are left alone.
+
+    With write, it sets origin (and the folder, for folderless rows) on the
+    rows it may change, and origin_set to "backfill". It never deletes a row
+    or changes flushed.
     """
     db = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode={'rw' if write else 'ro'}", uri=True)
     try:
@@ -759,14 +816,25 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
         candidates = {
             rowid: b for rowid, b in beats.items() if b.source == SOURCE and b.cwd and b.origin in (None, HUMAN)
         }
-        index, by_id = {}, {}
-        if candidates:
-            since = min(b.moment for b in candidates.values()) - timedelta(days=1)
+        folderless = {rowid: b for rowid, b in beats.items() if b.source == SOURCE and not b.cwd}
+        index, by_id, by_project = {}, {}, {}
+        wanted = list(candidates.values()) + list(folderless.values())
+        if wanted:
+            since = min(b.moment for b in wanted) - timedelta(days=1)
             files = transcript_files(roots, since)
             prompts = [p for f in files for p in transcript_prompts(_read_lines(f))]
             index, by_id = prompt_index(prompts), prompt_id_index(prompts)
-        report, changes = {}, {}
+            if folderless:
+                by_project = project_index(prompts, project_of)
+        report, changes, folders = {}, {}, {}
         matched_by = Counter()
+        for rowid, beat in folderless.items():
+            cwd, found = match_folder(beat.ts, beat.project, by_project)
+            day = report.setdefault(beat.project, {}).setdefault(beat.ts[:10], Counter())
+            day[f"folderless_{found}"] += 1
+            if cwd is not None and found in (HUMAN, AGENT):
+                folders[rowid] = (cwd, backfill_change(beat.origin, found) or beat.origin)
+                matched_by["project_and_time"] += 1
         for rowid, beat in candidates.items():
             pid = prompt_ids.get(rowid)
             if pid in by_id:
@@ -783,16 +851,26 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
                 day["human_to_agent" if new else "human_kept"] += 1
             if new:
                 changes[rowid] = new
-        if write and changes:
+        if write and (changes or folders):
             with db:
                 db.executemany(
                     "UPDATE heartbeats SET origin = ?, origin_set = ? WHERE rowid = ? AND flushed = 0 "
                     "AND (origin IS NULL OR origin = 'human')",
                     [(new, SET_BY_BACKFILL, rowid) for rowid, new in changes.items()],
                 )
+                db.executemany(
+                    "UPDATE heartbeats SET cwd = ?, origin = ?, origin_set = ? WHERE rowid = ? AND flushed = 0 "
+                    "AND cwd = ''",
+                    [(cwd, origin, SET_BY_BACKFILL, rowid) for rowid, (cwd, origin) in folders.items()],
+                )
     finally:
         db.close()
-    after = [b._replace(origin=changes[r]) if r in changes else b for r, b in beats.items()]
+    after = [
+        b._replace(origin=changes[r]) if r in changes
+        else b._replace(cwd=folders[r][0], origin=folders[r][1]) if r in folders
+        else b
+        for r, b in beats.items()
+    ]
     before_review, after_review = _needs_review(list(beats.values())), _needs_review(after)
     for project, day in set(before_review) | set(after_review):
         counts = report.setdefault(project, {}).setdefault(day, Counter())
@@ -800,7 +878,8 @@ def backfill(db_path: Path, roots: Iterable[Path], write: bool = False) -> dict:
         counts["needs_review_after"] = after_review[(project, day)]
     return {
         "write": write,
-        "changes": len(changes),
+        "changes": len(changes) + len(folders),
+        "folders_recovered": len(folders),
         "matched_by": dict(matched_by),
         "needs_review": {"before": sum(before_review.values()), "after": sum(after_review.values())},
         "per_project_day": {
