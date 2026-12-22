@@ -67,11 +67,19 @@ pods:
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
-            - "Bash(gh pr merge *)"
+            # No gh pr merge deny (owner grant 12-22, VID-834): the builder runs
+            # merges the lead has reviewed; the lead's own deny above stays.
     edges:
       - kind: delegates_to
         from: lead
         to: builder
+      # VID-834: prompt alerts and stuck-row recovery go to the lead, not
+      # the kernel operator. OpenRig uses escalates_to only for a seat
+      # without exactly one delegation parent, so for the builder (sole
+      # parent: lead) this states the route rather than changing it.
+      - kind: escalates_to
+        from: builder
+        to: lead
 
   - id: host
     label: Live system
@@ -160,3 +168,11 @@ edges:
   - kind: delegates_to
     from: dev.lead
     to: host.inspector
+  # VID-834: the applier and inspector each have two delegation parents, so
+  # without these their prompt alerts fell back to the kernel operator.
+  - kind: escalates_to
+    from: host.applier
+    to: dev.lead
+  - kind: escalates_to
+    from: host.inspector
+    to: dev.lead
