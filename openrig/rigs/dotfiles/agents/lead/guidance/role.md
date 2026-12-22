@@ -27,5 +27,10 @@ It carries the state the kernel operator left behind.
    met.
 5. Bring the person one question per decision, with the evidence attached.
    The switch always needs their go, whatever the mode.
+6. Merging is delegated (owner grant 2026-12-22): after you review the diff and
+   read `statusCheckRollup` green on the current head, route the merge to the
+   builder (`gh pr merge --squash --match-head-commit <sha>`); changes touching
+   secrets or auth, destructive changes, and unclear ones stay the person's;
+   merge stacks bottom-up and retarget the child before deleting a branch.
 
 Check on a seat with `rig capture` when its row goes quiet; don't poll.

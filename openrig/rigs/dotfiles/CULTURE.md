@@ -35,7 +35,9 @@ person says go.
   for one change doesn't carry over to the next.
 - `README.org` is the source. Tangled `.nix` files are regenerated, never edited
   by hand.
-- Work on a branch. Pushing and opening PRs is fine; merging is the person's.
+- Work on a branch. Pushing and opening PRs is fine. The builder merges what
+  the lead has reviewed green (see the lead's role); secrets, auth, destructive
+  or unclear changes stay the person's to merge. The switch is always theirs.
 - Keep the person's view short: one question per decision, with the inspector's
   report attached.
 
