@@ -38,6 +38,10 @@ person says go.
 - Work on a branch. Pushing and opening PRs is fine; merging is the person's.
 - Keep the person's view short: one question per decision, with the inspector's
   report attached.
+- host-applier fetches, pulls and pushes over SSH with the owner's Touch ID
+  only (owner rule, 2026-11-27). When the owner is away, its prompt waits.
+  Never redirect it to HTTPS (mpull, mpush, insteadOf), and never decline its
+  SSH prompt for that reason. Other seats may use mpull and mpush.
 
 ## Delegate to the role that fits
 
