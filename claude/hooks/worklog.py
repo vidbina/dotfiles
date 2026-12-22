@@ -70,15 +70,32 @@ HUMAN, AGENT = "human", "agent"
 # with a "Recovered queue notification: …" line before From:. A person can
 # paste an email too, so a wrapped envelope counts only with OpenRig's own
 # "Sent: 12-21 17:07Z" line; an email's Sent: line has a different format.
+#
+# Also agent (VID-828; shapes the earlier pattern tagged human in transcripts
+# from 12-08..12-22): pasted watchdog nudges and digests, the daemon's own notices
+# (From: daemon@kernel, no Sent: line), "Urgent (marked by …):" before From:,
+# pasted identity context, and "N held messages were kept…" after a restore.
+# An envelope without Sent: counts only when both addresses are seat
+# addresses (seat@rig, no dot after the @), which an email's never are.
+_SEAT = r"[\w.-]+@[\w-]+"
+_PASTE_PREFIX = r"(?:(?:Recovered queue notification:|Urgent \(marked by [^)\n]*\):)[^\n]*\n)*"
 _INJECTED = re.compile(
     r"\A\s*(?:"
     r"<task-notification>"
     r"|From: \S+@\S+[^\n]*\nTo: \S+@\S+"
     r"|\[OpenRig "
-    r"|<pasted_content id=\"[^\"]*\">\s*"
-    r"(?:Recovered queue notification:[^\n]*\n)?"
+    r"|OpenRig-generated identity context \(not a project task\):"
+    r"|Queue handoff: qitem-"
+    r"|(?:Automatic input is no longer held\. )?"
+    r"\d+ held messages? (?:was|were) kept for this seat and not delivered"
+    r"|<pasted_content id=\"[^\"]*\">\s*(?:"
+    r"\[OpenRig "
+    r"|OpenRig-generated identity context \(not a project task\):"
+    r"|Queue handoff: qitem-"
+    r"|" + _PASTE_PREFIX + r"(?:"
     r"From: \S+@\S+[^\n]*\nTo: \S+@\S+[^\n]*\nSent: \d\d-\d\d \d\d:\d\dZ"
-    r")"
+    r"|From: " + _SEAT + r"[ \t]*\nTo: " + _SEAT + r"[ \t]*\n"
+    r")))"
 )
 
 # Branches that say nothing about the work.

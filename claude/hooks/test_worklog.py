@@ -313,6 +313,40 @@ class InjectedPrompts(unittest.TestCase):
             with self.subTest(prompt[:30]):
                 self.assertTrue(is_injected_prompt(prompt))
 
+    def test_daemon_prompts_tagged_human_before_vid_828(self):
+        # Shapes from Claude transcripts, 12-08..12-22, that the classifier
+        # still tagged human (bodies shortened). Overnight, the pasted watchdog
+        # nudges were most of them: 279 of the repeated shapes.
+        for prompt in [
+            '\n\n<pasted_content id="43a0">\n[OpenRig watchdog scheduler · policy: '
+            "parked-owner-consumer · job: 01M6TZ8SBBQDBD]\nYou are parked",
+            '<pasted_content id="5df3">\n[OpenRig watchdog scheduler · policy: periodic-reminder'
+            " · 2 jobs · digest: digest-1]\n",
+            '\n\n<pasted_content id="6008">\nFrom: daemon@kernel\nTo: dev-researcher@dotfiles\n---\n'
+            "Your queue row qitem-20261219100851-46a3d15c to dev-lead@dotfiles is still held",
+            '\n\n<pasted_content id="5ffa">\nUrgent (marked by main-lead@admin):\n'
+            "From: main-lead@admin\nTo: time-tracker@admin\nSent: 12-21 22:42Z · gen 1\n---\nhi",
+            '\n\n<pasted_content id="5ffa">\nRecovered queue notification: a wake that failed before '
+            "input is retried once when the current binding is reachable again.\n"
+            "Urgent (marked by main-lead@admin):\nFrom: main-lead@admin\nTo: time-tracker@admin\n"
+            "Sent: 12-21 21:06Z · gen c54dab73\n---\nQueue handoff: qitem-1 - check your queue.",
+            '\n\n<pasted_content id="df22">\nOpenRig-generated identity context (not a project task):\n'
+            "desk-clerk@research\n",
+            "OpenRig-generated identity context (not a project task):\nweb-scout@research\n",
+            "14 held messages were kept for this seat and not delivered: read them with "
+            "rig seat held-messages main-lead@admin.",
+            "1 held message was kept for this seat and not delivered: read it with "
+            "rig seat held-messages advisor-lead@kernel.",
+            "Automatic input is no longer held. 1 held message was kept for this seat and not "
+            "delivered: read it with rig seat held-messages advisor-lead@kernel.",
+            # The envelope-less wake dev-lead described; not seen in Claude
+            # transcripts, covered so a daemon that sends it is still agent time.
+            "Queue handoff: qitem-20261222120946-5d8992686d149ad2 - check your queue.",
+            '<pasted_content id="dc70">\nQueue handoff: qitem-1 - check your queue.',
+        ]:
+            with self.subTest(prompt[:40]):
+                self.assertTrue(is_injected_prompt(prompt))
+
     def test_prompts_a_person_typed(self):
         for prompt in [
             "",
@@ -326,6 +360,11 @@ class InjectedPrompts(unittest.TestCase):
             '<pasted_content id="ab12">\nFrom: alice@example.com\nTo: bob@example.com\n'
             "Sent: Monday, December 21, 2026 9:12 AM\nSubject: invoice",
             '<pasted_content id="ab12">\nFrom: Alice <alice@example.com>\nTo: bob@example.com\nhello',
+            # Seat-like addresses are dotless; a pasted email without Sent: stays human.
+            '<pasted_content id="ab12">\nFrom: alice@example.com\nTo: bob@example.com\n---\nhi',
+            "the watchdog said [OpenRig watchdog scheduler] again",
+            "why were 14 held messages kept for this seat?",
+            "Urgent (marked by me): look at the queue",
             # Typed text before a pasted delivery: a person wrote this prompt.
             'look at this:\n<pasted_content id="ab12">\nFrom: dev-lead@dotfiles\n'
             "To: dev-builder@dotfiles\nSent: 12-21 17:07Z\n---\nhi",

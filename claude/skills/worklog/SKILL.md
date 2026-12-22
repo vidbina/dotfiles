@@ -157,7 +157,7 @@ CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);
 
 **Prompts nobody typed are recorded as `origin = 'agent'`.** The hook fires on every prompt a session receives. These count as agents':
 - Claude Code's background-task notifications (`<task-notification>…`);
-- OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope) and watchdog or scheduler nudges (`[OpenRig …`).
+- OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope), the daemon's own notices (`From: daemon@kernel`), watchdog or scheduler nudges and digests (`[OpenRig …`), seat identity context (`OpenRig-generated identity context …`), bare queue wakes (`Queue handoff: qitem-…`) and restore notices (`N held messages were kept for this seat…`). OpenRig types most of these as a paste, so the hook also accepts them inside a leading `<pasted_content>` wrapper, optionally after `Recovered queue notification:` or `Urgent (marked by …):` lines (VID-828).
 
 Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them. The prompt text itself is never stored.
 
