@@ -67,7 +67,8 @@ pods:
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
-            - "Bash(gh pr merge *)"
+            # No gh pr merge deny (owner grant 12-22, VID-834): the builder runs
+            # merges the lead has reviewed; the lead's own deny above stays.
     edges:
       - kind: delegates_to
         from: lead
