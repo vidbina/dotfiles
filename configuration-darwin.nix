@@ -283,6 +283,7 @@ with lib;
       "anthropics/tap/ant"
       "granola"
       "antigravity-cli"
+      "grok-build"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
       "codex"
       "t3-code"
