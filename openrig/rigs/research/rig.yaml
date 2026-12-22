@@ -349,6 +349,24 @@ pods:
             - "mcp__claude-in-chrome__*"
             - "Bash(curl *)"
             - "Bash(wget *)"
+            # No web by proxy either: subagents and workflows can fetch
+            # pages, and so can these skills and MCP servers. Web work goes
+            # to web-scout@research by queue. `Skill(x)` matches the bare
+            # call and `Skill(x *)` a call with arguments.
+            - "Agent"
+            - "Workflow"
+            - "Skill(qsearch)"
+            - "Skill(qsearch *)"
+            - "Skill(anthropic-skills:deep-research)"
+            - "Skill(anthropic-skills:deep-research *)"
+            - "Skill(obsidian:defuddle)"
+            - "Skill(obsidian:defuddle *)"
+            - "Skill(computer-use)"
+            - "Skill(computer-use *)"
+            - "Skill(anthropic-skills:computer-use)"
+            - "Skill(anthropic-skills:computer-use *)"
+            - "mcp__github__*"
+            - "mcp__mobbin__*"
             # Outward writes beyond the outputs above.
             - "mcp__claude_ai_Gmail__send_message"
             - "mcp__claude_ai_Gmail__reply"
