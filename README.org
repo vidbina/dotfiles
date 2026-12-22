@@ -178,6 +178,15 @@ trust-taps:
 .PHONY: nix-darwin-switch
 nix-darwin-switch: trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
+	@$(MAKE) --no-print-directory brew-app-check
+
+# Reinstall Homebrew cask apps that went missing from disk (VID-806). Homebrew
+# keeps a cask's record after its app is deleted, so brew bundle sees nothing
+# to do. Loud MISSING line per app; fails if a reinstall fails. Runs as the
+# invoking user (no sudo): Homebrew refuses root.
+.PHONY: brew-app-check
+brew-app-check:
+	@python3 scripts/brew_app_check.py --flake .#${HOSTNAME}
 
 # Report drift between the declared model set and what ollama actually has.
 # Read-only — it never pulls or removes anything. Deliberately NOT part of
@@ -227,6 +236,7 @@ help:
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
+	@echo "  make brew-app-check    - Reinstall Homebrew cask apps missing from disk"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
 
@@ -293,11 +303,7 @@ nix --extra-experimental-features nix-command --extra-experimental-features flak
 nix flake update
    #+end_src
 
-   and if you just want to upgrade packages managed by brew, run:
-
-   #+begin_src bash
-brew upgrade
-   #+end_src
+   Packages managed by Homebrew need no separate step: every =make nix-darwin-switch= updates Homebrew and upgrades them, and reinstalls any cask app that went missing (VID-806, see "Setup homebrew").
 
 
 6. In order to debug the config enter a Nix REPL and inspect the inputs and outputs by using tab-completion on the variables =inputs= and =outputs= after loading the Flake.
@@ -1997,14 +2003,17 @@ homebrew = {
     autoUpdate = true; # same as default
   };
   onActivation = {
-    autoUpdate = false; # same as default
-    # run `brew update` manually when adding new casks
+    # VID-806: every switch fetches the latest Homebrew and upgrades what's outdated.
+    # Pins live in nix, not here. Greedy stays off (no greedyCasks, no per-cask
+    # greedy), so casks that update themselves aren't fought: see "Upgrades on
+    # every switch" in README.org.
+    autoUpdate = true;
 
     cleanup = "uninstall";
     extraFlags = [
       "--verbose"
     ];
-    upgrade = false; # same as default
+    upgrade = true;
   };
   taps = [
     <<homebrew-taps>>
@@ -2021,6 +2030,14 @@ homebrew = {
   enableZshIntegration = true;
 };
 #+end_src
+
+*Upgrades on every switch* (VID-806). Anything installed through Homebrew tracks the latest release. Anything that needs a pinned version belongs in nix. Every =make nix-darwin-switch= runs =brew update= (=onActivation.autoUpdate=) and then =brew bundle= without =--no-upgrade= (=onActivation.upgrade=), so outdated formulae, casks and App Store apps are upgraded. This is what we checked in the sources this config pins (nix-darwin's =modules/homebrew.nix=, Homebrew 7.0.21's =bundle/cask.rb= and =cask/cask.rb=):
+
+- *Apps that update themselves keep their updates.* Greedy upgrades stay off: there is no =greedyCasks= and no per-cask =greedy=. For a cask marked =auto_updates=, Homebrew then compares the version inside the installed app bundle with the tap's version. If the app has updated itself to the same or a newer version, Homebrew just records that and never reinstalls or downgrades it. Only an app that is still /older/ than the tap gets upgraded, and that is exactly the drift we want gone. Setting =HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS= would leave even those to the app's own updater.
+- *Casks without =auto_updates= are upgraded by Homebrew.* That covers =bluesnooze=, =android-file-transfer=, =kitty= and =utm=, and the CLI-only casks (=1password-cli=, =docker/tap/sbx=, =claude-code@latest=, =anthropics/tap/ant=, =antigravity-cli=). An in-app update to one of these is replaced by Homebrew's build of the tap's version on the next switch. That is the same release or a newer one, unless the app moved ahead of the tap.
+- *Casks whose version is =:latest=* are only upgraded with greedy, so a switch leaves them as they are.
+
+*Missing apps are repaired, loudly.* Homebrew keeps a cask's record after its app has been deleted from =/Applications=, so =brew bundle= sees nothing to do. That is how =ChatGPT.app= went missing unnoticed. After the switch, =make nix-darwin-switch= runs [[file:scripts/brew_app_check.py]] as your user. For every cask this config declares and Homebrew lists as installed, it reads the app paths from =brew info --cask --json=v2=. Any app that isn't on disk gets a =🚨 MISSING= line and a =brew reinstall --cask=. If a reinstall fails, or leaves the app missing, the switch fails with a nonzero exit. To check without repairing, for example from a read-only seat, run =scripts/brew_app_check.py --flake .#$(hostname) --report-only=. [[file:scripts/test_brew_app_check.py]] tests it, and CI runs those tests in the =hook-tests= job.
 
 As outlined in [[https://apple.stackexchange.com/a/125471][this StackExchange answer]], brew prefers pre-compiled binaries (so called /bottles/). CLI tools are typically installed through the standard homebrews **brews** facility as demonstrated through the following snippet:
 
@@ -3580,7 +3597,7 @@ pkgs.mtr
 
 [[https://docs.docker.com/ai/sandboxes/][Docker Sandboxes]] (=sbx=) runs a coding agent in its own microVM, so an agent can work on a repository without reaching the rest of the machine ([[https://linear.app/asabina/issue/VID-772][VID-772]]). It doesn't need Docker Desktop or Docker Engine, only Apple silicon and macOS Sonoma or later.
 
-It's in neither nixpkgs nor Homebrew's core. Docker publishes it only as the =sbx= cask in its own tap, which we declare here rather than running the documented =brew install docker/tap/sbx= by hand. The cask links =sbx= from the signed =Sbx.app= and installs its shell completions. It was at 0.55.0 when added (<2026-12-07 Mon>). Since =onActivation.upgrade= is off, upgrades are =brew upgrade --cask sbx=. The tap also has versioned casks (=sbx@0.55.0=) should we ever need to pin one.
+It's in neither nixpkgs nor Homebrew's core. Docker publishes it only as the =sbx= cask in its own tap, which we declare here rather than running the documented =brew install docker/tap/sbx= by hand. The cask links =sbx= from the signed =Sbx.app= and installs its shell completions. It was at 0.55.0 when added (<2026-12-07 Mon>). Every switch upgrades it to the tap's latest (VID-806). The cask doesn't set =auto_updates=, so Homebrew owns its version. The tap also has versioned casks (=sbx@0.55.0=) should we ever need to pin one.
 
 #+begin_src nix :noweb-ref homebrew-taps :noweb yes
 "docker/tap"
@@ -6029,7 +6046,7 @@ We prefer Claude Code in a panel, so let's set that up so it will be honored in 
 
 **** Antigravity CLI
 
-[[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] (=agy=) is Google's terminal interface for Antigravity agents, which lets me try Gemini models such as Gemini 4 Neon from the terminal. The Homebrew cask turns off =agy='s own self-update, so upgrades go through =brew upgrade --cask antigravity-cli= (or a switch) rather than =agy update=.
+[[https://antigravity.google/product/antigravity-cli][Antigravity CLI]] (=agy=) is Google's terminal interface for Antigravity agents, which lets me try Gemini models such as Gemini 4 Neon from the terminal. The Homebrew cask turns off =agy='s own self-update, so every switch upgrades it to the latest cask (VID-806), and =agy update= isn't needed.
 
 It replaces Gemini CLI, which I used to install as =pkgs.gemini-cli=. Homebrew deprecated its =gemini-cli= formula as unsupported upstream, turns it off on <2026-12-18 Fri>, and names =antigravity-cli= as the replacement. The nixpkgs copy had also fallen far behind upstream (0.47.0 against 0.71.1 in December 2026), and fast-moving agent CLIs stay current more easily through Homebrew, as with Claude Code and Codex.
 
