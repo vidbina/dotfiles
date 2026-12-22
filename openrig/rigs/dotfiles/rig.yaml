@@ -94,6 +94,12 @@ pods:
             - "Bash(git commit *)"
             - "Bash(git push *)"
             - "Bash(nix-collect-garbage *)"
+            # VID-836: SSH with the owner's Touch ID only, never the HTTPS
+            # aliases (owner rule 2026-11-27).
+            - "Bash(git mpull*)"
+            - "Bash(git mpush*)"
+            - "Bash(git -C * mpull*)"
+            - "Bash(git -C * mpush*)"
       - id: inspector
         agent_ref: "local:agents/inspector"
         runtime: claude-code
