@@ -56,6 +56,11 @@ pods:
             ":minimal": read
             "/nix/store": read
             "/etc/profiles": read
+            # Homebrew, where Codex itself lives since it moved to the cask
+            # (VID-829). Codex re-runs its own binary inside this sandbox;
+            # without read here, sandbox-exec can't exec it and the seat's
+            # Codex exits to the shell when its first thread starts.
+            "/opt/homebrew": read
             # OpenRig home: the rig CLI runs from ~/.openrig/run and reads
             # its config. Read only, minus tokens, logs, transcripts, the
             # database and every seat's folder.
