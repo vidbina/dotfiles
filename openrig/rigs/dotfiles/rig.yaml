@@ -95,6 +95,11 @@ pods:
             - "Bash(git status *)"
             - "Bash(git log *)"
             - "Bash(git rev-parse *)"
+            # The routine fast-forward of this checkout (VID-840), exact
+            # commands only. The fetch is SSH, so it still takes the owner's
+            # Touch ID (VID-836).
+            - "Bash(git fetch origin main)"
+            - "Bash(git merge --ff-only FETCH_HEAD)"
           deny:
             - "Edit"
             - "Write"
