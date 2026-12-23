@@ -5,11 +5,8 @@ from fixtures/herdr-2026-12-22.json and logs `workspace close` / `workspace
 rename` calls instead of acting. Nothing here talks to the real herdr.
 
 On 12-22 five spaces had a newer "X (2)" twin that shows every agent the
-original shows, and more. The script printed "Nothing to tidy." The tests
-marked expectedFailure describe what it should do; they fail on the script
-as moved in, and the fix (a later PR) removes the markers.
-
-Wanted behaviour:
+original shows, and more. The script as first moved in printed "Nothing to
+tidy." These tests pin down what it does since the fix:
 - kb and sales: close the original, rename "X (2)" to "X".
 - admin, dotfiles, flashy: the original also holds a plain shell (no agent).
   Closing the space would end that shell, which may be the owner's, so the
@@ -72,8 +69,12 @@ class RigtidyTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def run_tidy(self, *args, seat=False):
+    def run_tidy(self, *args, seat=False, fixture=None):
         env = dict(self.env)
+        if fixture is not None:
+            path = self.tmp / "fixture.json"
+            path.write_text(json.dumps(fixture))
+            env["RIGTIDY_FIXTURE"] = str(path)
         if seat:
             env["OPENRIG_NODE_ID"] = "seat-under-test"
         return subprocess.run(
@@ -84,7 +85,7 @@ class RigtidyTest(unittest.TestCase):
     def calls(self):
         return self.calls_file.read_text().splitlines() if self.calls_file.exists() else []
 
-    # Hold today, and must keep holding after the fix.
+    # Guards: these held before the fix too.
 
     def test_fixture_is_scrubbed(self):
         text = FIXTURE.read_text()
@@ -105,9 +106,8 @@ class RigtidyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.calls(), [])
 
-    # Fail on the script as moved in (VID-841); the fix removes the markers.
+    # The fix (VID-841): these failed on the script as moved in.
 
-    @unittest.expectedFailure
     def test_dry_run_closes_clean_originals_and_renames_twins(self):
         r = self.run_tidy()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -115,7 +115,6 @@ class RigtidyTest(unittest.TestCase):
             self.assertIn(f"Would close: {base} ({orig}", r.stdout)
             self.assertIn(f"Would rename: {base} (2) -> {base} ({twin})", r.stdout)
 
-    @unittest.expectedFailure
     def test_dry_run_flags_originals_with_a_plain_shell(self):
         r = self.run_tidy()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -126,7 +125,6 @@ class RigtidyTest(unittest.TestCase):
             self.assertTrue([l for l in flagged if "shell" in l.lower()])
             self.assertNotIn(f"-> {base} ({twin})", r.stdout)
 
-    @unittest.expectedFailure
     def test_apply_closes_and_renames_only_the_clean_pairs(self):
         r = self.run_tidy("--apply")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -136,7 +134,57 @@ class RigtidyTest(unittest.TestCase):
             expected.add(f"workspace rename {twin} {base}")
         self.assertEqual(set(self.calls()), expected)
 
-    @unittest.expectedFailure
+    def test_spaces_holding_only_shells_stay_open(self):
+        # Leftovers with no agent at all, named like the live kb: closing
+        # either would end its shell, so both stay open and "kb (3)" keeps
+        # its name, since kb is taken. Chosen by operator-agent 12-23 07:09Z.
+        def space(ws_id, label, panes):
+            return ws_id, {"workspace_id": ws_id, "label": label, "pane_count": len(panes)}, panes
+        spaces = [
+            space("k1", "kb", [{"pane_id": "k1:p1", "agent": "claude", "terminal_title_stripped": "kb-lead@kb"}]),
+            space("k2", "old kb", [{"pane_id": "k2:p1"}]),
+            space("k3", "kb (3)", [{"pane_id": "k3:p1"}, {"pane_id": "k3:p2"}]),
+        ]
+        fixture = {
+            "workspace_list": {"result": {"workspaces": [ws for _, ws, _ in spaces]}},
+            "pane_lists": {i: {"result": {"panes": p}} for i, _, p in spaces},
+        }
+        dry = self.run_tidy(fixture=fixture)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        for label, ws_id in (("old kb", "k2"), ("kb (3)", "k3")):
+            lines = [l for l in dry.stdout.splitlines() if f"({ws_id}" in l]
+            self.assertTrue(lines, f"{label} ({ws_id}) is not mentioned")
+            for l in lines:
+                self.assertTrue(l.startswith(f"Left open: {label} ({ws_id}"), l)
+                self.assertIn("shell", l)
+        self.assertNotIn("Would close", dry.stdout)
+        self.assertNotIn("Would rename", dry.stdout)
+        applied = self.run_tidy("--apply", fixture=fixture)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_hyphen_number_names_are_separate_rigs(self):
+        # Owner's rule, 12-23 08:36Z: only "x" vs "x (n)" are duplicates.
+        # "other-team-0834" shows every agent "other-team" shows and more,
+        # but it is a separate rig: nothing is closed, flagged or renamed.
+        agent = lambda ws_id, n, title: {"pane_id": f"{ws_id}:p{n}", "agent": "claude", "terminal_title_stripped": title}
+        spaces = [
+            ("t1", "other-team", [agent("t1", 1, "lead@crew")]),
+            ("t2", "other-team-0834", [agent("t2", 1, "lead@crew"), agent("t2", 2, "builder@crew")]),
+        ]
+        fixture = {
+            "workspace_list": {"result": {"workspaces": [
+                {"workspace_id": i, "label": label, "pane_count": len(p)} for i, label, p in spaces
+            ]}},
+            "pane_lists": {i: {"result": {"panes": p}} for i, _, p in spaces},
+        }
+        dry = self.run_tidy(fixture=fixture)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(dry.stdout.strip(), "Nothing to tidy.")
+        applied = self.run_tidy("--apply", fixture=fixture)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_apply_refuses_inside_a_seat(self):
         r = self.run_tidy("--apply", seat=True)
         self.assertNotEqual(r.returncode, 0)

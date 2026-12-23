@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
-"""herdr-tidy: clean up herdr spaces after a rigwake / restore.
+"""rigtidy: clean up duplicate herdr spaces after a rigwake / restore.
 
 What it does (dry run by default; pass --apply to act):
-  1. Close stale spaces: a space whose panes run no agent (only bare shells)
-     AND whose name duplicates a live space, or whose name starts with "old ".
-     A space that has any agent pane is never closed.
-  2. Rename "name (2)" style spaces to "name" once no other space holds that name.
+  1. Find stale spaces. Only namesakes are compared: "x", "x (n)" and
+     "old x". "team" and "team-0834" are separate rigs, never grouped.
+     - an agent space whose seats are a strict subset of a namesake's seats
+       (that namesake not marked "old "): a newer, fuller view replaced it;
+     - an agent space marked "old " or "(n)" whose seats all show in its
+       namesakes;
+     - a space with no agents named "old ...", "name (n)" or like a live
+       agent space.
+  2. Close a stale space only if every pane in it is an agent view. A plain
+     shell (a pane with no agent) lives only in its own space, so closing the
+     space would end it; such a space is flagged instead and left open.
+  3. Rename "name (2)" style spaces to "name" once no other space holds that
+     name. A flagged space keeps its name, so its twin keeps the "(2)".
 
 Usage:
-  herdr-tidy            # show what it would do
-  herdr-tidy --apply    # do it
+  rigtidy            # show what it would do
+  rigtidy --apply    # do it
 
-Only closes spaces with no agent panes, so running agents are never touched.
+Inside an OpenRig seat (OPENRIG_NODE_ID set) only the dry run is allowed:
+closing spaces can end the views other seats and the owner rely on.
 Closing a space whose panes are tmux attach clients only detaches views; the
 OpenRig seats keep running in tmux.
 """
 import json
+import os
 import re
 import subprocess
 import sys
@@ -37,45 +48,76 @@ def base_name(label):
     return m.group("base") if m else label
 
 
-def agent_seats(ws_id):
-    """Titles (OpenRig seat addresses, e.g. dev-lead@dotfiles) of panes running an agent."""
+def is_old(ws):
+    return ws["label"].startswith("old ")
+
+
+def panes_of(ws_id):
+    """(agent seats, plain shell count) for a space.
+
+    Seats are the titles (OpenRig seat addresses, e.g. dev-lead@dotfiles) of
+    panes running an agent. Any other pane is a plain shell: it has no
+    identity another space could show, so it counts as unshared.
+    """
     panes = herdr("pane", "list", "--workspace", ws_id)["panes"]
-    return {p.get("terminal_title_stripped") or p["pane_id"] for p in panes if p.get("agent")}
+    seats = {p.get("terminal_title_stripped") or p["pane_id"] for p in panes if p.get("agent")}
+    shells = sum(1 for p in panes if not p.get("agent"))
+    return seats, shells
+
+
+def stale_reason(ws, seats, info, live):
+    """Why a space is stale, or None."""
+    label = ws["label"]
+    if not seats:
+        if is_old(ws) or base_name(label) in live or DUP_SUFFIX.match(label):
+            return "no agents"
+        return None
+    # Only namesakes count: "x", "x (n)" and "old x" share a base name.
+    # "team" and "team-0834" are separate rigs and are never compared.
+    base = base_name(label)
+    others = [
+        (o, s) for o, s, _ in info
+        if o["workspace_id"] != ws["workspace_id"] and not is_old(o) and base_name(o["label"]) == base
+    ]
+    for other, other_seats in others:
+        if seats < other_seats:
+            return f"its agents all show in {other['label']} ({other['workspace_id']}), which has more"
+    union = set().union(*(s for _, s in others)) if others else set()
+    if seats <= union and (is_old(ws) or DUP_SUFFIX.match(label)):
+        return "duplicate view of agents shown elsewhere"
+    return None
 
 
 def main():
+    if APPLY and os.environ.get("OPENRIG_NODE_ID"):
+        print("rigtidy: --apply is refused inside an OpenRig seat; run it from a plain terminal.", file=sys.stderr)
+        print("A dry run (rigtidy without --apply) is fine here.", file=sys.stderr)
+        sys.exit(1)
+
     spaces = herdr("workspace", "list")["workspaces"]
-    live = {}
     info = []
+    live = set()
     for ws in spaces:
-        seats = agent_seats(ws["workspace_id"])
-        info.append((ws, seats))
+        seats, shells = panes_of(ws["workspace_id"])
+        info.append((ws, seats, shells))
         if seats:
-            live.setdefault(base_name(ws["label"]), []).append(ws)
+            live.add(base_name(ws["label"]))
 
-    to_close = []
-    for ws, seats in info:
-        label = ws["label"]
-        if not seats:
-            # Bare shells only: stale if it's marked old or duplicates another space's name.
-            if label.startswith("old ") or base_name(label) in live or DUP_SUFFIX.match(label):
-                to_close.append(ws)
+    to_close, flagged = [], []
+    for ws, seats, shells in info:
+        why = stale_reason(ws, seats, info, live)
+        if why is None:
             continue
-        # Agent views: a duplicate if every agent it shows is also shown in another
-        # space that isn't itself marked old. Closing it only detaches the view.
-        others = set()
-        for other, other_seats in info:
-            if other["workspace_id"] != ws["workspace_id"] and not other["label"].startswith("old "):
-                others |= other_seats
-        if seats <= others and (label.startswith("old ") or DUP_SUFFIX.match(label)):
-            ws["_why"] = "duplicate view of agents shown elsewhere"
-            to_close.append(ws)
+        if shells:
+            flagged.append((ws, why, shells))
+        else:
+            to_close.append((ws, why))
 
-    closing_ids = {ws["workspace_id"] for ws in to_close}
-    remaining_labels = {ws["label"] for ws, _ in info if ws["workspace_id"] not in closing_ids}
+    closing_ids = {ws["workspace_id"] for ws, _ in to_close}
+    remaining_labels = {ws["label"] for ws, _, _ in info if ws["workspace_id"] not in closing_ids}
 
     to_rename = []
-    for ws, agent in info:
+    for ws, _, _ in info:
         if ws["workspace_id"] in closing_ids:
             continue
         label = ws["label"]
@@ -86,8 +128,7 @@ def main():
             remaining_labels.add(m.group("base"))
 
     verb = "Closing" if APPLY else "Would close"
-    for ws in to_close:
-        why = ws.get("_why", "no agents")
+    for ws, why in to_close:
         print(f"{verb}: {ws['label']} ({ws['workspace_id']}, {ws['pane_count']} panes, {why})")
         if APPLY:
             herdr("workspace", "close", ws["workspace_id"])
@@ -96,9 +137,15 @@ def main():
         print(f"{verb}: {ws['label']} -> {new} ({ws['workspace_id']})")
         if APPLY:
             herdr("workspace", "rename", ws["workspace_id"], new)
-    if not to_close and not to_rename:
+    for ws, why, shells in flagged:
+        noun = "plain shell" if shells == 1 else "plain shells"
+        print(
+            f"Left open: {ws['label']} ({ws['workspace_id']}, {why}): it holds {shells} {noun} "
+            "that closing would end. Close the shell yourself, then run rigtidy again."
+        )
+    if not to_close and not to_rename and not flagged:
         print("Nothing to tidy.")
-    elif not APPLY:
+    elif not APPLY and (to_close or to_rename):
         print("\nDry run. Run with --apply to do this.")
 
 
