@@ -446,6 +446,12 @@
       runtimeInputs = [ jq coreutils ];
       text = builtins.readFile ./openrig/rigawake/rigawake.sh;
     })
+    (writeShellApplication {
+      name = "rigtidy";
+      text = ''
+        exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
+      '';
+    })
   ];
 
   home.file = {
