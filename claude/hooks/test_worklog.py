@@ -487,14 +487,14 @@ class Plan(unittest.TestCase):
             beat(T0 + "00:00", cwd=""),
             beat(T0 + "01:00", cwd=""),
             beat(T0 + "02:00", cwd="/r", branch="x/vid-1-real-work"),
-            beat("2026-12-21T23:00:00", cwd="", project="pb"),
+            beat("2026-12-21T23:00:00", cwd="", project="other-team"),
         ]
         result = plan(beats, self.no_git)
         self.assertEqual([b["summary"] for b in result["blocks"]], ["dotfiles: real work"])
         self.assertEqual(result["blocks"][0]["heartbeats"], 1)
-        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "pb": {"no_folder": 1}})
+        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "other-team": {"no_folder": 1}})
         # Skipped rows still count for marking them synced.
-        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "pb": "2026-12-21T23:00:00"})
+        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "other-team": "2026-12-21T23:00:00"})
         self.assertEqual(
             result["totals"],
             {
@@ -589,9 +589,9 @@ class Migration(unittest.TestCase):
         db = Path(tmp, "worklog.db")
         with closing(sqlite3.connect(str(db))) as conn:
             conn.executescript(OLD_SCHEMA)
-            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'pb', '')")
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'other-team', '')")
             conn.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'pb', '/p', 1)"
+                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'other-team', '/p', 1)"
             )
             conn.commit()
         return db
@@ -603,8 +603,8 @@ class Migration(unittest.TestCase):
     def test_first_heartbeat_adds_nullable_branch_and_origin_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
-            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "", "agent")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p", "x/vid-1-a")
+            record_heartbeat(db, "2026-12-21T10:01:00", "other-team", "/p", "", "agent")
             self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch", "origin"])
             with closing(sqlite3.connect(str(db))) as conn:
                 rows = conn.execute(
@@ -626,14 +626,14 @@ class Migration(unittest.TestCase):
             with closing(sqlite3.connect(str(db))) as conn:
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
                 conn.commit()
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p")
             self.assertEqual(self.columns(db)[-2:], ["branch", "origin"])
 
     def test_reading_an_old_database_changes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
             before = db.read_bytes()
-            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None, None)])
+            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "other-team", "", "claude-code", None, None)])
             self.assertEqual(db.read_bytes(), before)
             self.assertNotIn("branch", self.columns(db))
             self.assertNotIn("origin", self.columns(db))
