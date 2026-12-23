@@ -38,6 +38,21 @@ pods:
             - "Bash(herdr pane get *)"
             - "Bash(herdr pane layout *)"
             - "Bash(herdr pane read *)"
+            # Linear: read issues, projects and comments; post and edit
+            # comments; create and update issues. These are the names Linear
+            # renamed its tools to (VID-837); they replace the old get_*,
+            # list_* and save_* allows, which were added to the live seat but
+            # never made it into this file.
+            - "mcp__claude_ai_Linear__RetrieveEntities"
+            - "mcp__claude_ai_Linear__SearchEntities"
+            - "mcp__claude_ai_Linear__ListIssues"
+            - "mcp__claude_ai_Linear__ListIssueLabels"
+            - "mcp__claude_ai_Linear__ListProjects"
+            - "mcp__claude_ai_Linear__ListTeams"
+            - "mcp__claude_ai_Linear__PostComment"
+            - "mcp__claude_ai_Linear__EditComment"
+            - "mcp__claude_ai_Linear__CreateIssue"
+            - "mcp__claude_ai_Linear__UpdateIssue"
           deny:
             - "Edit"
             - "Write"
@@ -46,6 +61,12 @@ pods:
             - "Bash(darwin-rebuild *)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(gh pr merge *)"
+            # No web reading from the lead (VID-791); these match the live seat.
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
       - id: builder
         agent_ref: "local:agents/builder"
         runtime: claude-code
