@@ -11,7 +11,8 @@ Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
                              branch and the prompt's origin) to
                              ~/.claude/worklog.db and print "OK". origin is
                              "agent" for prompts nobody typed (task
-                             notifications, OpenRig deliveries), else "human".
+                             notifications, OpenRig deliveries, scheduled-task
+                             fires seen in the transcript), else "human".
   worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
                              (read-only), group them into human and agent
                              work blocks and label each one; print JSON.
@@ -35,7 +36,7 @@ import string
 import subprocess
 import sys
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, List, NamedTuple, Optional
 
@@ -142,6 +143,78 @@ def parse_prompt(payload_text: str) -> str:
         return ""
     prompt = payload.get("prompt") if isinstance(payload, dict) else None
     return prompt if isinstance(prompt, str) else ""
+
+
+def parse_transcript_path(payload_text: str) -> str:
+    """The payload's "transcript_path", or "" when it is missing or unreadable."""
+    try:
+        payload = json.loads(payload_text)
+    except ValueError:
+        return ""
+    path = payload.get("transcript_path") if isinstance(payload, dict) else None
+    return path if isinstance(path, str) else ""
+
+
+# A scheduled task's fire (/loop, CronCreate, ScheduleWakeup; VID-828). The
+# hook's payload can't tell a fired "/worklog sync" from one the owner types,
+# but the transcript can: Claude Code logs a system record with this subtype,
+# the fired prompt and the cron, then runs the hook, then logs the prompt
+# (with turnOrigin "scheduled"). So when the hook runs for a fire, the newest
+# user or fire record in the transcript is that fire.
+FIRE_SUBTYPE = "scheduled_task_fire"
+# A fire for the same prompt counts while this recent (a busy session queues
+# it); one for another prompt only within FIRE_FRESH, in case the hook sees
+# the prompt spelled differently from the fire record.
+FIRE_WINDOW = timedelta(minutes=30)
+FIRE_FRESH = timedelta(seconds=5)
+TAIL_BYTES = 1 << 20
+
+
+def _transcript_tail(path: str) -> List[str]:
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - TAIL_BYTES))
+        data = f.read()
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if size > TAIL_BYTES else lines  # the first may be cut
+
+
+def fired_by_schedule(transcript_path: Optional[str], prompt: str, now: datetime) -> bool:
+    """True when the prompt the hook runs for is a scheduled task's fire.
+
+    That is: the transcript's newest user or fire record is a fire not yet
+    followed by its prompt, for this prompt and within FIRE_WINDOW of now (or
+    for any prompt within FIRE_FRESH). Any doubt (no transcript, unreadable,
+    no fire) answers False, so the prompt's own text decides.
+    """
+    if not transcript_path:
+        return False
+    try:
+        lines = _transcript_tail(transcript_path)
+    except OSError:
+        return False
+    for line in reversed(lines):
+        if '"user"' not in line and FIRE_SUBTYPE not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "user":
+            return False  # the last fire already has its prompt, or there is none
+        if record.get("type") != "system" or record.get("subtype") != FIRE_SUBTYPE:
+            continue
+        try:
+            fired = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
+            age = abs(now - fired)
+        except (TypeError, ValueError):
+            return False
+        same = " ".join(str(record.get("prompt", "")).split()) == " ".join(prompt.split())
+        return age <= (FIRE_WINDOW if same else FIRE_FRESH)
+    return False
 
 
 def is_injected_prompt(prompt: str) -> bool:
@@ -785,7 +858,10 @@ def main(argv=None) -> int:
         return 0
     if project.code:
         ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-        origin = prompt_origin(parse_prompt(payload))
+        prompt = parse_prompt(payload)
+        origin = prompt_origin(prompt)
+        if origin == HUMAN and fired_by_schedule(parse_transcript_path(payload), prompt, datetime.now(timezone.utc)):
+            origin = AGENT
         record_heartbeat(default_db, ts, project.code, cwd, current_branch(cwd), origin)
     print("OK")
     return 0
