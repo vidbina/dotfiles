@@ -179,6 +179,8 @@ Flushes pending heartbeats across **all projects** to the Work Log calendar (the
 
 **Intended usage:** Run in a dedicated Claude session whose sole purpose is time-tracking. The user spins up a "worklog" session, runs `/worklog sync` (or sets up a `/loop` to repeat it), and leaves it running. The sync session is allowed to produce visible output — tool calls, status messages — because the user has opted into that by opening the session.
 
+**Only `time-tracker@admin` syncs (VID-850).** Among OpenRig seats, sync runs only in the admin rig's `time-tracker@admin`; the owner's plain sessions may still run it. Every other seat collects heartbeats and may run `plan`, but the seat guard refuses its calendar writes and `worklog.py mark` exits 3 without marking anything. In any other seat, don't start a sync: say that admin owns it and stop.
+
 ### 0. Resolve calendar config
 
 Before reading heartbeats, resolve the calendar ID:

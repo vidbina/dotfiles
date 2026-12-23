@@ -512,14 +512,14 @@ class Plan(unittest.TestCase):
             beat(T0 + "00:00", cwd=""),
             beat(T0 + "01:00", cwd=""),
             beat(T0 + "02:00", cwd="/r", branch="x/vid-1-real-work"),
-            beat("2026-12-21T23:00:00", cwd="", project="pb"),
+            beat("2026-12-21T23:00:00", cwd="", project="other-team"),
         ]
         result = plan(beats, self.no_git)
         self.assertEqual([b["summary"] for b in result["blocks"]], ["dotfiles: real work"])
         self.assertEqual(result["blocks"][0]["heartbeats"], 1)
-        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "pb": {"no_folder": 1}})
+        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "other-team": {"no_folder": 1}})
         # Skipped rows still count for marking them synced.
-        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "pb": "2026-12-21T23:00:00"})
+        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "other-team": "2026-12-21T23:00:00"})
         self.assertEqual(
             result["totals"],
             {
@@ -614,9 +614,9 @@ class Migration(unittest.TestCase):
         db = Path(tmp, "worklog.db")
         with closing(sqlite3.connect(str(db))) as conn:
             conn.executescript(OLD_SCHEMA)
-            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'pb', '')")
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'other-team', '')")
             conn.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'pb', '/p', 1)"
+                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'other-team', '/p', 1)"
             )
             conn.commit()
         return db
@@ -628,8 +628,8 @@ class Migration(unittest.TestCase):
     def test_first_heartbeat_adds_nullable_branch_and_origin_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
-            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "", "agent")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p", "x/vid-1-a")
+            record_heartbeat(db, "2026-12-21T10:01:00", "other-team", "/p", "", "agent")
             self.assertEqual(self.columns(db), ["ts", "project", "cwd", "flushed", "source", "branch", "origin"])
             with closing(sqlite3.connect(str(db))) as conn:
                 rows = conn.execute(
@@ -651,14 +651,14 @@ class Migration(unittest.TestCase):
             with closing(sqlite3.connect(str(db))) as conn:
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
                 conn.commit()
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p")
             self.assertEqual(self.columns(db)[-2:], ["branch", "origin"])
 
     def test_reading_an_old_database_changes_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
             before = db.read_bytes()
-            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None, None)])
+            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "other-team", "", "claude-code", None, None)])
             self.assertEqual(db.read_bytes(), before)
             self.assertNotIn("branch", self.columns(db))
             self.assertNotIn("origin", self.columns(db))
@@ -918,7 +918,7 @@ class MarkSynced(unittest.TestCase):
                         ("2026-12-20T09:00:00", "dotfiles", "/r"),
                         ("2026-12-20T09:05:00", "dotfiles", ""),  # skipped by the plan
                         ("2026-12-20T09:10:00", "dotfiles", "/r"),  # after latest_ts
-                        ("2026-12-20T09:00:00", "pb", "/w"),  # another project
+                        ("2026-12-20T09:00:00", "other-team", "/w"),  # another project
                     ],
                 )
             self.assertEqual(mark_synced(db, "dotfiles", "2026-12-20T09:05:00"), 1)
@@ -930,17 +930,86 @@ class MarkSynced(unittest.TestCase):
                     ("2026-12-20T09:00:00", "dotfiles", "/r", 1),
                     ("2026-12-20T09:05:00", "dotfiles", "", 0),
                     ("2026-12-20T09:10:00", "dotfiles", "/r", 0),
-                    ("2026-12-20T09:00:00", "pb", "/w", 0),
+                    ("2026-12-20T09:00:00", "other-team", "/w", 0),
                 ],
             )
             script = str(Path(worklog.__file__).resolve())
             out = subprocess.run(
                 [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:10:00", "--db", str(db)],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, check=False, env=seat_env(""),
             )
             self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
-            bad = subprocess.run([sys.executable, script, "mark", "dotfiles", "--db", str(db)], capture_output=True, text=True, check=False)
+            bad = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env(""),
+            )
             self.assertEqual(bad.returncode, 2)
+
+
+def seat_env(seat: str) -> dict:
+    """The test's environment with OPENRIG_SESSION_NAME set to seat, or unset for ""."""
+    env = {k: v for k, v in os.environ.items() if k != "OPENRIG_SESSION_NAME"}
+    if seat:
+        env["OPENRIG_SESSION_NAME"] = seat
+    return env
+
+
+class SyncSeatOnly(unittest.TestCase):
+    """Only time-tracker@admin (or a plain session) marks heartbeats synced (VID-850)."""
+
+    def test_who_may_mark(self):
+        self.assertTrue(worklog.may_mark_synced("time-tracker@admin"))
+        self.assertTrue(worklog.may_mark_synced(""))
+        for seat in ["main-lead@admin", "dev-lead@dotfiles", "operator-agent@kernel", "time-tracker@sales"]:
+            with self.subTest(seat):
+                self.assertFalse(worklog.may_mark_synced(seat))
+
+    def _db(self, tmp):
+        db = Path(tmp, "worklog.db")
+        with closing(sqlite3.connect(str(db))) as conn, conn:
+            worklog.migrate(conn)
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T09:00:00', 'dotfiles', '/r')")
+        return db
+
+    def _flushed(self, db):
+        with closing(sqlite3.connect(str(db))) as conn:
+            return conn.execute("SELECT flushed FROM heartbeats").fetchone()[0]
+
+    def test_other_seats_mark_nothing(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            for seat in ["dev-lead@dotfiles", "operator-agent@kernel"]:
+                with self.subTest(seat):
+                    out = subprocess.run(
+                        [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                        capture_output=True, text=True, check=False, env=seat_env(seat),
+                    )
+                    self.assertEqual(out.returncode, 3)
+                    self.assertIn("time-tracker@admin", out.stderr)
+                    self.assertEqual(self._flushed(db), 0)
+
+    def test_the_sync_seat_marks(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("time-tracker@admin"),
+            )
+            self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
+            self.assertEqual(self._flushed(db), 1)
+
+    def test_other_seats_still_plan(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "plan", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("dev-lead@dotfiles"),
+            )
+            self.assertEqual(out.returncode, 0)
+            self.assertIn("blocks", json.loads(out.stdout))
 
 
 # The tail of time-tracker@admin's transcript when its "/loop 3h /worklog sync"

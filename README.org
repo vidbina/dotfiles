@@ -5941,6 +5941,7 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
   - The owner's plain sessions (no =OPENRIG_SESSION_NAME=) may still chime, since a chime there is the owner's own.
 
   "Once per new block, never in a loop" stays a culture rule: the guard checks the command, not how often it runs.
+- *Calendar writes* (VID-850): only =time-tracker@admin= syncs the worklog to Google Calendar. Every other seat, =operator-agent@kernel= included, is refused the Google Calendar tools that create, update or delete events, under any connector prefix. Reading calendars and answering invitations stay open, and so do the owner's plain sessions. Every seat still records heartbeats locally; =worklog.py mark= refuses outside the same seat, so nothing else marks heartbeats synced.
 
 =settings.json= runs the script with =python3= by its path in the main checkout, so both go live on the same =git pull=, with no switch. It uses only Python's standard library. The matching and the decision are pure functions (seat name and tool call in; =ask=, =deny= or nothing out), kept apart from the thin entry point that reads the hook's JSON from stdin and prints the response.
 

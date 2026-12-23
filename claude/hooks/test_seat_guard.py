@@ -17,6 +17,7 @@ import seat_guard  # noqa: E402
 from seat_guard import (  # noqa: E402
     ADVISOR_CAPTURE_COMMAND,
     ADVISOR_CAPTURE_PATH,
+    CALENDAR_DENY_REASON,
     CHIME_DENY_REASON,
     LEAD_CHIME_DENY_REASON,
     NIGHT_DENY_REASON,
@@ -339,6 +340,40 @@ class ChimeMatchers(unittest.TestCase):
         self.assertEqual(result.reason, SCREENSHOT_DENY_REASON)
 
 
+CAL = "mcp__claude_ai_Google_Calendar__"
+SYNC = "time-tracker@admin"
+
+
+class CalendarWrites(unittest.TestCase):
+    """Only time-tracker@admin writes calendar events; it syncs the worklog (VID-850)."""
+
+    def test_other_seats_are_refused_event_writes(self):
+        for seat in [DEV, OP, ADV, "main-lead@admin", "time-tracker@sales"]:
+            for name in ["create_event", "update_event", "delete_event"]:
+                with self.subTest(seat=seat, tool=name):
+                    result = decide(seat, CAL + name, {"calendarId": "x"})
+                    self.assertEqual(result, ("deny", CALENDAR_DENY_REASON))
+
+    def test_the_sync_seat_writes(self):
+        for name in ["create_event", "update_event", "delete_event"]:
+            with self.subTest(name):
+                self.assertIsNone(decide(SYNC, CAL + name, {}))
+
+    def test_plain_sessions_write(self):
+        self.assertIsNone(decide(PLAIN, CAL + "create_event", {}))
+
+    def test_reads_and_replies_stay_open(self):
+        for name in ["list_events", "get_event", "list_calendars", "search_events", "suggest_time", "respond_to_event"]:
+            with self.subTest(name):
+                self.assertIsNone(decide(DEV, CAL + name, {}))
+
+    def test_other_connector_prefixes(self):
+        for name in ["mcp__google_calendar__create_event", "mcp__GoogleCalendar__update_event"]:
+            with self.subTest(name):
+                self.assertEqual(decide(OP, name, {}).permission, "deny")
+        self.assertIsNone(decide(OP, "mcp__claude_ai_Notion__notion-calendar-create-events", {}))
+
+
 class EntryPoint(unittest.TestCase):
     """The plumbing: JSON on stdin, hook response on stdout."""
 
@@ -378,6 +413,13 @@ class EntryPoint(unittest.TestCase):
         self.assertEqual((result.returncode, result.stdout), (0, ""))
         denied = self.run_hook(payload, seat=DEV)
         self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_calendar_write_from_a_seat_is_denied(self):
+        payload = json.dumps({"tool_name": CAL + "create_event", "tool_input": {"calendarId": "x"}})
+        denied = self.run_hook(payload, seat=OP)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        allowed = self.run_hook(payload, seat=SYNC)
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, ""))
 
     def test_no_decision_prints_nothing(self):
         result = self.run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}), seat=DEV)
