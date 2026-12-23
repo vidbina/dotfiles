@@ -2,7 +2,7 @@ name: Hook Tests
 
 # Runs the tests for the repo's standard-library Python scripts: the Claude
 # Code hooks in claude/hooks (VID-799, VID-798) and the switch helpers in
-# scripts (VID-806). Each script has a test_*.py beside it, so the runner's
+# scripts (VID-806), and rigawake against a stub osascript (VID-842). Each script has a test_*.py beside it, so the runner's
 # own python3 is enough: no installs, done in seconds. Add a folder to TEST_DIRS
 # to cover it; a listed folder without tests is skipped.
 #
@@ -22,7 +22,7 @@ jobs:
   hook-tests:
     runs-on: ubuntu-latest
     env:
-      TEST_DIRS: claude/hooks scripts
+      TEST_DIRS: claude/hooks scripts openrig/rigawake
     steps:
       - uses: actions/checkout@v4
 

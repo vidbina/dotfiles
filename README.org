@@ -6215,6 +6215,8 @@ The user profile only links the =share/= folders listed in =environment.pathsToL
 
 It refuses to run inside an OpenRig seat, since taking the rigs down would end the seat running it. It asks before stopping anything; =--yes= skips the question. Running it again is safe: rigs that are already down are skipped, and the state file is merged rather than overwritten, so a second nap after a partial one doesn't forget the rigs the first one stopped.
 
+Its last step is =rigawake release= (below), so a nap lets the Mac sleep. That step also runs when the daemon was already down, and a failure there only prints a warning.
+
 =rig daemon status= exits the same way whether or not the daemon runs, so the helper reads its output: a line starting =Daemon running on port= means the daemon is up. =rig= and =herdr= come from the person's =PATH=; only =jq= is pinned.
 
 #+begin_src nix :noweb-ref home-darwin-packages
@@ -6249,8 +6251,17 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
       [[ "$status" == "Daemon running on port"* ]]
     }
 
+    # A nap is meant to let the Mac sleep: drop rigawake's hold, if any.
+    # Never fatal; rigawake leaves a session it didn't start alone.
+    release_awake() {
+      if command -v rigawake >/dev/null 2>&1; then
+        rigawake release || echo "rignap: rigawake release reported a problem; the Mac may stay awake." >&2
+      fi
+    }
+
     if ! daemon_up; then
       echo "The OpenRig daemon isn't running: everything is already asleep."
+      release_awake
       exit 0
     fi
 
@@ -6289,6 +6300,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "  - close the viewers OpenRig opened (rig terminal close --all)"
     echo "  - stop the daemon (rig daemon stop)"
+    echo "  - release rigawake's hold on Amphetamine, if it has one (rigawake release)"
     echo "Rigs to bring back with rigwake are recorded in $state_file."
 
     if [ "$assume_yes" -ne 1 ]; then
@@ -6334,6 +6346,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "rigwake will bring back: $(jq -r '.rigs | join(" ")' "$state_file")"
     echo "Run rigwake to resume."
+    release_awake
   '';
 })
 #+end_src
@@ -6540,6 +6553,241 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
       exit 1
     fi
   '';
+})
+#+end_src
+
+**** rigawake
+
+=rigawake= keeps the Mac awake while rig work is pending, through [[*Amphetamine][Amphetamine]]'s AppleScript commands ([[https://linear.app/asabina/issue/VID-842][VID-842]]). The kernel decides when to call it; this is the command it calls.
+
+- =rigawake status= says whether a session is active, how long it has left, and whether =rigawake= started it.
+- =rigawake hold <minutes> --reason <text>= makes sure a session runs at least that long from now.
+- =rigawake release= ends the session, but only if =rigawake= started it.
+
+Amphetamine has no command to extend a session, and =start new session= ends whatever session is running, the owner's included. So =rigawake= records each session it starts in =~/.openrig/rigawake-state.json= (=started_at=, =duration=, =reason=). A session counts as ours while Amphetamine's remaining time matches what that file predicts, within 90 seconds. Every other session is the owner's, and =rigawake= never ends or shortens it. That includes sessions with no end, Trigger sessions, and sessions tied to an app or a clock time. When the owner's session is finite but shorter than a hold, =hold= leaves it, says the hold isn't covered, and exits 0 (=owner_session = leave=, the owner's choice of 2026-12-22). A shorter session of ours is replaced with a longer one. Nothing is ever shortened.
+
+It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=.
+
+Unlike =rignap= and =rigwake=, it runs inside a seat: the kernel calls it from one. =rignap= calls =rigawake release= as its last step, so an intentional nap isn't kept awake. =rigwake= doesn't call it; the kernel holds again once there is work.
+
+The script is tangled to [[file:openrig/rigawake/rigawake.sh]], so [[file:openrig/rigawake/test_rigawake.py]] can run it against a stub =osascript= on =PATH=. CI runs that test in the =hook-tests= job. Run it locally with =python3 -m unittest discover -s openrig/rigawake -v=.
+
+#+begin_src bash :tangle openrig/rigawake/rigawake.sh
+#!/usr/bin/env bash
+# rigawake: keep the Mac awake through Amphetamine while rig work is pending
+# (VID-842). Tangled from README.org; edit it there.
+set -euo pipefail
+
+state_file="$HOME/.openrig/rigawake-state.json"
+# How far Amphetamine's remaining time may drift from what our state file
+# predicts before the session no longer counts as ours.
+tolerance=90
+
+usage() {
+  cat <<'EOF'
+usage: rigawake status
+       rigawake hold <minutes> [--reason <text>]
+       rigawake release
+
+Keep the Mac awake through Amphetamine while rig work is pending.
+
+  status   Say whether a session is active, how long it has left and
+           whether rigawake started it.
+  hold     Make sure a session runs at least <minutes> from now. A shorter
+           session of ours is replaced with a longer one; nothing is ever
+           shortened. A session someone else started is never ended: if it
+           already covers the hold nothing changes, and if it doesn't the
+           gap is reported and rigawake exits 0.
+  release  End the session if rigawake started it; leave any other alone.
+
+What rigawake starts is recorded in ~/.openrig/rigawake-state.json.
+Unlike rignap, rigawake may run inside an OpenRig seat: the kernel runs it.
+It never touches pmset or sudo.
+
+Exit codes: 0 done (including "not covered"), 2 usage, 3 Amphetamine not
+running, 4 Automation permission denied, 5 other Amphetamine error.
+EOF
+}
+
+die() { echo "rigawake: $2" >&2; exit "$1"; }
+
+# Run one AppleScript line and print its result; map the known failures.
+amph() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$(osascript -e "$1" 2>"$err") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    local msg
+    msg=$(cat "$err")
+    rm -f "$err"
+    if [[ "$msg" == *"-1743"* || "$msg" == *"Not authorized"* ]]; then
+      die 4 "macOS denied Automation access to Amphetamine. Allow it in System Settings > Privacy & Security > Automation for the app running rigawake."
+    fi
+    die 5 "Amphetamine returned an error: $msg"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+require_running() {
+  # "is running" never launches the app; "tell application" would.
+  local running
+  running=$(amph 'application "Amphetamine" is running')
+  if [ "$running" != "true" ]; then
+    die 3 "Amphetamine isn't running. Open it (it's in the App Store apps) and try again."
+  fi
+}
+
+remaining() { amph 'tell application "Amphetamine" to session time remaining'; }
+
+now() { date +%s; }
+
+# Ours when the state file predicts the remaining time within the tolerance.
+is_ours() {
+  local left="$1" started duration expected
+  [ -f "$state_file" ] || return 1
+  started=$(jq -r '.started_epoch // empty' "$state_file" 2>/dev/null || true)
+  duration=$(jq -r '.duration // empty' "$state_file" 2>/dev/null || true)
+  [[ "$started" =~ ^[0-9]+$ && "$duration" =~ ^[0-9]+$ ]] || return 1
+  [ "$left" -gt 0 ] || return 1
+  expected=$((started + duration * 60 - $(now)))
+  local diff=$((left - expected))
+  [ "${diff#-}" -le "$tolerance" ]
+}
+
+# A state file that no longer matches the session is stale: drop it.
+forget_if_stale() {
+  local left="$1"
+  if [ -f "$state_file" ] && ! is_ours "$left"; then
+    rm -f "$state_file"
+  fi
+}
+
+start_ours() {
+  local minutes="$1" reason="$2" ts
+  amph "tell application \"Amphetamine\" to start new session with options {duration:$minutes, interval:minutes, displaySleepAllowed:true}" >/dev/null
+  mkdir -p "$(dirname "$state_file")"
+  ts=$(now)
+  jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --argjson epoch "$ts" --argjson duration "$minutes" --arg reason "$reason" \
+    '{started_at: $at, started_epoch: $epoch, duration: $duration, reason: $reason}' >"$state_file.tmp"
+  mv "$state_file.tmp" "$state_file"
+}
+
+describe() {
+  local left="$1"
+  case "$left" in
+    -3) echo "no session" ;;
+    -2) echo "a session tied to an app or a clock time" ;;
+    -1) echo "a Trigger session" ;;
+    0) echo "a session with no end" ;;
+    *) echo "a session with ${left}s left" ;;
+  esac
+}
+
+cmd_status() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" = "-3" ]; then
+    forget_if_stale "$left"
+    echo "active: no"
+    return 0
+  fi
+  echo "active: yes"
+  if [ "$left" -gt 0 ]; then echo "seconds left: $left"; else echo "kind: $(describe "$left")"; fi
+  if is_ours "$left"; then
+    echo "owner: rigawake ($(jq -r '.reason' "$state_file"))"
+  else
+    forget_if_stale "$left"
+    echo "owner: not rigawake (left alone)"
+  fi
+}
+
+cmd_hold() {
+  local minutes="" reason=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) [ $# -ge 2 ] || die 2 "--reason needs a value"; reason="$2"; shift 2 ;;
+      --reason=*) reason="${1#--reason=}"; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$minutes" ] || die 2 "one duration only"; minutes="$1"; shift ;;
+    esac
+  done
+  [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || die 2 "hold needs a whole number of minutes, e.g. rigawake hold 30 --reason ci"
+  [ -n "$reason" ] || reason="unspecified"
+  local want=$((minutes * 60))
+
+  require_running
+  local left
+  left=$(remaining)
+
+  if [ "$left" = "-3" ]; then
+    start_ours "$minutes" "$reason"
+    echo "Started a ${minutes}m session ($reason)."
+    return 0
+  fi
+  if [ "$left" = "0" ]; then
+    forget_if_stale "$left"
+    echo "Covered: $(describe "$left") is active; nothing changed."
+    return 0
+  fi
+  if [ "$left" -lt 0 ]; then
+    forget_if_stale "$left"
+    echo "Not covered: $(describe "$left") is active and its end is unknown. It isn't rigawake's, so it stays."
+    return 0
+  fi
+  if is_ours "$left"; then
+    if [ "$left" -ge "$want" ]; then
+      echo "Covered: our session has ${left}s left; nothing changed."
+      return 0
+    fi
+    # "start new session" ends the current one itself: no gap in between.
+    start_ours "$minutes" "$reason"
+    echo "Extended: replaced our session (${left}s left) with a ${minutes}m one ($reason)."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" -ge "$want" ]; then
+    echo "Covered: a session rigawake didn't start has ${left}s left; nothing changed."
+  else
+    echo "Not covered: a session rigawake didn't start ends in ${left}s, short of ${want}s. It stays (owner_session = leave)."
+  fi
+}
+
+cmd_release() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" != "-3" ] && is_ours "$left"; then
+    amph 'tell application "Amphetamine" to end session' >/dev/null
+    rm -f "$state_file"
+    echo "Released: ended rigawake's session."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" = "-3" ]; then
+    echo "Nothing to release: no session is active."
+  else
+    echo "Nothing to release: the active session isn't rigawake's, so it stays."
+  fi
+}
+
+case "${1:-}" in
+  status) shift; [ $# -eq 0 ] || die 2 "status takes no arguments"; cmd_status ;;
+  hold) shift; cmd_hold "$@" ;;
+  release) shift; [ $# -eq 0 ] || die 2 "release takes no arguments"; cmd_release ;;
+  -h|--help|help) usage ;;
+  "") usage >&2; exit 2 ;;
+  *) echo "rigawake: unknown command: $1" >&2; usage >&2; exit 2 ;;
+esac
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "rigawake";
+  runtimeInputs = [ jq coreutils ];
+  text = builtins.readFile ./openrig/rigawake/rigawake.sh;
 })
 #+end_src
 
