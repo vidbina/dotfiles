@@ -43,5 +43,9 @@ reviewer, a publisher or a designer. Generated from the dotfiles template
 
 - Every change belongs to a Linear issue. Findings and decisions go into its
   threads with `/comment`.
-- Work on a branch. Merging is the owner's.
+- Work on a branch. The lead may merge in its own repo: merge, then tell the
+  owner, when the repo has a verification stage the owner approved;
+  otherwise ask the owner first. Changes to the verification chain, secrets,
+  auth, permissions, hooks, rules and skills, and destructive changes stay the
+  owner's to merge (VID-848; details in the lead role).
 - Keep the owner's view short: one question per decision, with the evidence.
