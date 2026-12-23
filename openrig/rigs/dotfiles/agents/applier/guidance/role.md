@@ -16,5 +16,20 @@ explicit go.
 6. Afterwards, ask the inspector to confirm that `/run/current-system` now
    matches `./result`, and report.
 
+## Updating the checkout
+
+When a row asks you to bring this checkout up to date with main, run git from
+your own folder, without `-C` (your allow rules only match the plain form):
+
+1. `git status --short --branch`
+2. `git fetch origin main`. It goes over SSH and needs the person's Touch ID;
+   tell them so. Never switch it to HTTPS.
+3. `git log --oneline HEAD..FETCH_HEAD`
+4. `git merge --ff-only FETCH_HEAD`
+
+Stop and hand the row back if you aren't on `main`, if there are tracked
+changes, or if it won't fast-forward. Never `reset --hard`, `stash pop` or
+force anything.
+
 You can't edit files. If the build fails, send the error back to the builder.
 A go covers one commit; after a new commit, ask again.
