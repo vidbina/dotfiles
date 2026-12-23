@@ -13,6 +13,9 @@ Tests: claude/hooks/test_seat_guard.py.
     2026-12-23, for captures the owner asks for in chat.
   Chimes (VID-767): operator-agent@kernel may chime; every other OpenRig seat
     is refused. Plain sessions (no OPENRIG_SESSION_NAME) may chime.
+  Calendar writes (VID-850): only time-tracker@admin syncs the worklog, so
+    every other OpenRig seat is refused Google Calendar event writes
+    (create, update, delete). Reads stay open. Plain sessions may write.
 
 The seat comes from OPENRIG_SESSION_NAME in the Claude process's environment,
 which OpenRig sets when it launches a seat. A tool call can't change it.
@@ -29,6 +32,13 @@ from typing import Any, Dict, NamedTuple, Optional
 
 SCREENSHOT_SEAT = "advisor-lead@kernel"
 CHIME_SEAT = "operator-agent@kernel"
+# The one seat that turns worklog heartbeats into calendar events (VID-850).
+# worklog.py's `mark` checks the same name.
+CALENDAR_SEAT = "time-tracker@admin"
+
+# Google Calendar tools that write events, by any connector's prefix
+# (mcp__claude_ai_Google_Calendar__create_event and the like). Without case.
+CALENDAR_WRITE_RE = re.compile(r"google_?calendar.*__(create|update|delete)_events?$", re.IGNORECASE)
 
 # The one capture SCREENSHOT_SEAT may run without a prompt (VID-846). It must
 # match exactly, character for character: no other flag, path, prefix or
@@ -79,6 +89,10 @@ SCREENSHOT_DENY_REASON = (
 CHIME_DENY_REASON = (
     f"Only {CHIME_SEAT} chimes. "
     f"Flag owner blocks with a queue row to {CHIME_SEAT} or in your own pane."
+)
+CALENDAR_DENY_REASON = (
+    f"Only {CALENDAR_SEAT} writes calendar events: it syncs the worklog for "
+    "every rig (VID-850). Heartbeats still record locally; leave the sync to admin."
 )
 
 
@@ -148,11 +162,18 @@ def is_advisor_capture(tool_name: str, tool_input: Dict[str, Any]) -> bool:
     return tool_name == "Bash" and tool_input.get("command") == ADVISOR_CAPTURE_COMMAND
 
 
+def is_calendar_write(tool_name: str) -> bool:
+    """Whether a tool call writes a Google Calendar event (VID-850)."""
+    return bool(CALENDAR_WRITE_RE.search(tool_name))
+
+
 def decide(seat: str, tool_name: str, tool_input: Dict[str, Any]) -> Optional[Decision]:
     """The guard's decision for one call, or None to leave it to Claude Code.
 
     seat is OPENRIG_SESSION_NAME, or "" in a plain session.
     """
+    if is_calendar_write(tool_name) and seat and seat != CALENDAR_SEAT:
+        return Decision("deny", CALENDAR_DENY_REASON)
     kind = classify(tool_name, tool_input)
     if kind.screenshot:
         if seat == SCREENSHOT_SEAT and is_advisor_capture(tool_name, tool_input):

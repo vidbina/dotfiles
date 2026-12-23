@@ -62,6 +62,17 @@ MIGRATIONS = {
 }
 HUMAN, AGENT = "human", "agent"
 
+# The one OpenRig seat that syncs the worklog to the calendar (VID-850).
+# Every seat records heartbeats; only this one (or a plain session, with no
+# OPENRIG_SESSION_NAME) may mark them synced. seat_guard.py's CALENDAR_SEAT
+# names the same seat and refuses calendar writes from every other one.
+SYNC_SEAT = "time-tracker@admin"
+
+
+def may_mark_synced(seat: str) -> bool:
+    """Whether a session may mark heartbeats synced: the sync seat or a plain session."""
+    return not seat or seat == SYNC_SEAT
+
 # Prompts nobody typed: Claude Code's background-task notifications, and
 # OpenRig deliveries (peer messages and queue wakes carry a From:/To:
 # envelope; watchdog nudges and other scheduler text a bracketed tag).
@@ -840,6 +851,9 @@ def main(argv=None) -> int:
         if db_path is None or roots is None or len(args) != expected:
             print(USAGE, file=sys.stderr)
             return 2
+        if argv[0] == "mark" and not may_mark_synced(os.environ.get("OPENRIG_SESSION_NAME", "")):
+            print(f"only {SYNC_SEAT} syncs the worklog (VID-850); nothing marked", file=sys.stderr)
+            return 3
         if not db_path.exists():
             print(f"no worklog database at {db_path}", file=sys.stderr)
             return 1
