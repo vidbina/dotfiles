@@ -918,5 +918,112 @@ class MarkSynced(unittest.TestCase):
             self.assertEqual(bad.returncode, 2)
 
 
+# The tail of time-tracker@admin's transcript when its "/loop 3h /worklog sync"
+# fired at 09:37 on 12-22, as the UserPromptSubmit hook finds it (VID-828):
+# Claude Code has logged the fire, but not yet the prompt it submits. Record
+# types, fields and order are the real ones; ids are shortened.
+FIRE_AT = "2026-12-22T08:37:00.644Z"
+ADMIN = "/Users/me/Code/org/admin"
+
+
+def fire_tail(prompt="/worklog sync", at=FIRE_AT):
+    return [
+        json.dumps({"parentUuid": "a1", "isSidechain": False, "type": "user", "promptId": "p0", "turnOrigin": "human",
+                    "message": {"role": "user", "content": "how are the held rows doing?"}, "uuid": "u0",
+                    "timestamp": "2026-12-22T07:50:12.004Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "u0", "type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "59 held."}]},
+                    "uuid": "a2", "timestamp": "2026-12-22T07:54:50.120Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "a2", "isSidechain": False, "type": "system", "subtype": "turn_duration", "durationMs": 278116,
+                    "isMeta": False, "uuid": "4214d5ed", "timestamp": "2026-12-22T07:54:53.808Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": at, "sessionId": "s1", "content": prompt}),
+        json.dumps({"type": "queue-operation", "operation": "dequeue", "timestamp": at, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "4214d5ed", "isSidechain": False, "type": "system", "subtype": "scheduled_task_fire",
+                    "content": "Running scheduled task (Dec 22 9:37am)", "isMeta": False, "timestamp": at, "uuid": "42ecefa4",
+                    "prompt": prompt, "cron": "7 */3 * * *", "taskId": "e492eaea", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"type": "file-history-snapshot", "messageId": "m1", "snapshot": {"trackedFileBackups": {}}, "isSnapshotUpdate": False}),
+    ]
+
+
+def fire_prompt_record(at="2026-12-22T08:37:00.773Z"):
+    """The prompt record Claude Code writes for the fire, once the hook has run."""
+    return json.dumps({"parentUuid": "42ecefa4", "isSidechain": False, "type": "user", "promptId": "a4cb", "uuid": "c97f",
+                       "timestamp": at, "wakeupSource": "schedule_wakeup", "scheduledTaskId": "e492eaea",
+                       "scheduledFireId": "42ecefa4", "rowSource": "recorded", "turnOrigin": "scheduled", "queuePriority": "later",
+                       "message": {"role": "user", "content": "<command-message>worklog</command-message>\n"
+                                   "<command-name>/worklog</command-name>\n<command-args>sync</command-args>"},
+                       "cwd": ADMIN, "sessionId": "s1"})
+
+
+class ScheduledFires(unittest.TestCase):
+    """A /loop, cron or ScheduleWakeup fire is agent time (VID-828).
+
+    The hook's payload has no marker for it: a fired "/worklog sync" and one
+    the owner types arrive as the same prompt. The transcript has one: the
+    fire's scheduled_task_fire record, logged before the hook runs.
+    """
+
+    NOW = datetime(2026, 12, 22, 8, 37, 0, 773000, tzinfo=timezone.utc)
+
+    def transcript(self, lines):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name, "s1.jsonl")
+        path.write_text("".join(line + "\n" for line in lines))
+        return str(path)
+
+    def test_a_fire_the_hook_runs_for_is_scheduled(self):
+        path = self.transcript(fire_tail())
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_fired_task_prompt_of_any_text(self):
+        prompt = "Builder watch, hourly idle cadence (owner asked me to keep dev-builder unblocked)"
+        path = self.transcript(fire_tail(prompt))
+        self.assertTrue(worklog.fired_by_schedule(path, prompt, self.NOW))
+
+    def test_the_owner_typing_the_same_command_later_is_not(self):
+        # The fire has its prompt record and a reply; the owner's own
+        # "/worklog sync" is not logged yet when the hook runs.
+        reply = json.dumps({"type": "assistant", "timestamp": "2026-12-22T08:38:10.000Z", "cwd": ADMIN, "message": {"content": []}})
+        path = self.transcript(fire_tail() + [fire_prompt_record(), reply])
+        later = datetime(2026, 12, 22, 8, 40, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", later))
+
+    def test_a_typed_command_without_a_fire_is_not(self):
+        path = self.transcript(fire_tail()[:3])
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_stale_fire_for_another_prompt_is_not(self):
+        # A fire that never got its prompt record (session killed), long ago.
+        path = self.transcript(fire_tail("/other task"))
+        later = datetime(2026, 12, 22, 9, 37, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "go on", later))
+
+    def test_a_fresh_fire_counts_even_if_the_prompt_text_differs(self):
+        # The hook may see the command in another spelling than the fire record.
+        path = self.transcript(fire_tail())
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog  sync\n", self.NOW))
+
+    def test_no_transcript_is_not_a_fire(self):
+        for path in ("", "/no/such/transcript.jsonl", None):
+            with self.subTest(path):
+                self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_the_hook_records_a_fire_as_agent(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            Path(home, ".claude").mkdir()
+            Path(project, ".worklog-project").write_text("admin\n")
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            fired = self.transcript(fire_tail(at=now))
+            typed = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now)])
+            for path in (fired, typed):
+                stdin = json.dumps({"session_id": "s1", "transcript_path": path, "cwd": project,
+                                    "hook_event_name": "UserPromptSubmit", "prompt": "/worklog sync"})
+                result = EntryPoint().run_hook("heartbeat", stdin, home)
+                self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
+            with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
+                rows = conn.execute("SELECT origin FROM heartbeats ORDER BY rowid").fetchall()
+            self.assertEqual(rows, [("agent",), ("human",)])
+
+
 if __name__ == "__main__":
     unittest.main()
