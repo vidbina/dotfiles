@@ -4,7 +4,8 @@ summary: >
   Press office (VID-814). One Codex editor seat turns the rig leads' daily
   journals into one morning newspaper by ~09:00 Berlin, and hands it to
   desk-clerk@research to publish as an artifact. Runs for a one-week A/B test
-  against OpenRig 0.8.0's built-in The Press.
+  against OpenRig 0.8.0's built-in The Press. A second Codex seat, imagegen
+  (VID-847), turns prompts from other seats into image files.
 
 culture_file: CULTURE.md
 
@@ -21,17 +22,30 @@ culture_file: CULTURE.md
 # written by the vendor whose seats it reports on. Codex is installed and
 # signed in on this Mac, and seats run as the owner, so it uses that login.
 #
-# Before `rig up`, operator-agent@kernel:
-# 1. creates ~/.openrig/workspace/press-editor (a cwd that doesn't exist stays
-#    a literal path);
-# 2. copies codex/press-editor.config.toml to ~/.codex/press-editor.config.toml
-#    (OpenRig refuses to launch the seat if that profile doesn't load);
-# 3. copies seats/desk-editor/LEARNED.md to the seat's topology folder.
-# After `rig up` it starts the daily trigger; see the editor's role.
+# The imagegen seat holds none of the three: no web, no owner data beyond the
+# shared Codex home below, and no outward writes. It writes image files in its
+# own folder and answers rows. Its one capability is Codex's built-in image
+# tool, which bills to the same ChatGPT sign-in and needs no API key. Gemini
+# isn't wired yet; it waits on a 1Password agent account (VID-847).
+#
+# Known gap (VID-847): both Codex seats share the owner's ~/.codex. Codex's
+# thread tools run outside the sandbox and can read every thread there, the
+# owner's included. The profiles narrow this (#179) but can't close it; a
+# per-seat CODEX_HOME with its own login does.
+#
+# After the PR that adds a seat merges, and before `rig up`,
+# operator-agent@kernel, for each seat (editor, imagegen):
+# 1. creates its cwd, ~/.openrig/workspace/press-<seat> (a cwd that doesn't
+#    exist stays a literal path);
+# 2. copies codex/press-<seat>.config.toml to ~/.codex/press-<seat>.config.toml,
+#    backing up any file already there (OpenRig refuses to launch the seat if
+#    that profile doesn't load);
+# 3. copies seats/desk-<seat>/LEARNED.md to the seat's topology folder.
+# After `rig up` it starts the editor's daily trigger; see the editor's role.
 
 pods:
   - id: desk
-    label: The editor's desk (journals in, edition out; web search only, no publishing)
+    label: The desk (editor - journals in, edition out, web search only; imagegen - prompts in, image files out, no web; no publishing)
     members:
       - id: editor
         agent_ref: "local:agents/editor"
@@ -88,4 +102,52 @@ pods:
           # That also lets `curl` reach the web; Codex's envelope has no
           # localhost-only setting. The owner accepted web access
           # (2026-12-19); the role says to use web search, not curl.
+          network_access: true
+      - id: imagegen
+        agent_ref: "local:agents/imagegen"
+        runtime: codex
+        profile: default
+        cwd: "~/.openrig/workspace/press-imagegen"
+        # Layers ~/.codex/press-imagegen.config.toml over the owner's Codex
+        # config: image generation is on; web search, browser, computer use,
+        # apps, sub-agents and every MCP server in the owner's config are off.
+        codex_config_profile: press-imagegen
+        codex_permissions:
+          # Never ask: a blocked command fails instead of waiting on a
+          # prompt nobody is there to answer.
+          approval: never
+          filesystem:
+            # Same base as the editor: system tools, the nix store, the user
+            # profile and Homebrew (Codex's own binary; see the editor).
+            ":minimal": read
+            "/nix/store": read
+            "/etc/profiles": read
+            "/opt/homebrew": read
+            # Where Codex's image tool saves its output while this seat
+            # shares the owner's Codex home. Read only, and only this folder
+            # of ~/.codex: the auth file and threads stay unreadable to the
+            # shell. It also holds the owner's own generated images.
+            "~/.codex/generated_images": read
+            # OpenRig home, read only, minus the same paths as the editor.
+            "~/.openrig": read
+            "~/.openrig/secrets": deny
+            "~/.openrig/activity-hook-token": deny
+            "~/.openrig/private": deny
+            "~/.openrig/gateway": deny
+            "~/.openrig/transcripts": deny
+            "~/.openrig/compaction": deny
+            "~/.openrig/backups": deny
+            "~/.openrig/logs": deny
+            "~/.openrig/daemon.log": deny
+            "~/.openrig/openrig.sqlite": deny
+            "~/.openrig/openrig.sqlite-wal": deny
+            "~/.openrig/openrig.sqlite-shm": deny
+            "~/.openrig/openrig.sqlite.pre-vid-741": deny
+            "~/.openrig/workspace": deny
+            # Its own folder: the images it keeps.
+            ":workspace_roots": write
+          # On only so the rig CLI can reach the daemon on 127.0.0.1 (the
+          # macOS sandbox blocks loopback with network off). The image tool
+          # runs in the Codex process, not the sandbox, so it doesn't need
+          # this. `curl` could reach the web too; the role forbids it.
           network_access: true

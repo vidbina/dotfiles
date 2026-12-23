@@ -78,6 +78,10 @@ HUMAN, AGENT = "human", "agent"
 # pasted identity context, and "N held messages were kept…" after a restore.
 # An envelope without Sent: counts only when both addresses are seat
 # addresses (seat@rig, no dot after the @), which an email's never are.
+#
+# Also agent: a prompt that is only "/rc" or "/rc <name>" on one line.
+# operator-agent@kernel types it into a seat it has just relaunched, to
+# re-attach Remote Control. If the owner types it, it is seconds of time.
 _SEAT = r"[\w.-]+@[\w-]+"
 _PASTE_PREFIX = r"(?:(?:Recovered queue notification:|Urgent \(marked by [^)\n]*\):)[^\n]*\n)*"
 _INJECTED = re.compile(
@@ -87,6 +91,7 @@ _INJECTED = re.compile(
     r"|\[OpenRig "
     r"|OpenRig-generated identity context \(not a project task\):"
     r"|Queue handoff: qitem-"
+    r"|/rc(?:[ \t]+\S[^\n]*)?\s*\Z"
     r"|(?:Automatic input is no longer held\. )?"
     r"\d+ held messages? (?:was|were) kept for this seat and not delivered"
     r"|<pasted_content id=\"[^\"]*\">\s*(?:"

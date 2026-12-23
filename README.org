@@ -5932,6 +5932,7 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
 [[file:claude/hooks/seat_guard.py]] is a global =PreToolUse= hook that decides which OpenRig seat may do what on this Mac. It reads the seat's name from =OPENRIG_SESSION_NAME=, which OpenRig sets when it launches the seat's Claude process. A tool call can't change that variable for its own session.
 
 - *Screenshots* (VID-799): =advisor-lead@kernel= gets a permission prompt for every capture, which the owner answers from their phone. Every other session is refused without a prompt, including the owner's plain sessions that aren't OpenRig seats. A hook =deny= holds in every permission mode, =bypassPermissions= included.
+- *One capture without a prompt* (VID-846): lead seats can't answer prompts, because the lead-refuse hook (VID-791) denies any request that would show one. So the owner allowed advisor-lead exactly one command, for captures the owner asks for in chat: =screencapture -x /Users/vidbina/.openrig/workspace/kernel/screen-capture/latest.png=. For that exact string, and only from advisor-lead, the guard makes no decision. The seat's own exact =Bash(...)= allow rule, which lives in its OpenRig rules and not in this repo, then runs it without a prompt, so the lead-refuse hook never fires. Any other flag, path, prefix or chained command still prompts, which means it is refused, and every other seat is still refused outright.
 - *Chimes* (VID-767, VID-843): =operator-agent@kernel= may chime as before. Rig leads get one sound of their own, so the owner can tell a lead waiting on them from the operator's =Hero.aiff=:
   - A lead is a seat whose name ends in =-lead@<rig>=. OpenRig names seats =<pod>-<member>@<rig>=, so that means member id =lead=.
   - A lead may run exactly =afplay /System/Library/Sounds/Glass.aiff= (or =/usr/bin/afplay=), and not between 22:00 and 08:00 Berlin time.
@@ -6222,6 +6223,8 @@ The user profile only links the =share/= folders listed in =environment.pathsToL
 
 It refuses to run inside an OpenRig seat, since taking the rigs down would end the seat running it. It asks before stopping anything; =--yes= skips the question. Running it again is safe: rigs that are already down are skipped, and the state file is merged rather than overwritten, so a second nap after a partial one doesn't forget the rigs the first one stopped.
 
+Its last step is =rigawake release= (below), so a nap lets the Mac sleep. That step also runs when the daemon was already down, and a failure there only prints a warning.
+
 =rig daemon status= exits the same way whether or not the daemon runs, so the helper reads its output: a line starting =Daemon running on port= means the daemon is up. =rig= and =herdr= come from the person's =PATH=; only =jq= is pinned.
 
 #+begin_src nix :noweb-ref home-darwin-packages
@@ -6256,8 +6259,17 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
       [[ "$status" == "Daemon running on port"* ]]
     }
 
+    # A nap is meant to let the Mac sleep: drop rigawake's hold, if any.
+    # Never fatal; rigawake leaves a session it didn't start alone.
+    release_awake() {
+      if command -v rigawake >/dev/null 2>&1; then
+        rigawake release || echo "rignap: rigawake release reported a problem; the Mac may stay awake." >&2
+      fi
+    }
+
     if ! daemon_up; then
       echo "The OpenRig daemon isn't running: everything is already asleep."
+      release_awake
       exit 0
     fi
 
@@ -6296,6 +6308,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "  - close the viewers OpenRig opened (rig terminal close --all)"
     echo "  - stop the daemon (rig daemon stop)"
+    echo "  - release rigawake's hold on Amphetamine, if it has one (rigawake release)"
     echo "Rigs to bring back with rigwake are recorded in $state_file."
 
     if [ "$assume_yes" -ne 1 ]; then
@@ -6341,6 +6354,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "rigwake will bring back: $(jq -r '.rigs | join(" ")' "$state_file")"
     echo "Run rigwake to resume."
+    release_awake
   '';
 })
 #+end_src
@@ -6546,6 +6560,571 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
       echo "Still down: ''${missing[*]}. Keeping $state_file; run rigwake again once they're fixed." >&2
       exit 1
     fi
+  '';
+})
+#+end_src
+
+**** rigawake
+
+=rigawake= keeps the Mac awake while rig work is pending, through [[*Amphetamine][Amphetamine]]'s AppleScript commands ([[https://linear.app/asabina/issue/VID-842][VID-842]]). The kernel decides when to call it; this is the command it calls.
+
+- =rigawake status= says whether a session is active, how long it has left, and whether =rigawake= started it.
+- =rigawake hold <minutes> --reason <text>= makes sure a session runs at least that long from now.
+- =rigawake release= ends the session, but only if =rigawake= started it.
+
+Amphetamine has no command to extend a session, and =start new session= ends whatever session is running, the owner's included. So =rigawake= records each session it starts in =~/.openrig/rigawake-state.json= (=started_at=, =duration=, =reason=). A session counts as ours while Amphetamine's remaining time matches what that file predicts, within 90 seconds. Every other session is the owner's, and =rigawake= never ends or shortens it. That includes sessions with no end, Trigger sessions, and sessions tied to an app or a clock time. When the owner's session is finite but shorter than a hold, =hold= leaves it, says the hold isn't covered, and exits 0 (=owner_session = leave=, the owner's choice of 2026-12-22). A shorter session of ours is replaced with a longer one. Nothing is ever shortened.
+
+It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=.
+
+Unlike =rignap= and =rigwake=, it runs inside a seat: the kernel calls it from one. =rignap= calls =rigawake release= as its last step, so an intentional nap isn't kept awake. =rigwake= doesn't call it; the kernel holds again once there is work.
+
+The script is tangled to [[file:openrig/rigawake/rigawake.sh]], so [[file:openrig/rigawake/test_rigawake.py]] can run it against a stub =osascript= on =PATH=. CI runs that test in the =hook-tests= job. Run it locally with =python3 -m unittest discover -s openrig/rigawake -v=.
+
+#+begin_src bash :tangle openrig/rigawake/rigawake.sh
+#!/usr/bin/env bash
+# rigawake: keep the Mac awake through Amphetamine while rig work is pending
+# (VID-842). Tangled from README.org; edit it there.
+set -euo pipefail
+
+state_file="$HOME/.openrig/rigawake-state.json"
+# How far Amphetamine's remaining time may drift from what our state file
+# predicts before the session no longer counts as ours.
+tolerance=90
+
+usage() {
+  cat <<'EOF'
+usage: rigawake status
+       rigawake hold <minutes> [--reason <text>]
+       rigawake release
+
+Keep the Mac awake through Amphetamine while rig work is pending.
+
+  status   Say whether a session is active, how long it has left and
+           whether rigawake started it.
+  hold     Make sure a session runs at least <minutes> from now. A shorter
+           session of ours is replaced with a longer one; nothing is ever
+           shortened. A session someone else started is never ended: if it
+           already covers the hold nothing changes, and if it doesn't the
+           gap is reported and rigawake exits 0.
+  release  End the session if rigawake started it; leave any other alone.
+
+What rigawake starts is recorded in ~/.openrig/rigawake-state.json.
+Unlike rignap, rigawake may run inside an OpenRig seat: the kernel runs it.
+It never touches pmset or sudo.
+
+Exit codes: 0 done (including "not covered"), 2 usage, 3 Amphetamine not
+running, 4 Automation permission denied, 5 other Amphetamine error.
+EOF
+}
+
+die() { echo "rigawake: $2" >&2; exit "$1"; }
+
+# Run one AppleScript line and print its result; map the known failures.
+amph() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$(osascript -e "$1" 2>"$err") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    local msg
+    msg=$(cat "$err")
+    rm -f "$err"
+    if [[ "$msg" == *"-1743"* || "$msg" == *"Not authorized"* ]]; then
+      die 4 "macOS denied Automation access to Amphetamine. Allow it in System Settings > Privacy & Security > Automation for the app running rigawake."
+    fi
+    die 5 "Amphetamine returned an error: $msg"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+require_running() {
+  # "is running" never launches the app; "tell application" would.
+  local running
+  running=$(amph 'application "Amphetamine" is running')
+  if [ "$running" != "true" ]; then
+    die 3 "Amphetamine isn't running. Open it (it's in the App Store apps) and try again."
+  fi
+}
+
+remaining() { amph 'tell application "Amphetamine" to session time remaining'; }
+
+now() { date +%s; }
+
+# Ours when the state file predicts the remaining time within the tolerance.
+is_ours() {
+  local left="$1" started duration expected
+  [ -f "$state_file" ] || return 1
+  started=$(jq -r '.started_epoch // empty' "$state_file" 2>/dev/null || true)
+  duration=$(jq -r '.duration // empty' "$state_file" 2>/dev/null || true)
+  [[ "$started" =~ ^[0-9]+$ && "$duration" =~ ^[0-9]+$ ]] || return 1
+  [ "$left" -gt 0 ] || return 1
+  expected=$((started + duration * 60 - $(now)))
+  local diff=$((left - expected))
+  [ "${diff#-}" -le "$tolerance" ]
+}
+
+# A state file that no longer matches the session is stale: drop it.
+forget_if_stale() {
+  local left="$1"
+  if [ -f "$state_file" ] && ! is_ours "$left"; then
+    rm -f "$state_file"
+  fi
+}
+
+start_ours() {
+  local minutes="$1" reason="$2" ts
+  amph "tell application \"Amphetamine\" to start new session with options {duration:$minutes, interval:minutes, displaySleepAllowed:true}" >/dev/null
+  mkdir -p "$(dirname "$state_file")"
+  ts=$(now)
+  jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --argjson epoch "$ts" --argjson duration "$minutes" --arg reason "$reason" \
+    '{started_at: $at, started_epoch: $epoch, duration: $duration, reason: $reason}' >"$state_file.tmp"
+  mv "$state_file.tmp" "$state_file"
+}
+
+describe() {
+  local left="$1"
+  case "$left" in
+    -3) echo "no session" ;;
+    -2) echo "a session tied to an app or a clock time" ;;
+    -1) echo "a Trigger session" ;;
+    0) echo "a session with no end" ;;
+    *) echo "a session with ${left}s left" ;;
+  esac
+}
+
+cmd_status() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" = "-3" ]; then
+    forget_if_stale "$left"
+    echo "active: no"
+    return 0
+  fi
+  echo "active: yes"
+  if [ "$left" -gt 0 ]; then echo "seconds left: $left"; else echo "kind: $(describe "$left")"; fi
+  if is_ours "$left"; then
+    echo "owner: rigawake ($(jq -r '.reason' "$state_file"))"
+  else
+    forget_if_stale "$left"
+    echo "owner: not rigawake (left alone)"
+  fi
+}
+
+cmd_hold() {
+  local minutes="" reason=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) [ $# -ge 2 ] || die 2 "--reason needs a value"; reason="$2"; shift 2 ;;
+      --reason=*) reason="${1#--reason=}"; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$minutes" ] || die 2 "one duration only"; minutes="$1"; shift ;;
+    esac
+  done
+  [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || die 2 "hold needs a whole number of minutes, e.g. rigawake hold 30 --reason ci"
+  [ -n "$reason" ] || reason="unspecified"
+  local want=$((minutes * 60))
+
+  require_running
+  local left
+  left=$(remaining)
+
+  if [ "$left" = "-3" ]; then
+    start_ours "$minutes" "$reason"
+    echo "Started a ${minutes}m session ($reason)."
+    return 0
+  fi
+  if [ "$left" = "0" ]; then
+    forget_if_stale "$left"
+    echo "Covered: $(describe "$left") is active; nothing changed."
+    return 0
+  fi
+  if [ "$left" -lt 0 ]; then
+    forget_if_stale "$left"
+    echo "Not covered: $(describe "$left") is active and its end is unknown. It isn't rigawake's, so it stays."
+    return 0
+  fi
+  if is_ours "$left"; then
+    if [ "$left" -ge "$want" ]; then
+      echo "Covered: our session has ${left}s left; nothing changed."
+      return 0
+    fi
+    # "start new session" ends the current one itself: no gap in between.
+    start_ours "$minutes" "$reason"
+    echo "Extended: replaced our session (${left}s left) with a ${minutes}m one ($reason)."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" -ge "$want" ]; then
+    echo "Covered: a session rigawake didn't start has ${left}s left; nothing changed."
+  else
+    echo "Not covered: a session rigawake didn't start ends in ${left}s, short of ${want}s. It stays (owner_session = leave)."
+  fi
+}
+
+cmd_release() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" != "-3" ] && is_ours "$left"; then
+    amph 'tell application "Amphetamine" to end session' >/dev/null
+    rm -f "$state_file"
+    echo "Released: ended rigawake's session."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" = "-3" ]; then
+    echo "Nothing to release: no session is active."
+  else
+    echo "Nothing to release: the active session isn't rigawake's, so it stays."
+  fi
+}
+
+case "${1:-}" in
+  status) shift; [ $# -eq 0 ] || die 2 "status takes no arguments"; cmd_status ;;
+  hold) shift; cmd_hold "$@" ;;
+  release) shift; [ $# -eq 0 ] || die 2 "release takes no arguments"; cmd_release ;;
+  -h|--help|help) usage ;;
+  "") usage >&2; exit 2 ;;
+  *) echo "rigawake: unknown command: $1" >&2; usage >&2; exit 2 ;;
+esac
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "rigawake";
+  runtimeInputs = [ jq coreutils ];
+  text = builtins.readFile ./openrig/rigawake/rigawake.sh;
+})
+#+end_src
+
+**** rigtidy
+
+=rigtidy= cleans up duplicate herdr spaces after =rigwake= or a restore ([[https://linear.app/asabina/issue/VID-841][VID-841]]). It's a dry run unless given =--apply=. It groups spaces by the rig their agents belong to, read from the seat titles (=dev-lead@dotfiles= belongs to =dotfiles=), not by the space's name, so =team= and =team-0834= never meet: they hold different rigs (the owner's design, 2026-12-23). Within one rig the newest space wins and every older one is stale. An older space that shows an agent the newest lacks stays open and is reported. Labels (=x=, =x (n)=, =old x=) only judge spaces with no agents in them; =old x= with no agents is stale. It closes a stale space only if every pane in it is an agent view. A plain shell lives only in its own space, so a stale space holding one is left open and reported with the word "shell"; close the shell yourself and run it again. Then it renames =X (2)= to =X= once that name is free, which a space left open keeps from happening. It reads herdr's JSON (=herdr workspace list=, =herdr pane list=) and acts through =herdr workspace close= and =rename=. =herdr= and =python3= come from =PATH= at run time, like =rig= in =rignap=.
+
+operator-agent wrote it on 2026-12-07 as =~/.openrig/bin/herdr-tidy=, outside any repo. It moved here unchanged, then got the fix below. The name follows =rignap= and =rigwake=, so =rig<Tab>= finds all three.
+
+As first moved in, it had a gap. On 2026-12-22 five spaces had a newer =X (2)= twin that shows every agent the original shows, and it printed =Nothing to tidy.=, because it only closed an agent space that was itself marked =old= or =(n)=. [[file:openrig/rigtidy/test_rigtidy.py]] runs it against a fake =herdr= serving that day's scrubbed state ([[file:openrig/rigtidy/fixtures/herdr-2026-12-22.json]]). With that layout it must:
+- close the clean originals (kb, sales) and rename their twins;
+- leave open and flag the originals that also hold a plain shell (admin, dotfiles, flashy), with their twins keeping =(2)=;
+- leave the unrelated team's space alone;
+- refuse =--apply= inside an OpenRig seat (=OPENRIG_NODE_ID= set), before touching herdr. Seats may run the dry run.
+
+"Newest" means the highest workspace id. herdr's docs call ids opaque, so this rests on what herdr does: on 2026-12-23 every id was =w= plus a Crockford base-32 counter (=w1Z= is followed by =w21=, and =w2H= by =w2J=, skipping =I=), and each =x (2)= a rigwake made had a higher id than its original. If an id ever has another shape, it falls back to the space whose agents are a strict superset of the others', and with none it leaves the whole rig alone and says so.
+
+Every run first lists the spaces: id, name, rig, when that rig was created and whether it's live or archived, and what it plans for each. The created time comes from the rig's id in =rig ps --json --include-archived=, a [[https://github.com/ulid/spec][ULID]] whose first ten characters encode it. A space with no matching rig shows =unknown=. =--sort created= lists the newest rigs first.
+
+CI runs the tests in the =hook-tests= job.
+
+Once a switch installs =rigtidy=, =~/.openrig/bin/herdr-tidy= can go.
+
+#+begin_src python :tangle openrig/rigtidy/rigtidy.py
+#!/usr/bin/env python3
+"""rigtidy: clean up duplicate herdr spaces after a rigwake / restore.
+
+What it does (dry run by default; pass --apply to act):
+  1. Group agent spaces by the rig in their seat titles (seat@rig). Labels
+     never group: "team" and "team-0834" hold different rigs, so they never
+     meet. A space whose seats name no rig, or more than one, joins no group.
+  2. Within a rig the newest space wins: the highest workspace id, with the
+     seat superset as the tiebreak when ids can't be compared. Every older
+     space of that rig is stale, unless it shows a seat the newest lacks;
+     that one is left open and reported.
+  3. A space with no agents is judged by its label: "old x", "x (n)", or a
+     label like a live agent space's, makes it stale.
+  4. Close a stale space only if every pane in it is an agent view. A plain
+     shell (a pane with no agent) lives only in its own space, so closing the
+     space would end it; such a space is flagged instead and left open.
+  5. Rename "name (2)" style spaces to "name" once no other space holds that
+     name. A flagged space keeps its name, so its twin keeps the "(2)".
+
+It first lists every space with its rig, when that rig was created (the time
+in its ULID, from `rig ps --json --include-archived`; "unknown" when no rig
+matches) and whether the rig is live or archived.
+
+Usage:
+  rigtidy                  # show what it would do
+  rigtidy --sort created   # same, listing the newest rigs first
+  rigtidy --apply          # do it
+
+Inside an OpenRig seat (OPENRIG_NODE_ID set) only the dry run is allowed:
+closing spaces can end the views other seats and the owner rely on.
+Closing a space whose panes are tmux attach clients only detaches views; the
+OpenRig seats keep running in tmux.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+DUP_SUFFIX = re.compile(r"^(?P<base>.+?) \(\d+\)$")
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+WS_ID = re.compile(r"^w([0-9A-HJKMNP-TV-Z]+)$")
+
+
+def herdr(*args):
+    out = subprocess.run(["herdr", *args], capture_output=True, text=True, check=True).stdout
+    return json.loads(out)["result"]
+
+
+def crockford(text):
+    """A Crockford base-32 string as a number; ValueError if it isn't one."""
+    n = 0
+    for c in text:
+        n = n * 32 + CROCKFORD.index(c)
+    return n
+
+
+def id_order(ws_id):
+    """A herdr workspace id as a number, or None if it has another shape.
+
+    herdr documents ids as opaque. Observed on 2026-12-23: "w" plus a
+    Crockford base-32 counter that only goes up (w1Z is followed by w21, w2H
+    by w2J, skipping I), and every "x (2)" a rigwake made has a higher id
+    than its original. So a higher id is a newer space.
+    """
+    m = WS_ID.match(ws_id)
+    return crockford(m.group(1)) if m else None
+
+
+def ulid_time(rig_id):
+    """The creation time in a ULID (first 10 characters), or None."""
+    try:
+        ms = crockford(rig_id[:10].upper())
+    except ValueError:
+        return None
+    if len(rig_id) < 10:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc)
+
+
+def rig_table():
+    """{rig name: (created, "live" | "archived")}, or None without rig ps.
+
+    A name can have several rig ids (archived runs and the live one). The live
+    one wins; otherwise the newest archived one.
+    """
+    try:
+        out = subprocess.run(
+            ["rig", "ps", "--json", "--include-archived"],
+            capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        rows = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    table = {}
+    for row in rows:
+        name = row.get("rigName") or row.get("name")
+        created = ulid_time(row.get("rigId") or "")
+        if not name or created is None:
+            continue
+        state = "archived" if row.get("isArchived") else "live"
+        current = table.get(name)
+        if current is None or (state == "live", created) > (current[1] == "live", current[0]):
+            table[name] = (created, state)
+    return table
+
+
+def base_name(label):
+    label = label.strip()
+    if label.startswith("old "):
+        label = label[4:]
+    m = DUP_SUFFIX.match(label)
+    return m.group("base") if m else label
+
+
+def is_old(ws):
+    return ws["label"].startswith("old ")
+
+
+def panes_of(ws_id):
+    """(agent seats, plain shell count) for a space.
+
+    Seats are the titles (OpenRig seat addresses, e.g. dev-lead@dotfiles) of
+    panes running an agent. Any other pane is a plain shell: it has no
+    identity another space could show, so it counts as unshared.
+    """
+    panes = herdr("pane", "list", "--workspace", ws_id)["panes"]
+    seats = {p.get("terminal_title_stripped") or p["pane_id"] for p in panes if p.get("agent")}
+    shells = sum(1 for p in panes if not p.get("agent"))
+    return seats, shells
+
+
+def rig_of(seats):
+    """The one rig a space's seats belong to, or None (no seats, a seat with
+    no "@rig", or seats from more than one rig)."""
+    if not seats or not all("@" in s for s in seats):
+        return None
+    rigs = {s.rsplit("@", 1)[1] for s in seats}
+    return rigs.pop() if len(rigs) == 1 else None
+
+
+def newest(members):
+    """The newest (ws, seats) of one rig's spaces, or None if unclear.
+
+    Highest workspace id wins. When an id can't be read, fall back to a space
+    whose seats are a strict superset of every other's.
+    """
+    orders = [id_order(ws["workspace_id"]) for ws, _ in members]
+    if None not in orders:
+        return max(members, key=lambda m: id_order(m[0]["workspace_id"]))
+    for cand in members:
+        if all(seats < cand[1] for ws, seats in members if ws is not cand[0]):
+            return cand
+    return None
+
+
+def plan(info):
+    """(stale {workspace_id: why}, notes [line]) for the spaces in info."""
+    stale, notes = {}, []
+    groups = {}
+    for ws, seats, _ in info:
+        rig = rig_of(seats)
+        if rig:
+            groups.setdefault(rig, []).append((ws, seats))
+    for rig, members in groups.items():
+        if len(members) < 2:
+            continue
+        winner = newest(members)
+        if winner is None:
+            spaces = ", ".join(f"{ws['label']} ({ws['workspace_id']})" for ws, _ in members)
+            notes.append(f"Unsure: rig {rig} shows in {spaces}; can't tell which is newest, so all stay.")
+            continue
+        top, top_seats = winner
+        for ws, seats in members:
+            if ws is top:
+                continue
+            missing = sorted(seats - top_seats)
+            if missing:
+                notes.append(
+                    f"Left open: {ws['label']} ({ws['workspace_id']}, an older view of rig {rig}): "
+                    f"it shows {', '.join(missing)}, which the newest, {top['label']} "
+                    f"({top['workspace_id']}), lacks."
+                )
+            else:
+                stale[ws["workspace_id"]] = (
+                    f"an older view of rig {rig}; the newest is {top['label']} ({top['workspace_id']})"
+                )
+    live = {base_name(ws["label"]) for ws, seats, _ in info if seats}
+    for ws, seats, _ in info:
+        label = ws["label"]
+        if not seats and (is_old(ws) or DUP_SUFFIX.match(label) or base_name(label) in live):
+            stale[ws["workspace_id"]] = "no agents"
+    return stale, notes
+
+
+def print_table(info, rigs, verdicts, sort_created):
+    rows = []
+    for ws, seats, _ in info:
+        rig = rig_of(seats)
+        created, state = (rigs or {}).get(rig, (None, None)) if rig else (None, None)
+        rows.append((
+            ws["workspace_id"], ws["label"],
+            rig or ("-" if not seats else "?"),
+            created, state or "-", verdicts.get(ws["workspace_id"], "keep"),
+        ))
+    if sort_created:
+        epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        rows.sort(key=lambda r: (r[3] is not None, r[3] or epoch), reverse=True)
+    header = ("ID", "SPACE", "RIG", "CREATED", "RIG STATE", "PLAN")
+    cells = [header] + [
+        (i, label, rig, created.strftime("%Y-%m-%d %H:%M UTC") if created else "unknown", state, verdict)
+        for i, label, rig, created, state, verdict in rows
+    ]
+    widths = [max(len(row[col]) for row in cells) for col in range(len(header))]
+    for row in cells:
+        print("  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+    if rigs is None:
+        print("(rig ps --json --include-archived didn't answer, so every created time is unknown.)")
+    print()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="rigtidy", description="Clean up duplicate herdr spaces.")
+    parser.add_argument("--apply", action="store_true", help="close and rename instead of only showing")
+    parser.add_argument("--sort", choices=["herdr", "created"], default="herdr",
+                        help="list order: herdr's own (default) or newest rig first")
+    args = parser.parse_args()
+    APPLY = args.apply
+
+    if APPLY and os.environ.get("OPENRIG_NODE_ID"):
+        print("rigtidy: --apply is refused inside an OpenRig seat; run it from a plain terminal.", file=sys.stderr)
+        print("A dry run (rigtidy without --apply) is fine here.", file=sys.stderr)
+        sys.exit(1)
+
+    spaces = herdr("workspace", "list")["workspaces"]
+    info = []
+    for ws in spaces:
+        seats, shells = panes_of(ws["workspace_id"])
+        info.append((ws, seats, shells))
+
+    stale, notes = plan(info)
+    to_close, flagged = [], []
+    for ws, seats, shells in info:
+        why = stale.get(ws["workspace_id"])
+        if why is None:
+            continue
+        if shells:
+            flagged.append((ws, why, shells))
+        else:
+            to_close.append((ws, why))
+
+    closing_ids = {ws["workspace_id"] for ws, _ in to_close}
+    remaining_labels = {ws["label"] for ws, _, _ in info if ws["workspace_id"] not in closing_ids}
+
+    to_rename = []
+    for ws, _, _ in info:
+        if ws["workspace_id"] in closing_ids:
+            continue
+        label = ws["label"]
+        m = DUP_SUFFIX.match(label)
+        if m and m.group("base") not in remaining_labels:
+            to_rename.append((ws, m.group("base")))
+            remaining_labels.discard(label)
+            remaining_labels.add(m.group("base"))
+
+    verdicts = {ws["workspace_id"]: "close" for ws, _ in to_close}
+    verdicts.update({ws["workspace_id"]: "left open (shell)" for ws, _, _ in flagged})
+    verdicts.update({ws["workspace_id"]: f"rename to {new}" for ws, new in to_rename})
+    print_table(info, rig_table(), verdicts, args.sort == "created")
+
+    verb = "Closing" if APPLY else "Would close"
+    for ws, why in to_close:
+        print(f"{verb}: {ws['label']} ({ws['workspace_id']}, {ws['pane_count']} panes, {why})")
+        if APPLY:
+            herdr("workspace", "close", ws["workspace_id"])
+    verb = "Renaming" if APPLY else "Would rename"
+    for ws, new in to_rename:
+        print(f"{verb}: {ws['label']} -> {new} ({ws['workspace_id']})")
+        if APPLY:
+            herdr("workspace", "rename", ws["workspace_id"], new)
+    for ws, why, shells in flagged:
+        noun = "plain shell" if shells == 1 else "plain shells"
+        print(
+            f"Left open: {ws['label']} ({ws['workspace_id']}, {why}): it holds {shells} {noun} "
+            "that closing would end. Close the shell yourself, then run rigtidy again."
+        )
+    for line in notes:
+        print(line)
+    if not to_close and not to_rename and not flagged and not notes:
+        print("Nothing to tidy.")
+    elif not APPLY and (to_close or to_rename):
+        print("\nDry run. Run with --apply to do this.")
+
+
+if __name__ == "__main__":
+    main()
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "rigtidy";
+  text = ''
+    exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
   '';
 })
 #+end_src

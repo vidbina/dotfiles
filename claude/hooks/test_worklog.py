@@ -347,6 +347,31 @@ class InjectedPrompts(unittest.TestCase):
             with self.subTest(prompt[:40]):
                 self.assertTrue(is_injected_prompt(prompt))
 
+    def test_remote_control_reattach_after_a_relaunch(self):
+        # operator-agent@kernel types /rc into a seat it relaunched; seen as a
+        # "human" beat ~4 s after an agent beat in the same seat (12-23).
+        for prompt in [
+            "/rc",
+            "/rc main-lead@admin",
+            "  /rc dev-builder@dotfiles \n",
+            "\n/rc\n",
+        ]:
+            with self.subTest(prompt):
+                self.assertTrue(is_injected_prompt(prompt))
+                self.assertEqual(prompt_origin(prompt), "agent")
+
+    def test_prompts_that_only_mention_rc_stay_human(self):
+        for prompt in [
+            "why did /rc fail after the relaunch?",
+            "run /rc main-lead@admin for me",
+            "/rc main-lead@admin\nand then look at the queue",
+            "/rcx",
+            "/rc-status",
+        ]:
+            with self.subTest(prompt):
+                self.assertFalse(is_injected_prompt(prompt))
+                self.assertEqual(prompt_origin(prompt), "human")
+
     def test_prompts_a_person_typed(self):
         for prompt in [
             "",

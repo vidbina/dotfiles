@@ -1,9 +1,10 @@
 name: Literate Config
 
-# Uses dorny/paths-filter instead of native on.paths so the validate job
-# always appears on PRs — either running the check or reporting "skipped".
-# This satisfies branch protection's required status checks regardless of
-# which files changed. See AGENTS.md "CI workflows and branch protection".
+# The path check runs on ubuntu-latest, so a PR that touches no literate
+# files never waits for a macOS runner. validate then runs on macOS only when
+# the filter matches; otherwise it is skipped, and a skipped job reports
+# "Success" to branch protection, so the required check is still satisfied.
+# See AGENTS.md "CI workflows and branch protection".
 
 on:
   push:
@@ -16,8 +17,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  validate:
-    runs-on: macos-latest
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      literate: ${{ steps.filter.outputs.literate }}
     steps:
       - uses: actions/checkout@v4
 
@@ -32,20 +35,20 @@ jobs:
               - 'Makefile'
               - '.github/workflows/**'
 
+  validate:
+    needs: changes
+    if: needs.changes.outputs.literate == 'true'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
       - uses: cachix/install-nix-action@v31
-        if: steps.filter.outputs.literate == 'true'
 
       - uses: nix-community/cache-nix-action@v6
-        if: steps.filter.outputs.literate == 'true'
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           gc-max-store-size-macos: 4000000000
 
       - name: Check config
-        if: steps.filter.outputs.literate == 'true'
         run: nix develop --command make check-config
-
-      - name: Skip (no literate config changes)
-        if: steps.filter.outputs.literate != 'true'
-        run: echo "No literate config files changed — skipping validation."

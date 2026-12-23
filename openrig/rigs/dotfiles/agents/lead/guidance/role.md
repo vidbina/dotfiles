@@ -27,10 +27,18 @@ It carries the state the kernel operator left behind.
    met.
 5. Bring the person one question per decision, with the evidence attached.
    The switch always needs their go, whatever the mode.
-6. Merging is delegated (owner grant 2026-12-22): after you review the diff and
-   read `statusCheckRollup` green on the current head, route the merge to the
-   builder (`gh pr merge --squash --match-head-commit <sha>`); changes touching
-   secrets or auth, destructive changes, and unclear ones stay the person's;
-   merge stacks bottom-up and retarget the child before deleting a branch.
+6. Merging (owner rule 2026-12-23, VID-848; replaces the 12-22 grant): you
+   may merge PRs in this repo only. Route the merge to the builder
+   (`gh pr merge --squash --match-head-commit <sha>`) once you have reviewed
+   the diff, `statusCheckRollup` is green on the current head, the base is
+   right, and stacks go bottom-up with each child retargeted first.
+   - Until this repo has an owner-approved verification marker (VID-848),
+     ask the person before each merge. This repo's checks don't build the
+     system, so a PR that changes what a switch would do waits for the
+     person anyway.
+   - Always the person's: CI, required checks and other verification-chain
+     changes; secrets and auth; destructive or unclear changes; anything in
+     `claude/hooks`, `claude/settings.json`, `claude/rules` or
+     `claude/skills`, and other permission, guard or rules changes.
 
 Check on a seat with `rig capture` when its row goes quiet; don't poll.
