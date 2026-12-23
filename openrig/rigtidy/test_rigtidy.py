@@ -69,8 +69,12 @@ class RigtidyTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp)
 
-    def run_tidy(self, *args, seat=False):
+    def run_tidy(self, *args, seat=False, fixture=None):
         env = dict(self.env)
+        if fixture is not None:
+            path = self.tmp / "fixture.json"
+            path.write_text(json.dumps(fixture))
+            env["RIGTIDY_FIXTURE"] = str(path)
         if seat:
             env["OPENRIG_NODE_ID"] = "seat-under-test"
         return subprocess.run(
@@ -129,6 +133,35 @@ class RigtidyTest(unittest.TestCase):
             expected.add(f"workspace close {orig}")
             expected.add(f"workspace rename {twin} {base}")
         self.assertEqual(set(self.calls()), expected)
+
+    def test_spaces_holding_only_shells_stay_open(self):
+        # Leftovers with no agent at all, named like the live kb: closing
+        # either would end its shell, so both stay open and "kb (3)" keeps
+        # its name, since kb is taken. Chosen by operator-agent 12-23 07:09Z.
+        def space(ws_id, label, panes):
+            return ws_id, {"workspace_id": ws_id, "label": label, "pane_count": len(panes)}, panes
+        spaces = [
+            space("k1", "kb", [{"pane_id": "k1:p1", "agent": "claude", "terminal_title_stripped": "kb-lead@kb"}]),
+            space("k2", "old kb", [{"pane_id": "k2:p1"}]),
+            space("k3", "kb (3)", [{"pane_id": "k3:p1"}, {"pane_id": "k3:p2"}]),
+        ]
+        fixture = {
+            "workspace_list": {"result": {"workspaces": [ws for _, ws, _ in spaces]}},
+            "pane_lists": {i: {"result": {"panes": p}} for i, _, p in spaces},
+        }
+        dry = self.run_tidy(fixture=fixture)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        for label, ws_id in (("old kb", "k2"), ("kb (3)", "k3")):
+            lines = [l for l in dry.stdout.splitlines() if f"({ws_id}" in l]
+            self.assertTrue(lines, f"{label} ({ws_id}) is not mentioned")
+            for l in lines:
+                self.assertTrue(l.startswith(f"Left open: {label} ({ws_id}"), l)
+                self.assertIn("shell", l)
+        self.assertNotIn("Would close", dry.stdout)
+        self.assertNotIn("Would rename", dry.stdout)
+        applied = self.run_tidy("--apply", fixture=fixture)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(self.calls(), [])
 
     def test_apply_refuses_inside_a_seat(self):
         r = self.run_tidy("--apply", seat=True)
