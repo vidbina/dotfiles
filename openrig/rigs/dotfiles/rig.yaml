@@ -95,11 +95,15 @@ pods:
             - "Bash(git status *)"
             - "Bash(git log *)"
             - "Bash(git rev-parse *)"
-            # The routine fast-forward of this checkout (VID-840), exact
-            # commands only. The fetch is SSH, so it still takes the owner's
-            # Touch ID (VID-836).
-            - "Bash(git fetch origin main)"
-            - "Bash(git merge --ff-only FETCH_HEAD)"
+            # The routine fast-forward of the main checkout (VID-840), exact
+            # commands only. The applier's cwd is not that checkout, so it
+            # names it with -C; bare forms would act on whatever repo the cwd
+            # is. The fetch is SSH, so it still takes the owner's Touch ID
+            # (VID-836).
+            - "Bash(git -C /Users/vidbina/Code/vidbina/dotfiles fetch origin main)"
+            - "Bash(git -C /Users/vidbina/Code/vidbina/dotfiles merge --ff-only FETCH_HEAD)"
+            - "Bash(git -C /Users/vidbina/Code/vidbina/dotfiles log --oneline HEAD..FETCH_HEAD)"
+            - "Bash(git -C /Users/vidbina/Code/vidbina/dotfiles status --short --branch)"
           deny:
             - "Edit"
             - "Write"

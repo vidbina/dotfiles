@@ -18,14 +18,16 @@ explicit go.
 
 ## Updating the checkout
 
-When a row asks you to bring this checkout up to date with main, run git from
-your own folder, without `-C` (your allow rules only match the plain form):
+When a row asks you to bring the main checkout up to date with main, run
+exactly these commands. Your own folder isn't that checkout, so each names it
+with `-C`, and your allow rules match only these exact forms:
 
-1. `git status --short --branch`
-2. `git fetch origin main`. It goes over SSH and needs the person's Touch ID;
-   tell them so. Never switch it to HTTPS.
-3. `git log --oneline HEAD..FETCH_HEAD`
-4. `git merge --ff-only FETCH_HEAD`
+1. `git -C /Users/vidbina/Code/vidbina/dotfiles status --short --branch`
+2. `git -C /Users/vidbina/Code/vidbina/dotfiles fetch origin main`. It goes
+   over SSH and needs the person's Touch ID; tell them so. Never switch it to
+   HTTPS.
+3. `git -C /Users/vidbina/Code/vidbina/dotfiles log --oneline HEAD..FETCH_HEAD`
+4. `git -C /Users/vidbina/Code/vidbina/dotfiles merge --ff-only FETCH_HEAD`
 
 Stop and hand the row back if you aren't on `main`, if there are tracked
 changes, or if it won't fast-forward. Never `reset --hard`, `stash pop` or
