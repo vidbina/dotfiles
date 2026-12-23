@@ -893,7 +893,7 @@ class MarkSynced(unittest.TestCase):
                         ("2026-12-20T09:00:00", "dotfiles", "/r"),
                         ("2026-12-20T09:05:00", "dotfiles", ""),  # skipped by the plan
                         ("2026-12-20T09:10:00", "dotfiles", "/r"),  # after latest_ts
-                        ("2026-12-20T09:00:00", "pb", "/w"),  # another project
+                        ("2026-12-20T09:00:00", "other-team", "/w"),  # another project
                     ],
                 )
             self.assertEqual(mark_synced(db, "dotfiles", "2026-12-20T09:05:00"), 1)
@@ -905,7 +905,7 @@ class MarkSynced(unittest.TestCase):
                     ("2026-12-20T09:00:00", "dotfiles", "/r", 1),
                     ("2026-12-20T09:05:00", "dotfiles", "", 0),
                     ("2026-12-20T09:10:00", "dotfiles", "/r", 0),
-                    ("2026-12-20T09:00:00", "pb", "/w", 0),
+                    ("2026-12-20T09:00:00", "other-team", "/w", 0),
                 ],
             )
             script = str(Path(worklog.__file__).resolve())
