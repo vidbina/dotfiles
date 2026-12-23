@@ -4,9 +4,13 @@
 Wired in claude/settings.json; documented in README.org ("Seat guard").
 Tests: claude/hooks/test_seat_guard.py.
 
-  Screenshots (VID-799): advisor-lead@kernel gets a prompt on every capture;
-    every other session, including plain sessions without an OpenRig seat,
-    is refused without a prompt.
+  Screenshots (VID-799): advisor-lead@kernel gets a prompt on every capture,
+    except one exact command (VID-846, below); every other session, including
+    plain sessions without an OpenRig seat, is refused without a prompt.
+  One prompt-free capture (VID-846): advisor-lead@kernel's exact
+    ADVISOR_CAPTURE_COMMAND gets no decision from this guard, so its seat's
+    exact allow rule can run it without a prompt. The owner chose this on
+    2026-12-23, for captures the owner asks for in chat.
   Chimes (VID-767): operator-agent@kernel may chime; every other OpenRig seat
     is refused. Plain sessions (no OPENRIG_SESSION_NAME) may chime.
 
@@ -25,6 +29,13 @@ from typing import Any, Dict, NamedTuple, Optional
 
 SCREENSHOT_SEAT = "advisor-lead@kernel"
 CHIME_SEAT = "operator-agent@kernel"
+
+# The one capture SCREENSHOT_SEAT may run without a prompt (VID-846). It must
+# match exactly, character for character: no other flag, path, prefix or
+# chained command. advisor-lead's rules carry the same string as an exact
+# Bash(...) allow, with no trailing *; without that rule it still prompts.
+ADVISOR_CAPTURE_PATH = "/Users/vidbina/.openrig/workspace/kernel/screen-capture/latest.png"
+ADVISOR_CAPTURE_COMMAND = f"screencapture -x {ADVISOR_CAPTURE_PATH}"
 
 # Bash commands that capture the screen. SCREEN_CMD_RE is matched without case
 # (macOS runs ScreenCapture as screencapture): screencapture by any path,
@@ -132,6 +143,11 @@ def classify(tool_name: str, tool_input: Dict[str, Any]) -> Kind:
     return Kind(screenshot=False, chime=False)
 
 
+def is_advisor_capture(tool_name: str, tool_input: Dict[str, Any]) -> bool:
+    """Whether a call is exactly the one prompt-free capture (VID-846)."""
+    return tool_name == "Bash" and tool_input.get("command") == ADVISOR_CAPTURE_COMMAND
+
+
 def decide(seat: str, tool_name: str, tool_input: Dict[str, Any]) -> Optional[Decision]:
     """The guard's decision for one call, or None to leave it to Claude Code.
 
@@ -139,6 +155,8 @@ def decide(seat: str, tool_name: str, tool_input: Dict[str, Any]) -> Optional[De
     """
     kind = classify(tool_name, tool_input)
     if kind.screenshot:
+        if seat == SCREENSHOT_SEAT and is_advisor_capture(tool_name, tool_input):
+            return None
         if seat == SCREENSHOT_SEAT:
             return Decision("ask", SCREENSHOT_ASK_REASON)
         return Decision("deny", SCREENSHOT_DENY_REASON)
