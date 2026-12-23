@@ -5,11 +5,8 @@ from fixtures/herdr-2026-12-22.json and logs `workspace close` / `workspace
 rename` calls instead of acting. Nothing here talks to the real herdr.
 
 On 12-22 five spaces had a newer "X (2)" twin that shows every agent the
-original shows, and more. The script printed "Nothing to tidy." The tests
-marked expectedFailure describe what it should do; they fail on the script
-as moved in, and the fix (a later PR) removes the markers.
-
-Wanted behaviour:
+original shows, and more. The script as first moved in printed "Nothing to
+tidy." These tests pin down what it does since the fix:
 - kb and sales: close the original, rename "X (2)" to "X".
 - admin, dotfiles, flashy: the original also holds a plain shell (no agent).
   Closing the space would end that shell, which may be the owner's, so the
@@ -84,7 +81,7 @@ class RigtidyTest(unittest.TestCase):
     def calls(self):
         return self.calls_file.read_text().splitlines() if self.calls_file.exists() else []
 
-    # Hold today, and must keep holding after the fix.
+    # Guards: these held before the fix too.
 
     def test_fixture_is_scrubbed(self):
         text = FIXTURE.read_text()
@@ -105,9 +102,8 @@ class RigtidyTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.calls(), [])
 
-    # Fail on the script as moved in (VID-841); the fix removes the markers.
+    # The fix (VID-841): these failed on the script as moved in.
 
-    @unittest.expectedFailure
     def test_dry_run_closes_clean_originals_and_renames_twins(self):
         r = self.run_tidy()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -115,7 +111,6 @@ class RigtidyTest(unittest.TestCase):
             self.assertIn(f"Would close: {base} ({orig}", r.stdout)
             self.assertIn(f"Would rename: {base} (2) -> {base} ({twin})", r.stdout)
 
-    @unittest.expectedFailure
     def test_dry_run_flags_originals_with_a_plain_shell(self):
         r = self.run_tidy()
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -126,7 +121,6 @@ class RigtidyTest(unittest.TestCase):
             self.assertTrue([l for l in flagged if "shell" in l.lower()])
             self.assertNotIn(f"-> {base} ({twin})", r.stdout)
 
-    @unittest.expectedFailure
     def test_apply_closes_and_renames_only_the_clean_pairs(self):
         r = self.run_tidy("--apply")
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -136,7 +130,6 @@ class RigtidyTest(unittest.TestCase):
             expected.add(f"workspace rename {twin} {base}")
         self.assertEqual(set(self.calls()), expected)
 
-    @unittest.expectedFailure
     def test_apply_refuses_inside_a_seat(self):
         r = self.run_tidy("--apply", seat=True)
         self.assertNotEqual(r.returncode, 0)
