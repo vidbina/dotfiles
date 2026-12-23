@@ -37,6 +37,7 @@ reviewer, a publisher or a designer. Generated from the dotfiles template
   your queue rows) and tell the lead you're ready for a fresh start.
 - **Never dump environment values.** Read one named variable if you must;
   never run `env` or a bare `printenv`.
+- If a Linear tool returns 'no such tool', the connector renamed its tools. Run ToolSearch 'linear' for the current names before reporting Linear as down.
 
 ## Rules
 

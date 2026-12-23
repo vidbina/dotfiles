@@ -2,7 +2,7 @@
 name: troubleshoot
 description: "Use this skill when the user wants to diagnose an error, investigate a failure, or root-cause a bug — without necessarily fixing it right away. Trigger for prompts like 'troubleshoot X', 'why is Y failing', 'debug this error', 'investigate LIN-123', 'figure out what's wrong with Z', 'look into this CI failure', 'root-cause this crash', or when the user invokes `/troubleshoot`. The skill is a walk-away investigator: it runs read-only commands, tees output to files, investigates in parallel via subagents, formulates a root-cause hypothesis, and confirms it with a minimal reproducible test — all with minimal interrupts so the operator can step away and return to a finished report. Findings are posted as Linear comments or design note updates depending on context. If a fix is needed after the diagnosis, the skill hands off to /pair. Do NOT trigger when the user wants to immediately implement a fix (use /pair), when pure web research suffices (use /qsearch), or when the issue is a design decision rather than a failure (use /decision)."
 api_description: "Diagnose a failure autonomously: run read-only commands, investigate in parallel via subagents, formulate a root-cause hypothesis, confirm with a minimal repro, and post findings as a Linear comment or design note update. Walk-away investigation; hands off to pair if a fix is needed."
-allowed-tools: Bash Glob Grep Read Task AskUserQuestion WebSearch WebFetch Skill mcp__claude_ai_Linear__get_issue mcp__claude_ai_Linear__list_issues mcp__claude_ai_Linear__list_comments mcp__claude_ai_Linear__get_document mcp__claude_ai_Linear__list_documents mcp__claude_ai_Linear__list_teams mcp__claude_ai_Linear__get_team mcp__claude_ai_Linear__list_projects mcp__claude_ai_Linear__get_project mcp__github__pull_request_read mcp__github__list_pull_requests mcp__github__get_commit mcp__github__list_commits mcp__github__search_code
+allowed-tools: Bash Glob Grep Read Task AskUserQuestion WebSearch WebFetch Skill mcp__claude_ai_Linear__RetrieveEntities mcp__claude_ai_Linear__SearchEntities mcp__claude_ai_Linear__ListIssues mcp__claude_ai_Linear__ListDocuments mcp__claude_ai_Linear__ListTeams mcp__claude_ai_Linear__ListProjects mcp__github__pull_request_read mcp__github__list_pull_requests mcp__github__get_commit mcp__github__list_commits mcp__github__search_code
 ---
 
 # troubleshoot
@@ -37,8 +37,8 @@ Determine what to investigate, in this order:
 
 Once the target is known, load in parallel:
 
-- **Linear ticket** (if applicable): `get_issue` — title, description, comments, labels, project.
-- **Recent comments**: `list_comments` — check for prior investigation notes or known constraints.
+- **Linear ticket** (if applicable): `RetrieveEntities` — title, description, comments, labels, project.
+- **Recent comments**: `RetrieveEntities` with the issue's comments selected — check for prior investigation notes or known constraints.
 - **Branch state**: `git log --oneline -10`, `git status`, `git diff main...HEAD --stat`.
 - **Error artifacts**: any log files, CI output files, or stack traces already present in the repo — glob for `*.log`, `*.txt` in common output directories, or paths the user mentioned.
 - **Repo orientation**: `Task` subagent to identify the areas of the codebase most relevant to the failure (based on the error message or ticket keywords).
