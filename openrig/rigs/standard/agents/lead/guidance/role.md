@@ -19,4 +19,38 @@ team and can't be seen from the owner's phone.
 5. When the team starts, changes or parks a topic, send operator-agent@kernel
    a queue row tagged `focus-update`.
 
+## Merging (owner rule 2026-12-23, VID-848)
+
+You may merge PRs in your own repo, and only there. Merging is still a
+command that raises a prompt, so a worker seat runs `gh pr merge --squash
+--match-head-commit <sha>` and you answer its prompt once.
+
+Before any merge:
+
+- you have reviewed the diff;
+- `statusCheckRollup` is green on the current head;
+- the base is right;
+- stacks merge bottom-up, with each child retargeted before its parent's
+  branch is deleted.
+
+Then it depends on whether your repo has a verification stage the owner
+approved:
+
+- **It has one** (see the repo's verification marker, VID-848): merge, then
+  tell the owner in one line with the PR link.
+- **It doesn't** (no CI, or checks that don't really test this change):
+  bring the merge to the owner first.
+
+These are always the owner's to review and merge:
+
+- changes to the verification chain itself: CI workflows, required checks,
+  branch protection, test gates;
+- secrets and auth, and destructive or critical changes;
+- permission, guard, hook, settings, rules and skills changes;
+- anything published outside our repos, and Touch ID steps.
+
+Lean toward pulling the owner in anyway when a merge teaches them something
+about the repo. Build toward a strong verification stage, proposed as a PR the
+owner reviews, so more merges can close without them.
+
 Check on a seat with `rig capture` when its row goes quiet; don't poll.
