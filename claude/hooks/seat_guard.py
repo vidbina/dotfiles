@@ -7,8 +7,11 @@ Tests: claude/hooks/test_seat_guard.py.
   Screenshots (VID-799): advisor-lead@kernel gets a prompt on every capture;
     every other session, including plain sessions without an OpenRig seat,
     is refused without a prompt.
-  Chimes (VID-767): operator-agent@kernel may chime; every other OpenRig seat
-    is refused. Plain sessions (no OPENRIG_SESSION_NAME) may chime.
+  Chimes (VID-767, VID-843): operator-agent@kernel may chime. A lead seat
+    (session name ending in -lead@<rig>, so its member id is "lead") may run
+    exactly one command, afplay on Glass.aiff, outside 22:00-08:00 Berlin.
+    Every other OpenRig seat is refused. Plain sessions (no
+    OPENRIG_SESSION_NAME) may chime.
 
 The seat comes from OPENRIG_SESSION_NAME in the Claude process's environment,
 which OpenRig sets when it launches a seat. A tool call can't change it.
@@ -21,10 +24,23 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from typing import Any, Dict, NamedTuple, Optional
 
 SCREENSHOT_SEAT = "advisor-lead@kernel"
 CHIME_SEAT = "operator-agent@kernel"
+
+# Leads get one sound of their own, distinct from the operator's Hero.aiff, so
+# the owner can tell a lead waiting on them from the operator (VID-843).
+# OpenRig names a seat <pod>-<member>@<rig>, so a session whose part before
+# the @ ends in "-lead" is the member "lead". "dev-leader@x" or "lead-x@y" are not.
+LEAD_SEAT_RE = re.compile(r"^[a-z0-9][a-z0-9-]*-lead@[a-z0-9][a-z0-9-]*$")
+LEAD_SOUND = "/System/Library/Sounds/Glass.aiff"
+LEAD_CHIME_COMMANDS = {f"afplay {LEAD_SOUND}", f"/usr/bin/afplay {LEAD_SOUND}"}
+# No chimes at night: 22:00 up to 08:00, Berlin time.
+NIGHT_TZ = "Europe/Berlin"
+NIGHT_START_HOUR = 22
+NIGHT_END_HOUR = 8
 
 # Bash commands that capture the screen. SCREEN_CMD_RE is matched without case
 # (macOS runs ScreenCapture as screencapture): screencapture by any path,
@@ -45,10 +61,10 @@ SCREEN_API_RE = re.compile(
 )
 
 # Bash commands that chime: afplay or say in command position (start, after
-# ; & | ( or a backtick, optionally behind sudo/exec/command/nohup/env),
-# and osascript beep or say.
+# ; & | ( or a backtick, optionally behind sudo/exec/command/nohup/env or the
+# shell keywords do/then/else, so a loop body counts), and osascript beep or say.
 CHIME_RE = re.compile(
-    r"(^|[;&|(`])\s*((sudo|exec|command|nohup|env)\s+)*(/usr/bin/)?(afplay|say)(\s|$)"
+    r"(^|[;&|(`])\s*((sudo|exec|command|nohup|env|do|then|else)\s+)*(/usr/bin/)?(afplay|say)(\s|$)"
     r"|osascript.*(beep|[\W_]say\s)"
 )
 
@@ -66,8 +82,16 @@ SCREENSHOT_DENY_REASON = (
     "and only with the owner's approval each time (VID-799)."
 )
 CHIME_DENY_REASON = (
-    f"Only {CHIME_SEAT} chimes. "
-    f"Flag owner blocks with a queue row to {CHIME_SEAT} or in your own pane."
+    f"Only {CHIME_SEAT} and leads chime. "
+    "Flag owner blocks with a queue row to your lead or in your own pane."
+)
+LEAD_CHIME_DENY_REASON = (
+    f"A lead may only run `afplay {LEAD_SOUND}`, once per new owner block "
+    "(VID-843). Other sounds, say and notifications are refused."
+)
+NIGHT_DENY_REASON = (
+    "No chimes 22:00-08:00 Berlin. Leave the owner a queue row; "
+    "they'll see it in the morning (VID-843)."
 )
 
 
@@ -132,19 +156,48 @@ def classify(tool_name: str, tool_input: Dict[str, Any]) -> Kind:
     return Kind(screenshot=False, chime=False)
 
 
-def decide(seat: str, tool_name: str, tool_input: Dict[str, Any]) -> Optional[Decision]:
+def is_lead_seat(seat: str) -> bool:
+    return bool(LEAD_SEAT_RE.match(seat))
+
+
+def is_night(now: Optional[datetime] = None) -> bool:
+    """Whether it is 22:00-08:00 in Berlin. Unknown time zone counts as night."""
+    if now is None:
+        try:
+            from zoneinfo import ZoneInfo
+
+            now = datetime.now(ZoneInfo(NIGHT_TZ))
+        except Exception:
+            return True
+    return now.hour >= NIGHT_START_HOUR or now.hour < NIGHT_END_HOUR
+
+
+def decide(
+    seat: str,
+    tool_name: str,
+    tool_input: Dict[str, Any],
+    now: Optional[datetime] = None,
+) -> Optional[Decision]:
     """The guard's decision for one call, or None to leave it to Claude Code.
 
-    seat is OPENRIG_SESSION_NAME, or "" in a plain session.
+    seat is OPENRIG_SESSION_NAME, or "" in a plain session. now is Berlin
+    time, for tests; by default the guard reads the clock.
     """
     kind = classify(tool_name, tool_input)
     if kind.screenshot:
         if seat == SCREENSHOT_SEAT:
             return Decision("ask", SCREENSHOT_ASK_REASON)
         return Decision("deny", SCREENSHOT_DENY_REASON)
-    if kind.chime and seat and seat != CHIME_SEAT:
-        return Decision("deny", CHIME_DENY_REASON)
-    return None
+    if not kind.chime or not seat or seat == CHIME_SEAT:
+        return None
+    if is_lead_seat(seat):
+        command = _text(tool_input.get("command")).strip() if tool_name == "Bash" else ""
+        if command not in LEAD_CHIME_COMMANDS:
+            return Decision("deny", LEAD_CHIME_DENY_REASON)
+        if is_night(now):
+            return Decision("deny", NIGHT_DENY_REASON)
+        return None
+    return Decision("deny", CHIME_DENY_REASON)
 
 
 def hook_response(decision: Decision) -> str:
