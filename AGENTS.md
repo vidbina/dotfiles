@@ -231,6 +231,8 @@ Some operations have no MCP equivalent and still require `Bash`:
 
 ## CI workflows and branch protection
 
+<!-- VID-723 doc-only probe: never merge. -->
+
 The repo uses **three workflow files**:
 
 - `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches, and is skipped otherwise (job-level `if:`), so doc-only PRs never wait for a macOS runner (VID-723)
