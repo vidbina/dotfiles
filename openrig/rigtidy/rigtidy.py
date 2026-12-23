@@ -2,12 +2,12 @@
 """rigtidy: clean up duplicate herdr spaces after a rigwake / restore.
 
 What it does (dry run by default; pass --apply to act):
-  1. Find stale spaces:
-     - an agent space whose seats are a strict subset of another space's
-       seats (that space not marked "old "): a newer, fuller view replaced
-       it, whatever either is called;
-     - an agent space marked "old " or "(n)" whose seats all show in other
-       spaces;
+  1. Find stale spaces. Only namesakes are compared: "x", "x (n)" and
+     "old x". "team" and "team-0834" are separate rigs, never grouped.
+     - an agent space whose seats are a strict subset of a namesake's seats
+       (that namesake not marked "old "): a newer, fuller view replaced it;
+     - an agent space marked "old " or "(n)" whose seats all show in its
+       namesakes;
      - a space with no agents named "old ...", "name (n)" or like a live
        agent space.
   2. Close a stale space only if every pane in it is an agent view. A plain
@@ -72,7 +72,13 @@ def stale_reason(ws, seats, info, live):
         if is_old(ws) or base_name(label) in live or DUP_SUFFIX.match(label):
             return "no agents"
         return None
-    others = [(o, s) for o, s, _ in info if o["workspace_id"] != ws["workspace_id"] and not is_old(o)]
+    # Only namesakes count: "x", "x (n)" and "old x" share a base name.
+    # "team" and "team-0834" are separate rigs and are never compared.
+    base = base_name(label)
+    others = [
+        (o, s) for o, s, _ in info
+        if o["workspace_id"] != ws["workspace_id"] and not is_old(o) and base_name(o["label"]) == base
+    ]
     for other, other_seats in others:
         if seats < other_seats:
             return f"its agents all show in {other['label']} ({other['workspace_id']}), which has more"

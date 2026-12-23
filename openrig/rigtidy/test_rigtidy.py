@@ -163,6 +163,28 @@ class RigtidyTest(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_hyphen_number_names_are_separate_rigs(self):
+        # Owner's rule, 12-23 08:36Z: only "x" vs "x (n)" are duplicates.
+        # "other-team-0834" shows every agent "other-team" shows and more,
+        # but it is a separate rig: nothing is closed, flagged or renamed.
+        agent = lambda ws_id, n, title: {"pane_id": f"{ws_id}:p{n}", "agent": "claude", "terminal_title_stripped": title}
+        spaces = [
+            ("t1", "other-team", [agent("t1", 1, "lead@crew")]),
+            ("t2", "other-team-0834", [agent("t2", 1, "lead@crew"), agent("t2", 2, "builder@crew")]),
+        ]
+        fixture = {
+            "workspace_list": {"result": {"workspaces": [
+                {"workspace_id": i, "label": label, "pane_count": len(p)} for i, label, p in spaces
+            ]}},
+            "pane_lists": {i: {"result": {"panes": p}} for i, _, p in spaces},
+        }
+        dry = self.run_tidy(fixture=fixture)
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertEqual(dry.stdout.strip(), "Nothing to tidy.")
+        applied = self.run_tidy("--apply", fixture=fixture)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_apply_refuses_inside_a_seat(self):
         r = self.run_tidy("--apply", seat=True)
         self.assertNotEqual(r.returncode, 0)

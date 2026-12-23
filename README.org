@@ -6793,7 +6793,7 @@ esac
 
 **** rigtidy
 
-=rigtidy= cleans up duplicate herdr spaces after =rigwake= or a restore ([[https://linear.app/asabina/issue/VID-841][VID-841]]). It's a dry run unless given =--apply=. A space is stale when its agents are a strict subset of another space's agents (a newer, fuller view replaced it, whatever either is called), or when it's marked =old= or =(n)= and everything it shows is shown elsewhere. It closes a stale space only if every pane in it is an agent view. A plain shell lives only in its own space, so a stale space holding one is left open and reported with the word "shell"; close the shell yourself and run it again. Then it renames =X (2)= to =X= once that name is free, which a space left open keeps from happening. It reads herdr's JSON (=herdr workspace list=, =herdr pane list=) and acts through =herdr workspace close= and =rename=. =herdr= and =python3= come from =PATH= at run time, like =rig= in =rignap=.
+=rigtidy= cleans up duplicate herdr spaces after =rigwake= or a restore ([[https://linear.app/asabina/issue/VID-841][VID-841]]). It's a dry run unless given =--apply=. Only namesakes are ever compared: =x=, =x (n)= and =old x=. =team= and =team-0834= are separate rigs and are never grouped (the owner's rule, 2026-12-23). Among namesakes, a space is stale when its agents are a strict subset of another's (a newer, fuller view replaced it), or when it's marked =old= or =(n)= and everything it shows is shown in a namesake. It closes a stale space only if every pane in it is an agent view. A plain shell lives only in its own space, so a stale space holding one is left open and reported with the word "shell"; close the shell yourself and run it again. Then it renames =X (2)= to =X= once that name is free, which a space left open keeps from happening. It reads herdr's JSON (=herdr workspace list=, =herdr pane list=) and acts through =herdr workspace close= and =rename=. =herdr= and =python3= come from =PATH= at run time, like =rig= in =rignap=.
 
 operator-agent wrote it on 2026-12-07 as =~/.openrig/bin/herdr-tidy=, outside any repo. It moved here unchanged, then got the fix below. The name follows =rignap= and =rigwake=, so =rig<Tab>= finds all three.
 
@@ -6812,12 +6812,12 @@ Once a switch installs =rigtidy=, =~/.openrig/bin/herdr-tidy= can go.
 """rigtidy: clean up duplicate herdr spaces after a rigwake / restore.
 
 What it does (dry run by default; pass --apply to act):
-  1. Find stale spaces:
-     - an agent space whose seats are a strict subset of another space's
-       seats (that space not marked "old "): a newer, fuller view replaced
-       it, whatever either is called;
-     - an agent space marked "old " or "(n)" whose seats all show in other
-       spaces;
+  1. Find stale spaces. Only namesakes are compared: "x", "x (n)" and
+     "old x". "team" and "team-0834" are separate rigs, never grouped.
+     - an agent space whose seats are a strict subset of a namesake's seats
+       (that namesake not marked "old "): a newer, fuller view replaced it;
+     - an agent space marked "old " or "(n)" whose seats all show in its
+       namesakes;
      - a space with no agents named "old ...", "name (n)" or like a live
        agent space.
   2. Close a stale space only if every pane in it is an agent view. A plain
@@ -6882,7 +6882,13 @@ def stale_reason(ws, seats, info, live):
         if is_old(ws) or base_name(label) in live or DUP_SUFFIX.match(label):
             return "no agents"
         return None
-    others = [(o, s) for o, s, _ in info if o["workspace_id"] != ws["workspace_id"] and not is_old(o)]
+    # Only namesakes count: "x", "x (n)" and "old x" share a base name.
+    # "team" and "team-0834" are separate rigs and are never compared.
+    base = base_name(label)
+    others = [
+        (o, s) for o, s, _ in info
+        if o["workspace_id"] != ws["workspace_id"] and not is_old(o) and base_name(o["label"]) == base
+    ]
     for other, other_seats in others:
         if seats < other_seats:
             return f"its agents all show in {other['label']} ({other['workspace_id']}), which has more"
