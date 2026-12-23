@@ -911,11 +911,80 @@ class MarkSynced(unittest.TestCase):
             script = str(Path(worklog.__file__).resolve())
             out = subprocess.run(
                 [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:10:00", "--db", str(db)],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, check=False, env=seat_env(""),
             )
             self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
-            bad = subprocess.run([sys.executable, script, "mark", "dotfiles", "--db", str(db)], capture_output=True, text=True, check=False)
+            bad = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env(""),
+            )
             self.assertEqual(bad.returncode, 2)
+
+
+def seat_env(seat: str) -> dict:
+    """The test's environment with OPENRIG_SESSION_NAME set to seat, or unset for ""."""
+    env = {k: v for k, v in os.environ.items() if k != "OPENRIG_SESSION_NAME"}
+    if seat:
+        env["OPENRIG_SESSION_NAME"] = seat
+    return env
+
+
+class SyncSeatOnly(unittest.TestCase):
+    """Only time-tracker@admin (or a plain session) marks heartbeats synced (VID-850)."""
+
+    def test_who_may_mark(self):
+        self.assertTrue(worklog.may_mark_synced("time-tracker@admin"))
+        self.assertTrue(worklog.may_mark_synced(""))
+        for seat in ["main-lead@admin", "dev-lead@dotfiles", "operator-agent@kernel", "time-tracker@sales"]:
+            with self.subTest(seat):
+                self.assertFalse(worklog.may_mark_synced(seat))
+
+    def _db(self, tmp):
+        db = Path(tmp, "worklog.db")
+        with closing(sqlite3.connect(str(db))) as conn, conn:
+            worklog.migrate(conn)
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T09:00:00', 'dotfiles', '/r')")
+        return db
+
+    def _flushed(self, db):
+        with closing(sqlite3.connect(str(db))) as conn:
+            return conn.execute("SELECT flushed FROM heartbeats").fetchone()[0]
+
+    def test_other_seats_mark_nothing(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            for seat in ["dev-lead@dotfiles", "operator-agent@kernel"]:
+                with self.subTest(seat):
+                    out = subprocess.run(
+                        [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                        capture_output=True, text=True, check=False, env=seat_env(seat),
+                    )
+                    self.assertEqual(out.returncode, 3)
+                    self.assertIn("time-tracker@admin", out.stderr)
+                    self.assertEqual(self._flushed(db), 0)
+
+    def test_the_sync_seat_marks(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("time-tracker@admin"),
+            )
+            self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
+            self.assertEqual(self._flushed(db), 1)
+
+    def test_other_seats_still_plan(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "plan", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("dev-lead@dotfiles"),
+            )
+            self.assertEqual(out.returncode, 0)
+            self.assertIn("blocks", json.loads(out.stdout))
 
 
 # The tail of time-tracker@admin's transcript when its "/loop 3h /worklog sync"
