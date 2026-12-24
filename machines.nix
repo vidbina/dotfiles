@@ -12,6 +12,9 @@
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
+      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
+      # Actions runner" below.
+      ./github-runner.nix
     ];
   }
   {

@@ -1616,6 +1616,9 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
+      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
+      # Actions runner" below.
+      ./github-runner.nix
     ];
   }
   {
@@ -1626,6 +1629,97 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
     extraModules = [ ];
   }
 ]
+#+end_src
+
+*** Self-hosted GitHub Actions runner
+
+GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
+=validate= check then gets cancelled before it runs. berlin26-m5pro therefore
+carries a self-hosted runner for this repo, used only on demand (VID-855).
+Hosted macOS stays the default; see AGENTS.md "CI workflows and branch
+protection" for the =run-local= label that sends a PR's =validate= here.
+
+The runner comes from nix-darwin's =services.github-runners= module:
+
+- It is registered to vidbina/dotfiles only, with the extra label
+  =self-hosted-macos= on top of the default =self-hosted=, =macOS= and =ARM64=.
+- It runs as the dedicated =_github-runner= user and group, which nix-darwin
+  creates (uid/gid 533) because =user= and =group= are left =null=. PR code can
+  reach that user's files, the shared nix store and the network. It cannot
+  reach the owner's home, keys, tokens or checkouts.
+- It is not ephemeral, so state persists between jobs. The work directory
+  (=/private/var/lib/github-runners/_work/dotfiles=) is only wiped when the
+  service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
+  keeps its registration. Everything =_github-runner= can write is what one job
+  can leave behind for the next.
+- It only picks up jobs while berlin26-m5pro is awake.
+
+The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
+is outside every checkout, in the runner user's home. Only the owner writes it,
+it is never committed, and no agent seat reads or prints it. A registration
+token is valid for an hour but is needed only for the first registration;
+after that the runner keeps its own credentials in its state directory. A
+config change that triggers re-registration (=url=, labels, =name=) needs a
+fresh token in the same file.
+
+**** Owner steps, in order
+
+1. *Require approval for every fork PR. This is a precondition: if it isn't
+   set, do not register the runner.* This repo is public and user-owned, so
+   there are no runner groups. A fork PR runs its own edited workflow, so it
+   can remove the same-repo guard and target the =self-hosted-macos= label
+   directly. Approval of fork-PR workflows is the only gate:
+
+   #+begin_src sh :tangle no
+   gh api -X PUT repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+   gh api repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval
+   #+end_src
+
+   The second command must print ="approval_policy":"all_external_contributors"=.
+2. Switch (=make nix-darwin-switch=). This creates =_github-runner= and the
+   runner's directories. The service waits for the token file to appear.
+3. Write the registration token from your own shell, never from an agent
+   session. The file must be readable by =_github-runner= only:
+
+   #+begin_src sh :tangle no
+   gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
+     | sudo sh -c 'umask 077; tr -d "\n" > /var/lib/github-runners/dotfiles.token'
+   sudo chown _github-runner:_github-runner /var/lib/github-runners/dotfiles.token
+   #+end_src
+
+   launchd watches the token file, so the runner registers itself once the file
+   exists. It should then show as idle under the repo's Settings → Actions →
+   Runners.
+4. Create the label that routes a PR's =validate= to this runner:
+
+   #+begin_src sh :tangle no
+   gh label create run-local --repo vidbina/dotfiles --color 5319e7 --description "Run validate on the self-hosted runner (VID-855)"
+   #+end_src
+
+#+begin_src nix :tangle github-runner.nix
+# Tangled from README.org
+# Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
+# Used on demand only, through the run-local PR label; hosted macOS stays the
+# default. Fork-PR approval for all outside contributors is a precondition
+# (README.org, "Owner steps").
+{ ... }:
+
+{
+  services.github-runners.dotfiles = {
+    enable = true;
+    url = "https://github.com/vidbina/dotfiles";
+    extraLabels = [ "self-hosted-macos" ];
+
+    # Written by the owner only, outside every checkout. Never committed, and
+    # never read by an agent seat. A string, so it is not copied to the store.
+    tokenFile = "/var/lib/github-runners/dotfiles.token";
+
+    # null for both: nix-darwin creates and manages the dedicated
+    # _github-runner user and group, so jobs never run as the owner.
+    user = null;
+    group = null;
+  };
+}
 #+end_src
 
 ** nix-darwin

@@ -5,11 +5,22 @@ name: Literate Config
 # the filter matches; otherwise it is skipped, and a skipped job reports
 # "Success" to branch protection, so the required check is still satisfied.
 # See AGENTS.md "CI workflows and branch protection".
+#
+# validate runs on GitHub-hosted macOS by default. A same-repo PR carrying
+# the run-local label runs it on the self-hosted runner on berlin26-m5pro
+# instead (VID-855), e.g. after a hosted run was cancelled for lack of
+# capacity. Adding the label is a pull_request event, so its validate counts
+# for the required check; a workflow_dispatch run would not.
 
 on:
   push:
     branches: [main]
   pull_request:
+    # labeled lets adding run-local start a new run. Every labeled event runs
+    # validate (on hosted macOS unless run-local applies). Never make validate
+    # skip on label events: a skipped job reports Success, and the newest run
+    # on the commit is the one branch protection judges.
+    types: [opened, synchronize, reopened, labeled]
 
 # Cancel in-progress runs for the same branch when a new push arrives.
 concurrency:
@@ -38,13 +49,26 @@ jobs:
   validate:
     needs: changes
     if: needs.changes.outputs.literate == 'true'
-    runs-on: macos-latest
+    # Self-hosted only for a PR from this repo with the run-local label. The
+    # same-repo check keeps a labelled fork PR on hosted macOS. It is not the
+    # real gate, because a fork can edit this file; that gate is the repo's
+    # fork-PR approval for all outside contributors (README.org, "Owner steps").
+    runs-on: >-
+      ${{ github.event_name == 'pull_request'
+      && contains(github.event.pull_request.labels.*.name, 'run-local')
+      && github.event.pull_request.head.repo.full_name == github.repository
+      && fromJSON('["self-hosted","macOS","ARM64","self-hosted-macos"]')
+      || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
 
+      # The self-hosted runner already has nix (nix-darwin) and keeps its
+      # store between jobs, so it skips the install and the cache.
       - uses: cachix/install-nix-action@v31
+        if: runner.environment == 'github-hosted'
 
       - uses: nix-community/cache-nix-action@v6
+        if: runner.environment == 'github-hosted'
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-

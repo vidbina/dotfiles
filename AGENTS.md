@@ -234,6 +234,11 @@ Some operations have no MCP equivalent and still require `Bash`:
 The repo uses **three workflow files**:
 
 - `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches, and is skipped otherwise (job-level `if:`), so doc-only PRs never wait for a macOS runner (VID-723)
+  - `validate` runs on GitHub-hosted `macos-latest` by default. A same-repo PR with the `run-local` label runs it on the self-hosted runner on berlin26-m5pro instead (VID-855; README.org "Self-hosted GitHub Actions runner").
+  - When hosted `validate` is cancelled for lack of a macOS runner and the owner says to run it locally: `gh pr edit <N> --add-label run-local`. If the label is already there, remove it and add it again to start a new run.
+  - While the label is on a PR, later pushes also run locally. Remove it to go back to hosted.
+  - The runner only works while berlin26-m5pro is awake.
+  - A manual `gh workflow run` (workflow_dispatch) does **not** satisfy the required check, so don't use it for this.
 - `.github/workflows/agent-scripts.yml` — runs on `agents/**`, `.github/workflows/**` changes (path-filtered)
 - `.github/workflows/lint-pr.yaml` — validates PR titles against the `type(scope): subject` convention via [`amannn/action-semantic-pull-request`](https://github.com/amannn/action-semantic-pull-request) (runs on all PRs)
 
