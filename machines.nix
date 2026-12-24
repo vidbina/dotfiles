@@ -1,12 +1,6 @@
 # Per-machine configuration. Copy or symlink to machines.nix.
-# This is the single place to configure user and path settings.
-let
-  # Fill in dotfilesPath from the machine's username, unless it sets its own.
-  machine =
-    attrs@{ username, ... }:
-    { dotfilesPath = "/Users/${username}/Code/vidbina/dotfiles"; } // attrs;
-in
-map machine [
+# This is the single place to configure per-machine user settings.
+[
   {
     name = "berlin26-m5pro";
     system = "aarch64-darwin";

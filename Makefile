@@ -73,11 +73,35 @@ trust-taps:
 	@echo "🔐 Trusting third-party Homebrew taps..."
 	@for tap in ${TRUSTED_TAPS}; do brew trust "$$tap"; done
 
+# Point ~/.dotfiles at this machine's checkout. The live config links
+# (dotfilesPath in home-darwin.nix) go through ~/.dotfiles, so the repo can be
+# cloned anywhere and no path lives in git (VID-853). Run from a linked
+# worktree, it still links the main checkout, so a worktree's branch never
+# becomes the live config. Without git metadata (an unpacked copy) it links the
+# current folder. Refuses to replace a real ~/.dotfiles folder or file.
+.PHONY: link-dotfiles
+link-dotfiles:
+	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); \
+	if [ -z "$$common" ]; then \
+	  checkout="$(CURDIR)"; \
+	  echo "⚠️  No git metadata in $(CURDIR); linking it as the checkout"; \
+	elif [ "$$(basename "$$common")" = ".git" ]; then \
+	  checkout=$$(dirname "$$common"); \
+	else \
+	  checkout=$$(git -C "$(CURDIR)" rev-parse --show-toplevel); \
+	fi; \
+	if [ -e "$$HOME/.dotfiles" ] && [ ! -L "$$HOME/.dotfiles" ]; then \
+	  echo "❌ $$HOME/.dotfiles exists and is not a symlink; move it aside first"; \
+	  exit 1; \
+	fi; \
+	ln -sfn "$$checkout" "$$HOME/.dotfiles" || exit 1; \
+	echo "🔗 $$HOME/.dotfiles -> $$checkout"
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
 # Use after testing with nix-darwin-build
 .PHONY: nix-darwin-switch
-nix-darwin-switch: trust-taps
+nix-darwin-switch: link-dotfiles trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
 
 # Report drift between the declared model set and what ollama actually has.
@@ -127,6 +151,7 @@ help:
 	@echo "  make validate          - Validate Nix configuration without building"
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
+	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
