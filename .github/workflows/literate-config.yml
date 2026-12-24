@@ -6,21 +6,24 @@ name: Literate Config
 # "Success" to branch protection, so the required check is still satisfied.
 # See AGENTS.md "CI workflows and branch protection".
 #
-# validate runs on GitHub-hosted macOS by default. A same-repo PR carrying
-# the run-local label runs it on the self-hosted runner on berlin26-m5pro
-# instead (VID-855), e.g. after a hosted run was cancelled for lack of
-# capacity. Adding the label is a pull_request event, so its validate counts
-# for the required check; a workflow_dispatch run would not.
+# validate runs on the self-hosted runner on berlin26-m5pro (VID-855) while
+# the repo variable LOCAL_RUNNER is "on": for pushes to main and for PRs from
+# this repo. A PR carrying the run-hosted label, a fork PR, and every run
+# while LOCAL_RUNNER is unset use GitHub-hosted macOS instead. Adding or
+# removing the label is a pull_request event, so its validate counts for the
+# required check; a workflow_dispatch run would not.
+#
+# Kill switch: `gh variable delete LOCAL_RUNNER` sends every run to hosted.
 
 on:
   push:
     branches: [main]
   pull_request:
-    # labeled lets adding run-local start a new run. Every labeled event runs
-    # validate (on hosted macOS unless run-local applies). Never make validate
-    # skip on label events: a skipped job reports Success, and the newest run
-    # on the commit is the one branch protection judges.
-    types: [opened, synchronize, reopened, labeled]
+    # labeled/unlabeled let adding or removing run-hosted start a new run.
+    # Every label event runs validate. Never make validate skip on label
+    # events: a skipped job reports Success, and the newest run on the commit
+    # is the one branch protection judges.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
 
 # Cancel in-progress runs for the same branch when a new push arrives.
 concurrency:
@@ -49,14 +52,17 @@ jobs:
   validate:
     needs: changes
     if: needs.changes.outputs.literate == 'true'
-    # Self-hosted only for a PR from this repo with the run-local label. The
-    # same-repo check keeps a labelled fork PR on hosted macOS. It is not the
-    # real gate, because a fork can edit this file; that gate is the repo's
-    # fork-PR approval for all outside contributors (README.org, "Owner steps").
+    # Self-hosted when LOCAL_RUNNER is "on" and the run is a push to main or a
+    # PR from this repo without the run-hosted label; hosted macOS otherwise.
+    # The same-repo check keeps fork PRs on hosted macOS. It is not the real
+    # gate, because a fork can edit this file; that gate is the repo's fork-PR
+    # approval for all outside contributors (README.org, "Owner steps").
     runs-on: >-
-      ${{ github.event_name == 'pull_request'
-      && contains(github.event.pull_request.labels.*.name, 'run-local')
+      ${{ vars.LOCAL_RUNNER == 'on'
+      && (github.event_name == 'push'
+      || (github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && !contains(github.event.pull_request.labels.*.name, 'run-hosted')))
       && fromJSON('["self-hosted","macOS","ARM64","self-hosted-macos"]')
       || 'macos-latest' }}
     steps:

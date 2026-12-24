@@ -1635,9 +1635,16 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
 
 GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
 =validate= check then gets cancelled before it runs. berlin26-m5pro therefore
-carries a self-hosted runner for this repo, used only on demand (VID-855).
-Hosted macOS stays the default; see AGENTS.md "CI workflows and branch
-protection" for the =run-local= label that sends a PR's =validate= here.
+carries a self-hosted runner for this repo, and it is the default (VID-855).
+While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
+pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
+fork PR, and every run while the variable is unset use hosted macOS instead;
+see AGENTS.md "CI workflows and branch protection".
+
+The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
+queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
+sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
+for a runner.
 
 The runner comes from nix-darwin's =services.github-runners= module:
 
@@ -1652,7 +1659,7 @@ The runner comes from nix-darwin's =services.github-runners= module:
   service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
   keeps its registration. Everything =_github-runner= can write is what one job
   can leave behind for the next.
-- It only picks up jobs while berlin26-m5pro is awake.
+- It only picks up jobs while berlin26-m5pro is awake, one at a time.
 
 The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
 is outside every checkout, in the runner user's home. Only the owner writes it,
@@ -1695,20 +1702,35 @@ fresh token in the same file.
    #+end_src
 
    launchd watches the token file, so the runner registers itself once the file
-   exists. It should then show as idle under the repo's Settings → Actions →
-   Runners.
-4. Create the label that routes a PR's =validate= to this runner:
+   exists.
+4. Confirm the runner shows as Idle. Don't go on until it does:
 
    #+begin_src sh :tangle no
-   gh label create run-local --repo vidbina/dotfiles --color 5319e7 --description "Run validate on the self-hosted runner (VID-855)"
+   gh api repos/vidbina/dotfiles/actions/runners --jq '.runners[] | "\(.name): \(.status) busy=\(.busy)"'
    #+end_src
+
+   It should print the runner as =online busy=false= (Settings → Actions →
+   Runners shows it as Idle).
+5. Create the label that sends one PR's =validate= back to hosted macOS:
+
+   #+begin_src sh :tangle no
+   gh label create run-hosted --repo vidbina/dotfiles --color 5319e7 --description "Run validate on GitHub-hosted macOS instead of the local runner (VID-855)"
+   #+end_src
+6. Turn the local runner on. Until this step, every run stays on hosted macOS:
+
+   #+begin_src sh :tangle no
+   gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
+   #+end_src
+
+Kill switch: =gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles= sends
+every run back to hosted macOS, with no switch or merge needed.
 
 #+begin_src nix :tangle github-runner.nix
 # Tangled from README.org
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# Used on demand only, through the run-local PR label; hosted macOS stays the
-# default. Fork-PR approval for all outside contributors is a precondition
-# (README.org, "Owner steps").
+# The default for validate while the repo variable LOCAL_RUNNER is "on"; the
+# run-hosted PR label falls back to hosted macOS. Fork-PR approval for all
+# outside contributors is a precondition (README.org, "Owner steps").
 { ... }:
 
 {

@@ -1,8 +1,8 @@
 # Tangled from README.org
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# Used on demand only, through the run-local PR label; hosted macOS stays the
-# default. Fork-PR approval for all outside contributors is a precondition
-# (README.org, "Owner steps").
+# The default for validate while the repo variable LOCAL_RUNNER is "on"; the
+# run-hosted PR label falls back to hosted macOS. Fork-PR approval for all
+# outside contributors is a precondition (README.org, "Owner steps").
 { ... }:
 
 {
