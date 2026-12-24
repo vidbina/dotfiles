@@ -1601,15 +1601,27 @@ tangled from this file and imported directly by =flake.nix=.
 
 Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26-m5pro= as the representative config.
 
+=dotfilesPath= is derived from each machine's =username= with the same
+=/Users/<username>= home convention as =users.users.${username}.home= above,
+so no entry spells out a home path (VID-853). It has to stay an absolute
+path, not =~=: =mkOutOfStoreSymlink= takes it literally and never expands
+=~=. A machine whose checkout lives elsewhere can still set =dotfilesPath=
+itself; its own value wins.
+
 #+begin_src nix :tangle machines.nix
 # Per-machine configuration. Copy or symlink to machines.nix.
 # This is the single place to configure user and path settings.
-[
+let
+  # Fill in dotfilesPath from the machine's username, unless it sets its own.
+  machine =
+    attrs@{ username, ... }:
+    { dotfilesPath = "/Users/${username}/Code/vidbina/dotfiles"; } // attrs;
+in
+map machine [
   {
     name = "berlin26-m5pro";
     system = "aarch64-darwin";
     username = "vidbina";
-    dotfilesPath = "/Users/vidbina/Code/vidbina/dotfiles";
     extraModules = [
       {
         networking.hostName = "berlin26-m5pro";
@@ -1622,7 +1634,6 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
     name = "tokyo23-m2";
     system = "aarch64-darwin";
     username = "vidbina";
-    dotfilesPath = "/Users/vidbina/Code/vidbina/dotfiles";
     extraModules = [ ];
   }
 ]
