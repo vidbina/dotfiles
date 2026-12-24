@@ -112,15 +112,17 @@ pods:
         cwd: "../../.."
         claude_permissions:
           allow:
-            - "Bash(darwin-rebuild build *)"
+            # Exact relative build (VID-852). Runs without sudo and writes
+            # ./result; with no "#attr" darwin-rebuild picks the configuration
+            # named after this host's LocalHostName.
+            - "Bash(darwin-rebuild build --flake .)"
             - "Bash(git status *)"
             - "Bash(git log *)"
             - "Bash(git rev-parse *)"
-            # The routine fast-forward of this checkout (VID-840), exact
-            # commands only. The fetch is SSH, so it still takes the owner's
-            # Touch ID (VID-836).
-            - "Bash(git fetch origin main)"
-            - "Bash(git merge --ff-only FETCH_HEAD)"
+            # Pull this checkout on the owner's chat go (VID-852), exact
+            # command only. mpull goes over HTTPS with the gh token, so it
+            # needs no Touch ID. Supersedes the SSH-only fetch of VID-836.
+            - "Bash(git mpull --ff-only origin main)"
           deny:
             - "Edit"
             - "Write"
