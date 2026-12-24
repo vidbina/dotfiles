@@ -1677,7 +1677,14 @@ fresh token in the same file.
 
    The second command must print ="approval_policy":"all_external_contributors"=.
 2. Switch (=make nix-darwin-switch=). This creates =_github-runner= and the
-   runner's directories. The service waits for the token file to appear.
+   runner's directories, so the token can't be written before this step.
+   Until step 3 the runner's launchd daemon fails to read the missing token
+   file and exits. Because the module sets =KeepAlive.Crashed = false=,
+   launchd restarts it after every non-crash exit, at most once every 30
+   seconds (=ThrottleInterval=). Each retry logs a missing-file error to
+   =/var/log/github-runners/dotfiles/launchd-stderr.log=. It registers nothing
+   and is harmless, and it stops once the token exists. Do step 3 right after
+   the switch.
 3. Write the registration token from your own shell, never from an agent
    session. The file must be readable by =_github-runner= only:
 
