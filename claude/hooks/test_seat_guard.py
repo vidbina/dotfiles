@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -18,6 +19,8 @@ from seat_guard import (  # noqa: E402
     ADVISOR_CAPTURE_PATH,
     CALENDAR_DENY_REASON,
     CHIME_DENY_REASON,
+    LEAD_CHIME_DENY_REASON,
+    NIGHT_DENY_REASON,
     SCREENSHOT_ASK_REASON,
     SCREENSHOT_DENY_REASON,
     classify,
@@ -30,9 +33,11 @@ from seat_guard import (  # noqa: E402
 ADV = "advisor-lead@kernel"
 OP = "operator-agent@kernel"
 DEV = "dev-builder@dotfiles"
+LEAD = "dev-lead@dotfiles"
 PLAIN = ""  # a plain session: no OPENRIG_SESSION_NAME
 
 HERO = "afplay /System/Library/Sounds/Hero.aiff"
+GLASS = "afplay /System/Library/Sounds/Glass.aiff"
 
 
 def bash(command):
@@ -252,6 +257,8 @@ class ChimeMatchers(unittest.TestCase):
             "sudo afplay x.aiff",
             "nohup env afplay x.aiff",
             "  say done",
+            "for i in 1 2; do afplay x.aiff; done",
+            "if true; then say hi; else afplay x.aiff; fi",
         ]:
             with self.subTest(command):
                 self.assertTrue(is_chime_command(command))
@@ -273,6 +280,53 @@ class ChimeMatchers(unittest.TestCase):
     def test_operator_keeps_hero(self):
         self.assertIsNone(decide(OP, *bash(HERO)))
         self.assertIsNone(decide(OP, *PUSH))
+
+    def test_leads_get_glass_by_day(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for seat in (LEAD, "main-lead@admin"):
+            with self.subTest(seat):
+                self.assertIsNone(decide(seat, *bash(GLASS), now=day))
+                self.assertIsNone(decide(seat, *bash("/usr/bin/" + GLASS), now=day))
+                self.assertIsNone(decide(seat, *bash(GLASS + "\n"), now=day))
+
+    def test_leads_get_nothing_else(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for label, call in [
+            ("Hero", bash(HERO)),
+            ("another sound", bash("afplay /System/Library/Sounds/Ping.aiff")),
+            ("Glass, louder", bash("afplay -v 5 /System/Library/Sounds/Glass.aiff")),
+            ("Glass in a loop", bash(f"for i in 1 2 3; do {GLASS}; done")),
+            ("Glass after another command", bash(f"make && {GLASS}")),
+            ("say", bash('say "review me"')),
+            ("osascript beep", bash("osascript -e 'beep'")),
+            ("PushNotification", PUSH),
+        ]:
+            with self.subTest(label):
+                result = decide(LEAD, *call, now=day)
+                self.assertEqual(result.permission, "deny")
+                self.assertEqual(result.reason, LEAD_CHIME_DENY_REASON)
+
+    def test_leads_never_chime_at_night(self):
+        for hour in (22, 23, 0, 7):
+            with self.subTest(hour=hour):
+                result = decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, hour, 0))
+                self.assertEqual(result.reason, NIGHT_DENY_REASON)
+        self.assertIsNone(decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, 8, 0)))
+        self.assertIsNone(decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, 21, 59)))
+
+    def test_workers_get_no_glass(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for seat in (DEV, "dev-leader@dotfiles", "lead-builder@dotfiles", "dev-lead@x@y", "dev-lead"):
+            with self.subTest(seat):
+                result = decide(seat, *bash(GLASS), now=day)
+                self.assertEqual(result.permission, "deny")
+                self.assertEqual(result.reason, CHIME_DENY_REASON)
+
+    def test_operator_unchanged_at_any_hour(self):
+        for hour in (3, 12, 23):
+            with self.subTest(hour=hour):
+                self.assertIsNone(decide(OP, *bash(HERO), now=datetime(2026, 12, 23, hour, 0)))
+                self.assertIsNone(decide(OP, *PUSH, now=datetime(2026, 12, 23, hour, 0)))
 
     def test_plain_sessions_may_chime(self):
         self.assertIsNone(decide(PLAIN, *bash(HERO)))
