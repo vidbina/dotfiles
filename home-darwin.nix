@@ -5,6 +5,7 @@
   imports = [
     ./vim.nix
     ./emacs/hm.nix
+    ./openrig/rigfit/default.nix
   ];
 
   home.stateVersion = "23.05";

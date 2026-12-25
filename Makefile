@@ -55,7 +55,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit
 
 .PHONY: test
 test:
