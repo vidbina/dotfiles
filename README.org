@@ -1784,6 +1784,34 @@ fresh token in the same file.
    gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
    #+end_src
 
+Also keep the required checks tied to the GitHub Actions app. Agents hold your
+gh token and could post a commit status named =validate=; a check tied to the
+app ignores statuses from anyone else. It is set that way today (=app_id=
+15368 for both checks); confirm it before step 5:
+
+#+begin_src sh :tangle no
+gh api repos/vidbina/dotfiles/branches/main/protection --jq '.required_status_checks.checks'
+#+end_src
+
+Every entry should show ="app_id": 15368=. If one shows =null= or another id,
+re-add that check with GitHub Actions as its source (Settings → Branches →
+main → required status checks).
+
+*pf is turned on for the whole host.* macOS ships with pf off; the
+=pf-github-runner= daemon runs =pfctl -E= at boot, which enables pf for every
+interface and process, not just the runner. Only this anchor's rule and
+Apple's own anchors are loaded, so nothing else is blocked, but pf now stays
+on. To undo it, remove =./github-runner.nix= from =machines.nix= (or the
+daemon and anchor from it) and switch, then:
+
+#+begin_src sh :tangle no
+sudo pfctl -a com.apple/dotfiles-github-runner -F rules
+sudo pfctl -d
+#+end_src
+
+=pfctl -d= turns pf off for every user of it; skip it if something else on
+the host relies on pf.
+
 Kill switch: =gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles= sends
 every later run back to hosted macOS, with no switch or merge needed. A PR whose
 local =validate= is already queued needs a new event to get a hosted run: push
