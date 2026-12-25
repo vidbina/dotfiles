@@ -10,11 +10,21 @@ set -u
 guard="$(dirname "$0")/job-started.sh"
 failures=0
 openssl_bin="$(command -v openssl)" || { echo "openssl is needed"; exit 1; }
+jq_bin="$(command -v jq)" || { echo "jq is needed"; exit 1; }
 
 t="$(mktemp -d)"
 trap 'rm -rf "$t"' EXIT
 
-printf '{"repository": {"full_name": "vidbina/dotfiles"}}\n' > "$t/own.json"
+# The owner's push: a hostile head-commit subject (quotes, a newline, shell
+# and terminal characters) and five changed files, two of them repeated.
+cat > "$t/own.json" <<'EOF'
+{"repository": {"full_name": "vidbina/dotfiles"},
+ "head_commit": {"message": "fix: it's \"done\" $(rm -rf ~) `x` \u001b[31m\nsecond line"},
+ "commits": [
+   {"added": ["a.txt"], "removed": [], "modified": ["README.org"]},
+   {"added": ["b c.txt"], "removed": ["old.nix"], "modified": ["README.org", "a.txt", "z.sh"]}
+ ]}
+EOF
 printf '{"repository": {"full_name": "someone/dotfiles"}}\n' > "$t/fork.json"
 
 for name in good other; do
@@ -46,7 +56,7 @@ EOF
 chmod +x "$t/broker" "$t/timeout"
 
 approval="APPROVAL_CLIENT=$t/broker APPROVAL_SOCKET=$t/sock APPROVAL_PUBKEY=$t/good.pub
-  OPENSSL=$openssl_bin TIMEOUT=$t/timeout APPROVAL_WAIT=2 STUB_DIR=$t"
+  OPENSSL=$openssl_bin TIMEOUT=$t/timeout JQ=$jq_bin APPROVAL_WAIT=2 STUB_DIR=$t"
 job="GITHUB_REF=refs/heads/main GITHUB_SHA=2b94976fdf27feba91965cb959d34cf5df40440b"
 own="GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$t/own.json $job"
 me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
@@ -93,5 +103,28 @@ check() {
   check refuse asked "forged answer: signed another job"   $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=other-job
   check refuse asked "forged answer: not a signature"      $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=garbage
 }
+
+# What the owner is shown is what gets signed: run the pressed case again and
+# read the message the stub received.
+# shellcheck disable=SC2086
+env -i PATH="$PATH" $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=approve \
+  bash -e "$guard" >/dev/null 2>&1
+shown() {
+  if grep -qxF "$1" "$t/message"; then
+    echo "ok   signed and shown: $1"
+  else
+    echo "FAIL not in the signed message: $1"
+    failures=$((failures + 1))
+  fi
+}
+shown "subject=fix: it?s ?done? ?(rm -rf ?) ?x? ??31m"
+shown "nfiles=5"
+shown "paths=README.org a.txt b?c.txt"
+if [ "$(grep -c '' "$t/message")" -eq 9 ]; then
+  echo "ok   the subject's second line is dropped"
+else
+  echo "FAIL the signed message is not 9 lines"
+  failures=$((failures + 1))
+fi
 
 [ "$failures" -eq 0 ] || { echo "$failures guard case(s) failed"; exit 1; }

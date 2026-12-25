@@ -31,6 +31,7 @@ let
     export APPROVAL_WAIT=300
     export OPENSSL=${pkgs.openssl}/bin/openssl
     export TIMEOUT=${pkgs.coreutils}/bin/timeout
+    export JQ=${pkgs.jq}/bin/jq
     exec ${pkgs.bash}/bin/bash -e ${jobStartedScript}
   '';
   jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"

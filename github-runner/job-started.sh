@@ -50,7 +50,7 @@ grep -q "\"full_name\": *\"$allowed_repo\"" "$event_path" ||
 # against the public key pinned in the repo. No press, no signature: refused.
 # The tool paths and the wait come from the nix-store wrapper around this
 # script, not from the job, and anything missing means refuse.
-for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}"; do
+for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}" "${JQ:-}"; do
   [ -n "$tool" ] && [ -x "$tool" ] || refuse "approval tooling is missing"
 done
 [ -n "${APPROVAL_SOCKET:-}" ] || refuse "no approval socket configured"
@@ -60,6 +60,22 @@ done
 work="$(mktemp -d)" || refuse "no temp dir"
 trap 'rm -rf "$work"' EXIT
 
+# What the owner sees besides the sha: the head commit's subject and the
+# changed files, from the push payload. They are cleaned to a strict
+# character set and capped, then signed with the rest, so the prompt shows
+# exactly what the signature covers. Long pushes may be cut short in the
+# payload, so the file count is a lower bound.
+subject="$("$JQ" -j '(.head_commit.message // "") | split("\n")[0]' "$event_path" |
+  LC_ALL=C tr -c 'A-Za-z0-9 ._,:;()/#@+=-' '?' | LC_ALL=C cut -c1-72)" ||
+  refuse "unreadable head commit in the event payload"
+changed='[.commits[]? | (.added // []) + (.removed // []) + (.modified // []) | .[]] | unique'
+nfiles="$("$JQ" -r "$changed | length" "$event_path")" ||
+  refuse "unreadable file list in the event payload"
+case "$nfiles" in '' | *[!0-9]*) refuse "unreadable file list in the event payload" ;; esac
+paths="$("$JQ" -r "$changed | .[:3] | .[]" "$event_path" |
+  LC_ALL=C tr -c 'A-Za-z0-9._/\n-' '?' | LC_ALL=C cut -c1-60 | paste -sd' ' -)" ||
+  refuse "unreadable file list in the event payload"
+
 nonce="$("$OPENSSL" rand -hex 16)" || refuse "no nonce"
 printf '%s\n' \
   "github-runner-approval-v1" \
@@ -67,7 +83,10 @@ printf '%s\n' \
   "repo=$repo" \
   "ref=${GITHUB_REF:-}" \
   "sha=${GITHUB_SHA:-}" \
-  "actor=$actor" > "$work/message"
+  "actor=$actor" \
+  "subject=$subject" \
+  "nfiles=$nfiles" \
+  "paths=$paths" > "$work/message"
 
 wait_seconds="${APPROVAL_WAIT:-300}"
 echo "runner guard: waiting up to ${wait_seconds}s for Touch ID on the Mac"

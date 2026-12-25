@@ -32,14 +32,19 @@ func fail(_ msg: String) -> Never {
 
 // The request is exactly the message to sign:
 //   github-runner-approval-v1\nnonce=..\nrepo=..\nref=..\nsha=..\nactor=..\n
+//   subject=..\nnfiles=..\npaths=..\n
 // Every field is checked against a strict pattern, so the prompt shows exactly
-// what gets signed.
+// what gets signed. subject, nfiles and paths come from the push payload and
+// are cleaned by the hook to the same character sets checked here.
 let fields: [(String, String)] = [
     ("nonce", "^[0-9a-f]{32}$"),
     ("repo", "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
     ("ref", "^refs/heads/[A-Za-z0-9._/-]{1,200}$"),
     ("sha", "^[0-9a-f]{40}$"),
     ("actor", "^[A-Za-z0-9-]{1,39}$"),
+    ("subject", "^[A-Za-z0-9 ._,:;()/#@+=?-]{0,72}$"),
+    ("nfiles", "^[0-9]{1,6}$"),
+    ("paths", "^([A-Za-z0-9._/?-]{1,60}( [A-Za-z0-9._/?-]{1,60}){0,2})?$"),
 ]
 
 func parse(_ message: String) -> [String: String]? {
@@ -106,8 +111,10 @@ func approve(_ message: String) -> String {
     context.touchIDAuthenticationAllowableReuseDuration = 0
     context.localizedFallbackTitle = ""
     let branch = v["ref"]!.replacingOccurrences(of: "refs/heads/", with: "")
+    let more = Int(v["nfiles"]!)! > 3 ? " and more" : ""
     context.localizedReason =
-        "run a CI job on this Mac: \(v["repo"]!) \(branch) at \(v["sha"]!.prefix(12)), pushed by \(v["actor"]!)"
+        "run a CI job on this Mac: \(v["repo"]!) \(branch) at \(v["sha"]!.prefix(12)), pushed by \(v["actor"]!). "
+        + "Head commit: \"\(v["subject"]!)\". \(v["nfiles"]!) files changed: \(v["paths"]!)\(more)"
     DispatchQueue.global().asyncAfter(deadline: .now() + promptTimeout) { context.invalidate() }
     do {
         let signature = try loadKey(context).signature(for: Data(message.utf8))

@@ -1904,7 +1904,7 @@ grep -q "\"full_name\": *\"$allowed_repo\"" "$event_path" ||
 # against the public key pinned in the repo. No press, no signature: refused.
 # The tool paths and the wait come from the nix-store wrapper around this
 # script, not from the job, and anything missing means refuse.
-for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}"; do
+for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}" "${JQ:-}"; do
   [ -n "$tool" ] && [ -x "$tool" ] || refuse "approval tooling is missing"
 done
 [ -n "${APPROVAL_SOCKET:-}" ] || refuse "no approval socket configured"
@@ -1914,6 +1914,22 @@ done
 work="$(mktemp -d)" || refuse "no temp dir"
 trap 'rm -rf "$work"' EXIT
 
+# What the owner sees besides the sha: the head commit's subject and the
+# changed files, from the push payload. They are cleaned to a strict
+# character set and capped, then signed with the rest, so the prompt shows
+# exactly what the signature covers. Long pushes may be cut short in the
+# payload, so the file count is a lower bound.
+subject="$("$JQ" -j '(.head_commit.message // "") | split("\n")[0]' "$event_path" |
+  LC_ALL=C tr -c 'A-Za-z0-9 ._,:;()/#@+=-' '?' | LC_ALL=C cut -c1-72)" ||
+  refuse "unreadable head commit in the event payload"
+changed='[.commits[]? | (.added // []) + (.removed // []) + (.modified // []) | .[]] | unique'
+nfiles="$("$JQ" -r "$changed | length" "$event_path")" ||
+  refuse "unreadable file list in the event payload"
+case "$nfiles" in '' | *[!0-9]*) refuse "unreadable file list in the event payload" ;; esac
+paths="$("$JQ" -r "$changed | .[:3] | .[]" "$event_path" |
+  LC_ALL=C tr -c 'A-Za-z0-9._/\n-' '?' | LC_ALL=C cut -c1-60 | paste -sd' ' -)" ||
+  refuse "unreadable file list in the event payload"
+
 nonce="$("$OPENSSL" rand -hex 16)" || refuse "no nonce"
 printf '%s\n' \
   "github-runner-approval-v1" \
@@ -1921,7 +1937,10 @@ printf '%s\n' \
   "repo=$repo" \
   "ref=${GITHUB_REF:-}" \
   "sha=${GITHUB_SHA:-}" \
-  "actor=$actor" > "$work/message"
+  "actor=$actor" \
+  "subject=$subject" \
+  "nfiles=$nfiles" \
+  "paths=$paths" > "$work/message"
 
 wait_seconds="${APPROVAL_WAIT:-300}"
 echo "runner guard: waiting up to ${wait_seconds}s for Touch ID on the Mac"
@@ -1981,11 +2000,21 @@ set -u
 guard="$(dirname "$0")/job-started.sh"
 failures=0
 openssl_bin="$(command -v openssl)" || { echo "openssl is needed"; exit 1; }
+jq_bin="$(command -v jq)" || { echo "jq is needed"; exit 1; }
 
 t="$(mktemp -d)"
 trap 'rm -rf "$t"' EXIT
 
-printf '{"repository": {"full_name": "vidbina/dotfiles"}}\n' > "$t/own.json"
+# The owner's push: a hostile head-commit subject (quotes, a newline, shell
+# and terminal characters) and five changed files, two of them repeated.
+cat > "$t/own.json" <<'EOF'
+{"repository": {"full_name": "vidbina/dotfiles"},
+ "head_commit": {"message": "fix: it's \"done\" $(rm -rf ~) `x` \u001b[31m\nsecond line"},
+ "commits": [
+   {"added": ["a.txt"], "removed": [], "modified": ["README.org"]},
+   {"added": ["b c.txt"], "removed": ["old.nix"], "modified": ["README.org", "a.txt", "z.sh"]}
+ ]}
+EOF
 printf '{"repository": {"full_name": "someone/dotfiles"}}\n' > "$t/fork.json"
 
 for name in good other; do
@@ -2017,7 +2046,7 @@ EOF
 chmod +x "$t/broker" "$t/timeout"
 
 approval="APPROVAL_CLIENT=$t/broker APPROVAL_SOCKET=$t/sock APPROVAL_PUBKEY=$t/good.pub
-  OPENSSL=$openssl_bin TIMEOUT=$t/timeout APPROVAL_WAIT=2 STUB_DIR=$t"
+  OPENSSL=$openssl_bin TIMEOUT=$t/timeout JQ=$jq_bin APPROVAL_WAIT=2 STUB_DIR=$t"
 job="GITHUB_REF=refs/heads/main GITHUB_SHA=2b94976fdf27feba91965cb959d34cf5df40440b"
 own="GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$t/own.json $job"
 me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
@@ -2065,6 +2094,29 @@ check() {
   check refuse asked "forged answer: not a signature"      $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=garbage
 }
 
+# What the owner is shown is what gets signed: run the pressed case again and
+# read the message the stub received.
+# shellcheck disable=SC2086
+env -i PATH="$PATH" $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=approve \
+  bash -e "$guard" >/dev/null 2>&1
+shown() {
+  if grep -qxF "$1" "$t/message"; then
+    echo "ok   signed and shown: $1"
+  else
+    echo "FAIL not in the signed message: $1"
+    failures=$((failures + 1))
+  fi
+}
+shown "subject=fix: it?s ?done? ?(rm -rf ?) ?x? ??31m"
+shown "nfiles=5"
+shown "paths=README.org a.txt b?c.txt"
+if [ "$(grep -c '' "$t/message")" -eq 9 ]; then
+  echo "ok   the subject's second line is dropped"
+else
+  echo "FAIL the signed message is not 9 lines"
+  failures=$((failures + 1))
+fi
+
 [ "$failures" -eq 0 ] || { echo "$failures guard case(s) failed"; exit 1; }
 #+end_src
 
@@ -2092,6 +2144,19 @@ approve it on the Mac with Touch ID. Nothing agentic can stand in for that:
 - The pinned public key is in the repo and in the nix store, so replacing it
   takes a PR the owner merges and a switch with the owner's Touch ID. A job, or
   an agent, can't swap it.
+- The prompt also shows the head commit's subject, how many files the push
+  changed, and the first three paths, all taken from the push payload. The
+  hook cleans them to a small character set and caps their length, and they
+  are signed with the rest, so what the prompt shows is what the signature
+  covers. Long pushes may be cut short in the payload, so treat the count as a
+  lower bound.
+- *A press approves whatever is at that commit*, including commits an agent
+  pushed as the owner. The gate proves you were at the Mac and said yes. It
+  doesn't prove you read the diff. Read it on GitHub before pressing if you
+  didn't push it yourself.
+- The broker answers one job at a time. A second job waits behind an open
+  prompt, which is fine because the prompt closes (4 minutes) before the
+  hook gives up (5).
 - An ignored prompt is cancelled after 4 minutes and the hook gives up after
   5, so the job fails rather than hanging. That PR then has no passing
   =validate=; the fallback is the kill switch (delete =LOCAL_RUNNER=) and a new
@@ -2136,14 +2201,19 @@ func fail(_ msg: String) -> Never {
 
 // The request is exactly the message to sign:
 //   github-runner-approval-v1\nnonce=..\nrepo=..\nref=..\nsha=..\nactor=..\n
+//   subject=..\nnfiles=..\npaths=..\n
 // Every field is checked against a strict pattern, so the prompt shows exactly
-// what gets signed.
+// what gets signed. subject, nfiles and paths come from the push payload and
+// are cleaned by the hook to the same character sets checked here.
 let fields: [(String, String)] = [
     ("nonce", "^[0-9a-f]{32}$"),
     ("repo", "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
     ("ref", "^refs/heads/[A-Za-z0-9._/-]{1,200}$"),
     ("sha", "^[0-9a-f]{40}$"),
     ("actor", "^[A-Za-z0-9-]{1,39}$"),
+    ("subject", "^[A-Za-z0-9 ._,:;()/#@+=?-]{0,72}$"),
+    ("nfiles", "^[0-9]{1,6}$"),
+    ("paths", "^([A-Za-z0-9._/?-]{1,60}( [A-Za-z0-9._/?-]{1,60}){0,2})?$"),
 ]
 
 func parse(_ message: String) -> [String: String]? {
@@ -2210,8 +2280,10 @@ func approve(_ message: String) -> String {
     context.touchIDAuthenticationAllowableReuseDuration = 0
     context.localizedFallbackTitle = ""
     let branch = v["ref"]!.replacingOccurrences(of: "refs/heads/", with: "")
+    let more = Int(v["nfiles"]!)! > 3 ? " and more" : ""
     context.localizedReason =
-        "run a CI job on this Mac: \(v["repo"]!) \(branch) at \(v["sha"]!.prefix(12)), pushed by \(v["actor"]!)"
+        "run a CI job on this Mac: \(v["repo"]!) \(branch) at \(v["sha"]!.prefix(12)), pushed by \(v["actor"]!). "
+        + "Head commit: \"\(v["subject"]!)\". \(v["nfiles"]!) files changed: \(v["paths"]!)\(more)"
     DispatchQueue.global().asyncAfter(deadline: .now() + promptTimeout) { context.invalidate() }
     do {
         let signature = try loadKey(context).signature(for: Data(message.utf8))
@@ -2382,6 +2454,7 @@ let
     export APPROVAL_WAIT=300
     export OPENSSL=${pkgs.openssl}/bin/openssl
     export TIMEOUT=${pkgs.coreutils}/bin/timeout
+    export JQ=${pkgs.jq}/bin/jq
     exec ${pkgs.bash}/bin/bash -e ${jobStartedScript}
   '';
   jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
