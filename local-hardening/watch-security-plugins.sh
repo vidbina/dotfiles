@@ -17,7 +17,7 @@ for entry in "$dir"/* "$dir"/.[!.]*; do
   name="$(basename "$entry")"
   grep -qxF -- "$name" "$seen" && continue
   if "$rig" queue create \
-      --source security-plugin-watch@external \
+      --source security-watch@dotfiles \
       --destination operator-agent@kernel \
       --priority urgent \
       --tags security,vid-857 \

@@ -1685,13 +1685,18 @@ and =~/.openrig='s mode are in the [[*rigwake][rigwake]] and
   the folder is absent, is a symlink or belongs to someone else. It leaves a
   window each time the app recreates the folder (after a reboot or a service
   restart): from the =mkdir= until launchd fires, usually under a second, up to
-  about 10 s (launchd's throttle). It doesn't stop root.
+  about 10 s (launchd's throttle). It doesn't stop root. Watching =/private/tmp=
+  makes it fire on any change there, at most once per throttle window; each run
+  is one =stat= and exits, so that's cheap.
 - *A watch on the SecurityAgent plugin folder.* =/Library/Security/SecurityAgentPlugins=
   is empty today. The Codex lock-screen plugin
   (=CodexComputerUseAuthorizationPlugin.bundle=) is what would turn the socket
   into a screen-unlock path, so a user agent watches the folder and files one
-  queue row to =operator-agent@kernel= per new entry. If VID-859's daily
-  listener diff lands, this check can move there.
+  queue row to =operator-agent@kernel= per new entry, from
+  =security-watch@dotfiles=. VID-859's scheduled checks (#194) also flag this
+  folder once a day, so a new bundle yields two rows: this one within seconds,
+  and the daily one as a standing reminder until it's dealt with. That's
+  intended; if it gets noisy, drop this agent in favour of the daily check.
 
 #+begin_src conf :tangle local-hardening/pf-openrig.conf :mkdirp yes
 # Tangled from README.org
@@ -1737,7 +1742,7 @@ for entry in "$dir"/* "$dir"/.[!.]*; do
   name="$(basename "$entry")"
   grep -qxF -- "$name" "$seen" && continue
   if "$rig" queue create \
-      --source security-plugin-watch@external \
+      --source security-watch@dotfiles \
       --destination operator-agent@kernel \
       --priority urgent \
       --tags security,vid-857 \
@@ -1862,6 +1867,7 @@ mkdir "$plugins/CodexComputerUseAuthorizationPlugin.bundle"
 run_watch
 expect "watch: a new bundle files one row" "$(wc -l < "$calls" | tr -d ' ')" 1
 grep -q -- "--destination operator-agent@kernel" "$calls" && ok "watch: row goes to operator-agent@kernel" || fail "watch: row goes to operator-agent@kernel"
+grep -q -- "--source security-watch@dotfiles" "$calls" && ok "watch: row comes from security-watch@dotfiles" || fail "watch: row comes from security-watch@dotfiles"
 run_watch
 expect "watch: the same bundle isn't filed twice" "$(wc -l < "$calls" | tr -d ' ')" 1
 mkdir "$plugins/Other.bundle"
@@ -7078,7 +7084,7 @@ The daemon starts with a clean environment, so it doesn't inherit whatever termi
 
 The daemon also gets ([[https://linear.app/asabina/issue/VID-857][VID-857]]):
 
-- =OPENRIG_COMPACTION_OUT_ROOT= set to =~/.openrig/private/compaction-restore=, so seats write their compaction packets (reconstructed transcripts) inside the 700 =~/.openrig/private= instead of a shared =/tmp= folder. Seats pick it up when the daemon starts them, so after the next full =rignap=/=rigwake=.
+- =OPENRIG_COMPACTION_OUT_ROOT= set to =~/.openrig/private/compaction-restore=, so seats write their compaction packets (reconstructed transcripts) inside the 700 =~/.openrig/private= instead of a shared =/tmp= folder. OpenRig starts each seat's pane with a clean environment and copies in only the names in tmux's =update-environment=, so [[file:tmux.conf]] lists this one; seats then get it when the daemon starts them, after the next full =rignap=/=rigwake= (and once the tmux server has the new config). The daemon itself never passes its credentials on to tmux or seats (OpenRig's =adapters/tmux-credential-env.js=), so the tokens stay in the daemon.
 - Both bearer tokens, =OPENRIG_TERMINAL_BEARER_TOKEN= and =OPENRIG_AUTH_BEARER_TOKEN=, with the same value, read from =~/.openrig/terminal-token=. The token is per machine: if the file is missing, =rigwake= mints one (=umask 077=, =openssl rand -hex 32=). It is used only if the file is a regular file owned by you with mode 600. Otherwise the daemon starts without tokens and =rigwake= says so in one line. The value is never printed, never on a command line (it is exported inside the subshell, not passed as ~VAR=value~ arguments, which =ps= would show to every account) and never in the nix store. Every seat's =rig= CLI reads the same file by itself, so seats need no relaunch.
 
 Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With everything already up it changes nothing: it starts nothing and opens no viewers.

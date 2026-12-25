@@ -79,6 +79,7 @@ mkdir "$plugins/CodexComputerUseAuthorizationPlugin.bundle"
 run_watch
 expect "watch: a new bundle files one row" "$(wc -l < "$calls" | tr -d ' ')" 1
 grep -q -- "--destination operator-agent@kernel" "$calls" && ok "watch: row goes to operator-agent@kernel" || fail "watch: row goes to operator-agent@kernel"
+grep -q -- "--source security-watch@dotfiles" "$calls" && ok "watch: row comes from security-watch@dotfiles" || fail "watch: row comes from security-watch@dotfiles"
 run_watch
 expect "watch: the same bundle isn't filed twice" "$(wc -l < "$calls" | tr -d ' ')" 1
 mkdir "$plugins/Other.bundle"
