@@ -6,24 +6,25 @@ name: Literate Config
 # "Success" to branch protection, so the required check is still satisfied.
 # See AGENTS.md "CI workflows and branch protection".
 #
-# validate runs on the self-hosted runner on berlin26-m5pro (VID-855) while
-# the repo variable LOCAL_RUNNER is "on": for pushes to main and for PRs from
-# this repo. A PR carrying the run-hosted label, a fork PR, and every run
-# while LOCAL_RUNNER is unset use GitHub-hosted macOS instead. Adding or
-# removing the label is a pull_request event, so its validate counts for the
-# required check; a workflow_dispatch run would not.
+# Self-hosted runner on berlin26-m5pro (VID-855): while the repo variable
+# LOCAL_RUNNER is "on", validate runs there for every push to a branch of this
+# repo, and a same-repo PR takes its validate check from the push run on its
+# head commit. pull_request runs never use the self-hosted runner, so fork PRs
+# and every run while LOCAL_RUNNER is unset use GitHub-hosted macOS. A hook on
+# the runner also refuses any job that isn't the owner's own push.
 #
-# Kill switch: `gh variable delete LOCAL_RUNNER` sends every run to hosted.
+# Exactly one run per commit may carry the job name "validate", the required
+# check; otherwise a hosted and a local run race and the newest one wins. The
+# run that isn't meant to report is renamed and skipped (see validate below).
+#
+# Kill switch: `gh variable delete LOCAL_RUNNER` sends every later run to
+# hosted; push to an open PR (or close and reopen it) to get its hosted run.
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
   pull_request:
-    # labeled/unlabeled let adding or removing run-hosted start a new run.
-    # Every label event runs validate. Never make validate skip on label
-    # events: a skipped job reports Success, and the newest run on the commit
-    # is the one branch protection judges.
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened]
 
 # Cancel in-progress runs for the same branch when a new push arrives.
 concurrency:
@@ -38,6 +39,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # On a push to a feature branch, paths-filter compares against the
+      # merge-base with the default branch (its default `base`), so a later
+      # docs-only push still sees the branch's earlier literate changes.
       - uses: dorny/paths-filter@v3
         id: filter
         with:
@@ -51,18 +55,39 @@ jobs:
 
   validate:
     needs: changes
-    if: needs.changes.outputs.literate == 'true'
-    # Self-hosted when LOCAL_RUNNER is "on" and the run is a push to main or a
-    # PR from this repo without the run-hosted label; hosted macOS otherwise.
-    # The same-repo check keeps fork PRs on hosted macOS. It is not the real
-    # gate, because a fork can edit this file; that gate is the repo's fork-PR
-    # approval for all outside contributors (README.org, "Owner steps").
+    # The run that reports "validate" for a commit:
+    # - LOCAL_RUNNER on: the push run (local). A same-repo pull_request run is
+    #   renamed and skipped.
+    # - LOCAL_RUNNER off: the pull_request run (hosted), and pushes to main. A
+    #   push to any other branch is renamed and skipped.
+    # Fork PRs have no push run here, so their pull_request run always reports.
+    name: >-
+      ${{ (vars.LOCAL_RUNNER == 'on'
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      && 'validate (local runner, on push)'
+      || (vars.LOCAL_RUNNER != 'on'
+      && github.event_name == 'push'
+      && github.ref != 'refs/heads/main')
+      && 'validate (hosted, on the PR)'
+      || 'validate' }}
+    if: >-
+      needs.changes.outputs.literate == 'true'
+      && !(vars.LOCAL_RUNNER == 'on'
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      && !(vars.LOCAL_RUNNER != 'on'
+      && github.event_name == 'push'
+      && github.ref != 'refs/heads/main')
+    # Self-hosted only for pushes while LOCAL_RUNNER is "on". A push event
+    # always comes from this repo, which takes write access. A fork could
+    # still edit this file to target the runner, which is why fork-PR
+    # approval is required for all outside contributors and the runner's hook
+    # refuses pull_request jobs (README.org, "Self-hosted GitHub Actions
+    # runner").
     runs-on: >-
       ${{ vars.LOCAL_RUNNER == 'on'
-      && (github.event_name == 'push'
-      || (github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository
-      && !contains(github.event.pull_request.labels.*.name, 'run-hosted')))
+      && github.event_name == 'push'
       && fromJSON('["self-hosted","macOS","ARM64","self-hosted-macos"]')
       || 'macos-latest' }}
     steps:

@@ -154,8 +154,15 @@ validate:
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity validate
+check-config: tangle verify-parity test-runner-guard validate
 	@echo "✅ All checks passed"
+
+# Red-case test for the self-hosted runner's pre-job guard (VID-855): faked
+# job environments, no live run. Non-owner events must be refused.
+.PHONY: test-runner-guard
+test-runner-guard:
+	@echo "🛡️  Testing the runner guard..."
+	@bash github-runner/test-job-started.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
@@ -1636,30 +1643,73 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
 GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
 =validate= check then gets cancelled before it runs. berlin26-m5pro therefore
 carries a self-hosted runner for this repo, and it is the default (VID-855).
-While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
-pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
-fork PR, and every run while the variable is unset use hosted macOS instead;
-see AGENTS.md "CI workflows and branch protection".
+While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for every
+push to a branch of this repo, and a PR from this repo takes its =validate=
+check from the push run on its head commit. =pull_request= runs never use this
+runner, so fork PRs and every run while the variable is unset use hosted
+macOS; see AGENTS.md "CI workflows and branch protection".
+
+Only the owner's work runs here, and third-party PRs never do, with no
+override. That is enforced twice: the workflow sends only =push= events to the
+runner (pushing needs write access to the repo), and a hook on the Mac refuses
+any job that isn't a =push= to vidbina/dotfiles by =vidbina=, even if a
+workflow targets the runner directly. Third-party PRs always run on hosted
+macOS. The repo's fork-PR approval setting (all outside contributors) is not
+the Mac's gate; it only keeps unreviewed fork workflows from spending hosted
+minutes.
+
+*Status: stage 1 of 2.* This stage has the push-only trigger, the hook's
+refusals, the pf rule and the cleanup after each job. Stage 2 (VID-855) adds a
+Touch ID approval on the Mac for every local job, signed by a Secure Enclave
+key the hook verifies, and a file sandbox. *Keep =LOCAL_RUNNER= off until
+stage 2 is merged and proven.*
 
 The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
-queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
-sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
-for a runner.
+queue until it wakes. Deleting the variable (the kill switch below) and pushing
+to the PR again sends its =validate= to hosted macOS. GitHub cancels a job that
+waits more than 24 hours for a runner.
+
+Branch protection doesn't require branches to be up to date, so a push run
+tests the branch head as pushed, not the head merged with main the way a
+=pull_request= run does. Turning on "Require branches to be up to date" would
+close that gap; it is a branch-protection setting, so it is the owner's call.
 
 The runner comes from nix-darwin's =services.github-runners= module:
 
 - It is registered to vidbina/dotfiles only, with the extra label
   =self-hosted-macos= on top of the default =self-hosted=, =macOS= and =ARM64=.
 - It runs as the dedicated =_github-runner= user and group, which nix-darwin
-  creates (uid/gid 533) because =user= and =group= are left =null=. PR code can
-  reach that user's files, the shared nix store and the network. It cannot
-  reach the owner's home, keys, tokens or checkouts.
-- It is not ephemeral, so state persists between jobs. The work directory
-  (=/private/var/lib/github-runners/_work/dotfiles=) is only wiped when the
-  service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
-  keeps its registration. Everything =_github-runner= can write is what one job
-  can leave behind for the next.
+  creates (uid/gid 533) because =user= and =group= are left =null=. A job can
+  reach that user's files, the shared nix store and the internet. It cannot
+  enter the owner's home: =/Users/vidbina= is 750 and =_github-runner= is not
+  in =staff=.
+- A pf rule blocks every TCP and UDP connection =_github-runner= makes on
+  loopback. Local services such as the OpenRig daemon (127.0.0.1:7433, which
+  can type into agent seats), syncthing and ollama listen there, and some of
+  them check no token for local callers. Unix sockets are not covered by pf.
+- Before each job, a hook from the nix store refuses the job unless it is a
+  =push= to vidbina/dotfiles (checked in both =GITHUB_REPOSITORY= and the
+  event payload) whose actor and triggering actor are both =vidbina=. A hook
+  that exits non-zero stops the job before any step runs. Jobs can't edit the
+  hook, because the store is read-only.
+- It is not ephemeral, so state persists between jobs. After each job a second
+  hook empties the job's workspace and =RUNNER_TEMP=; the service also empties
+  the work directory (=/private/var/lib/github-runners/_work/dotfiles=) when it
+  starts. The runner's state (=/var/lib/github-runners/dotfiles=, which is also
+  the runner user's =HOME=) keeps its registration and is never wiped. A job
+  that passed the hook can still write there and affect later jobs; a VM per
+  job would close that.
 - It only picks up jobs while berlin26-m5pro is awake, one at a time.
+
+What pf doesn't stop is reading world-readable files. Seat transcripts under
+=/private/tmp/claude-compaction-restore= are world-readable today, and a
+socket in =/private/tmp= is world-writable. Those live in OpenRig and the OS,
+outside this repo. The owner chooses between a =sandbox-exec= profile for the
+runner that denies =/private/tmp= outside its own directory, making the
+restore directory 700 on the OpenRig side, or a VM runner per job. OpenRig's
+daemon tokens are likewise an OpenRig setting; they would be a nice extra, but
+the daemon checks no token on loopback for several endpoints by design, so the
+pf rule is the fix.
 
 The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
 is outside every checkout, in the runner user's home. Only the owner writes it,
@@ -1683,8 +1733,10 @@ fresh token in the same file.
    #+end_src
 
    The second command must print ="approval_policy":"all_external_contributors"=.
-2. Switch (=make nix-darwin-switch=). This creates =_github-runner= and the
-   runner's directories, so the token can't be written before this step.
+   (Set on 2026-12-25 on the owner's word; re-check it before registering.)
+2. Switch (=make nix-darwin-switch=). This creates =_github-runner=, the
+   runner's directories, the job hooks and the pf anchor, so the token can't
+   be written before this step.
    Until step 3 the runner's launchd daemon fails to read the missing token
    file and exits. Because the module sets =KeepAlive.Crashed = false=,
    launchd restarts it after every non-crash exit, at most once every 30
@@ -1693,7 +1745,19 @@ fresh token in the same file.
    and is harmless, and it stops once the token exists. Do step 3 right after
    the switch.
 3. Write the registration token from your own shell, never from an agent
-   session. The file must be readable by =_github-runner= only:
+   session. First prove the sandbox, right after the switch. Each of these
+   must fail; if one succeeds, stop and don't write the token:
+
+   #+begin_src sh :tangle no
+   sudo -u _github-runner ls /Users/vidbina
+   sudo -u _github-runner nc -z -w 2 127.0.0.1 7433
+   sudo -u _github-runner nc -z -w 2 ::1 7433
+   #+end_src
+
+   (The hook's refusals are proven in CI: =make test-runner-guard= runs inside
+   =make check-config=.)
+
+   Then write the token. The file must be readable by =_github-runner= only:
 
    #+begin_src sh :tangle no
    gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
@@ -1711,28 +1775,168 @@ fresh token in the same file.
 
    It should print the runner as =online busy=false= (Settings → Actions →
    Runners shows it as Idle).
-5. Create the label that sends one PR's =validate= back to hosted macOS:
-
-   #+begin_src sh :tangle no
-   gh label create run-hosted --repo vidbina/dotfiles --color 5319e7 --description "Run validate on GitHub-hosted macOS instead of the local runner (VID-855)"
-   #+end_src
-6. Turn the local runner on. Until this step, every run stays on hosted macOS:
+5. *Only after stage 2 (Touch ID approval and file sandbox) is merged and its
+   proofs pass*, including that =_github-runner= can't read
+   =/private/tmp/claude-compaction-restore=, turn the local runner on. Until
+   this step, every run stays on hosted macOS:
 
    #+begin_src sh :tangle no
    gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
    #+end_src
 
 Kill switch: =gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles= sends
-every run back to hosted macOS, with no switch or merge needed.
+every later run back to hosted macOS, with no switch or merge needed. A PR whose
+local =validate= is already queued needs a new event to get a hosted run: push
+to it, or close and reopen it, and cancel the queued push run.
+
+The hooks and the pf rule:
+
+#+begin_src sh :tangle github-runner/job-started.sh :mkdirp yes :tangle-mode (identity #o755)
+#!/usr/bin/env bash
+# Tangled from README.org
+# Runs before every job on the self-hosted runner (VID-855). A non-zero exit
+# stops the job before any step runs. Only the owner's own pushes to
+# vidbina/dotfiles may run here. Every other event (pull_request,
+# pull_request_target, workflow_dispatch, ...) is refused outright, with no
+# override, even if a workflow targets this runner directly. These checks run
+# before anything else, so a refused job never reaches an approval prompt.
+set -u
+
+allowed_repo="vidbina/dotfiles"
+allowed_actor="vidbina"
+
+refuse() {
+  echo "runner guard: refusing this job: $1" >&2
+  exit 1
+}
+
+repo="${GITHUB_REPOSITORY:-}"
+event="${GITHUB_EVENT_NAME:-}"
+actor="${GITHUB_ACTOR:-}"
+triggering_actor="${GITHUB_TRIGGERING_ACTOR:-}"
+event_path="${GITHUB_EVENT_PATH:-}"
+
+[ "$repo" = "$allowed_repo" ] ||
+  refuse "repository '$repo' is not $allowed_repo"
+
+[ "$event" = "push" ] ||
+  refuse "event '$event' is not push"
+
+# The pushed repository, from the event payload itself, must be this repo too.
+# A push can only come from this repo, so this is a second check on the same
+# fact, read from a different source than GITHUB_REPOSITORY.
+[ -n "$event_path" ] && [ -r "$event_path" ] ||
+  refuse "no readable event payload"
+grep -q "\"full_name\": *\"$allowed_repo\"" "$event_path" ||
+  refuse "event payload does not name $allowed_repo"
+
+[ "$actor" = "$allowed_actor" ] ||
+  refuse "actor '$actor' is not $allowed_actor"
+
+# A re-run keeps the original actor but records who re-ran it here.
+[ "$triggering_actor" = "$allowed_actor" ] ||
+  refuse "triggering actor '$triggering_actor' is not $allowed_actor"
+
+echo "runner guard: allowed $event to $repo by $actor"
+#+end_src
+
+#+begin_src sh :tangle github-runner/job-completed.sh :mkdirp yes :tangle-mode (identity #o755)
+#!/usr/bin/env bash
+# Tangled from README.org
+# Runs after every job on the self-hosted runner (VID-855). The runner is not
+# ephemeral, so empty what the job left in its workspace and temp directory.
+# Only paths inside the runner's work directory are touched; the runner's
+# state directory (its HOME, holding its registration) is never wiped.
+set -u
+
+work_root="/private/var/lib/github-runners/_work/dotfiles"
+
+empty_dir() {
+  case "$1" in
+    "$work_root"/?*) [ -d "$1" ] && find "$1" -mindepth 1 -delete ;;
+    *) echo "runner cleanup: skipping '$1', not under $work_root" >&2 ;;
+  esac
+}
+
+empty_dir "${GITHUB_WORKSPACE:-}"
+empty_dir "${RUNNER_TEMP:-}"
+exit 0
+#+end_src
+
+A red-case test feeds the guard faked environments, so its refusals are
+proven without a live job. It runs as part of =make check-config=:
+
+#+begin_src sh :tangle github-runner/test-job-started.sh :mkdirp yes :tangle-mode (identity #o755)
+#!/usr/bin/env bash
+# Tangled from README.org
+# Red-case test for github-runner/job-started.sh (VID-855).
+set -u
+guard="$(dirname "$0")/job-started.sh"
+failures=0
+
+check() {
+  expected="$1"; shift
+  label="$1"; shift
+  if env -i PATH="$PATH" "$@" bash -e "$guard" >/dev/null 2>&1; then
+    got=allow
+  else
+    got=refuse
+  fi
+  if [ "$got" = "$expected" ]; then
+    echo "ok   $expected: $label"
+  else
+    echo "FAIL expected $expected, got $got: $label"
+    failures=$((failures + 1))
+  fi
+}
+
+payloads="$(mktemp -d)"
+trap 'rm -rf "$payloads"' EXIT
+printf '{"repository": {"full_name": "vidbina/dotfiles"}}\n' > "$payloads/own.json"
+printf '{"repository": {"full_name": "someone/dotfiles"}}\n' > "$payloads/fork.json"
+
+own="GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$payloads/own.json"
+me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
+
+# shellcheck disable=SC2086
+{
+  check allow  "owner push"              $own GITHUB_EVENT_NAME=push $me
+  check refuse "owner dispatch"          $own GITHUB_EVENT_NAME=workflow_dispatch $me
+  check refuse "pull_request (fork PR)"  $own GITHUB_EVENT_NAME=pull_request GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone
+  check refuse "owner's pull_request"    $own GITHUB_EVENT_NAME=pull_request $me
+  check refuse "pull_request_target"     $own GITHUB_EVENT_NAME=pull_request_target $me
+  check refuse "push by someone else"    $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone
+  check refuse "re-run by someone else"  $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=someone
+  check refuse "another repository"      GITHUB_REPOSITORY=someone/dotfiles GITHUB_EVENT_PATH=$payloads/own.json GITHUB_EVENT_NAME=push $me
+  check refuse "payload names a fork"    GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$payloads/fork.json GITHUB_EVENT_NAME=push $me
+  check refuse "no event payload"        GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_NAME=push $me
+  check refuse "empty environment"
+}
+
+[ "$failures" -eq 0 ] || { echo "$failures guard case(s) failed"; exit 1; }
+#+end_src
 
 #+begin_src nix :tangle github-runner.nix
 # Tangled from README.org
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# The default for validate while the repo variable LOCAL_RUNNER is "on"; the
-# run-hosted PR label falls back to hosted macOS. Fork-PR approval for all
-# outside contributors is a precondition (README.org, "Owner steps").
-{ ... }:
+# Runs validate for pushes to this repo while the repo variable LOCAL_RUNNER is
+# "on"; pull_request runs stay on hosted macOS. Only the owner's own pushes get
+# past the pre-job hook, and a pf rule keeps jobs off loopback. Fork-PR
+# approval for all outside contributors is a precondition (README.org,
+# "Owner steps").
+{ pkgs, ... }:
 
+let
+  # Store copies: root-owned and read-only, so a job can't edit them. The
+  # runner only runs hook files whose names end in .sh.
+  jobStarted = pkgs.writeScript "github-runner-job-started.sh"
+    (builtins.readFile ./github-runner/job-started.sh);
+  jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
+    (builtins.readFile ./github-runner/job-completed.sh);
+
+  pfAnchor = "com.apple/dotfiles-github-runner";
+  pfRulesFile = "/etc/pf.anchors/dotfiles-github-runner";
+in
 {
   services.github-runners.dotfiles = {
     enable = true;
@@ -1747,6 +1951,39 @@ every run back to hosted macOS, with no switch or merge needed.
     # _github-runner user and group, so jobs never run as the owner.
     user = null;
     group = null;
+
+    # The pre-job hook refuses everything but the owner's pushes; a non-zero
+    # exit stops the job before any step runs. The post-job hook empties the
+    # job's workspace and temp directory.
+    extraEnvironment = {
+      ACTIONS_RUNNER_HOOK_JOB_STARTED = "${jobStarted}";
+      ACTIONS_RUNNER_HOOK_JOB_COMPLETED = "${jobCompleted}";
+    };
+  };
+
+  # Block every TCP/UDP connection the runner user makes on loopback, where
+  # the OpenRig daemon and other local services listen without tokens for
+  # local callers. The main /etc/pf.conf evaluates every anchor under
+  # com.apple/*, so this anchor needs no change to it. pf does not cover unix
+  # sockets or file reads.
+  environment.etc."pf.anchors/dotfiles-github-runner".text = ''
+    block drop out quick on lo0 proto { tcp udp } all user _github-runner
+  '';
+
+  # Load the anchor and take a pf enable reference at boot and whenever the
+  # rules file changes. macOS loads /etc/pf.conf at boot but leaves pf off
+  # until something enables it (pfctl -E).
+  launchd.daemons.pf-github-runner = {
+    script = ''
+      /sbin/pfctl -a ${pfAnchor} -f ${pfRulesFile}
+      /sbin/pfctl -E
+    '';
+    serviceConfig = {
+      RunAtLoad = true;
+      WatchPaths = [ pfRulesFile ];
+      StandardErrorPath = "/var/log/pf-github-runner.log";
+      StandardOutPath = "/var/log/pf-github-runner.log";
+    };
   };
 }
 #+end_src

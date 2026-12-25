@@ -234,10 +234,10 @@ Some operations have no MCP equivalent and still require `Bash`:
 The repo uses **three workflow files**:
 
 - `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches, and is skipped otherwise (job-level `if:`), so doc-only PRs never wait for a macOS runner (VID-723)
-  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for pushes to main and same-repo PRs (VID-855; README.org "Self-hosted GitHub Actions runner"). Fork PRs, PRs with the `run-hosted` label, and every run while the variable is unset use GitHub-hosted `macos-latest`.
-  - The runner only works while berlin26-m5pro is awake. When a PR's `validate` sits queued because the Mac is asleep or off, and the owner says to fall back: `gh pr edit <N> --add-label run-hosted`. Adding (or removing) the label starts a new run.
-  - While the label is on a PR, later pushes also run hosted. Remove it to go back to local.
-  - The kill switch for all runs is the owner's: `gh variable delete LOCAL_RUNNER`. Agents don't set or delete the variable.
+  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for every push to a branch of this repo, and a same-repo PR takes its `validate` check from that push run on its head commit (VID-855; README.org "Self-hosted GitHub Actions runner"). `pull_request` runs never use the runner: fork PRs and every run while the variable is unset use GitHub-hosted `macos-latest`.
+  - Only one run per commit is named `validate`; the other is renamed (`validate (local runner, on push)` or `validate (hosted, on the PR)`) and skipped. Don't read a skipped renamed job as a missing check.
+  - The runner refuses every job that isn't a `push` to vidbina/dotfiles by `vidbina` (a pre-job hook), and it is blocked from loopback. Third-party PRs never run there. `LOCAL_RUNNER` stays off until the Touch ID approval (VID-855 stage 2) lands.
+  - The runner only works while berlin26-m5pro is awake. When a PR's `validate` sits queued because the Mac is asleep or off, tell the owner. The fallback is the owner's kill switch, `gh variable delete LOCAL_RUNNER`, followed by a new push to the PR. Agents don't set or delete the variable.
   - A manual `gh workflow run` (workflow_dispatch) does **not** satisfy the required check, so don't use it for this.
 - `.github/workflows/agent-scripts.yml` — runs on `agents/**`, `.github/workflows/**` changes (path-filtered)
 - `.github/workflows/lint-pr.yaml` — validates PR titles against the `type(scope): subject` convention via [`amannn/action-semantic-pull-request`](https://github.com/amannn/action-semantic-pull-request) (runs on all PRs)
