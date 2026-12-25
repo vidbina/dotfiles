@@ -1,5 +1,9 @@
-# Tangled from README.org
 # mSCP cis_lvl1 compliance script, generated from a pinned commit (VID-859).
+#
+# The script is generated, not vendored: mSCP's generate_guidance.py builds it
+# from the pinned baseline. The generator then tries to render the guide with
+# asciidoctor, which isn't there and isn't needed, so the build only checks
+# that the script came out.
 { stdenvNoCC, fetchFromGitHub, python3, which }:
 
 stdenvNoCC.mkDerivation {

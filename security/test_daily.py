@@ -1,0 +1,221 @@
+import contextlib
+import io
+import os
+import plistlib
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+import daily
+import listeners
+from testsupport import RIG_STUB, mode_of, sent_rows, write_stub
+
+TCP = """\
+COMMAND  PID USER FD TYPE DEVICE SIZE/OFF NODE NAME
+ControlCenter 1 me 9u IPv4 0x1 0t0 TCP *:7000 (LISTEN)
+postgres 2 me 7u IPv4 0x2 0t0 TCP 127.0.0.1:5432 (LISTEN)
+Chrome 3 me 20u IPv4 0x3 0t0 TCP *:51234 (LISTEN)
+"""
+UDP = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
+
+
+class Checks(unittest.TestCase):
+    def test_root_listener_file(self):
+        self.assertEqual(daily.root_listeners_check(True, 3600), "ok")
+        self.assertIn("older than 26h", daily.root_listeners_check(True, 27 * 3600))
+        self.assertIn("missing", daily.root_listeners_check(False, 0))
+
+    def test_firewall(self):
+        self.assertTrue(daily.firewall_check("/x", False, "").endswith("n/a (absent)"))
+        self.assertTrue(daily.firewall_check("/x", True, "The application /x is blocked").endswith(": ok"))
+        self.assertIn("FAIL", daily.firewall_check("/x", True, "The application /x is permitted"))
+        self.assertIn("FAIL", daily.firewall_check("/x", True, "The application /x is not blocked"))
+
+    def test_computer_use(self):
+        self.assertIn("FAIL", daily.computer_use_process_check(True))
+        self.assertTrue(daily.computer_use_process_check(False).endswith(": ok"))
+        self.assertIn("FAIL (/s present)", daily.computer_use_socket_check("/s", True))
+        self.assertTrue(daily.computer_use_socket_check("/s", False).endswith(": ok"))
+
+    def test_plugins(self):
+        self.assertTrue(daily.plugins_check(["DiskUnlock.bundle"]).endswith(": ok"))
+        self.assertEqual(
+            daily.plugins_check(["OpenAIAuth.bundle", "Disk.bundle", "cuaLogin.bundle"]),
+            "check security-agent-plugins: FAIL (OpenAIAuth.bundle cuaLogin.bundle)",
+        )
+
+    def test_chatgpt_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plist = Path(tmp) / "Info.plist"
+            self.assertEqual(daily.chatgpt_version(plist), "absent")
+            plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "1.2"}))
+            self.assertEqual(daily.chatgpt_version(plist), "1.2")
+            plist.write_text("not a plist")
+            self.assertEqual(daily.chatgpt_version(plist), "absent")
+
+
+class Report(unittest.TestCase):
+    OLD = ["tcp a loopback 1", "check x: ok"]
+
+    def test_baseline(self):
+        summary, body = daily.compose_report(None, ["tcp a all 1", "check x: FAIL (y)"], "host")
+        self.assertEqual(summary, "Security watch baseline recorded on host")
+        self.assertIn("check x: FAIL (y)", body)
+
+    def test_unchanged_is_silent(self):
+        self.assertIsNone(daily.compose_report(self.OLD, list(self.OLD), "host"))
+
+    def test_change_lists_fails_new_listeners_and_diff(self):
+        new = ["tcp a loopback 1", "tcp b all 22", "udp c loopback 9", "check x: FAIL (y)"]
+        summary, body = daily.compose_report(self.OLD, new, "host")
+        self.assertEqual(summary, "Security watch: change on host")
+        new_section = body.split("Listeners beyond loopback that are new:\n")[1].split("\n\n")[0]
+        self.assertEqual(new_section, "tcp b all 22")
+        self.assertIn("< check x: ok", body)
+        self.assertIn("> check x: FAIL (y)", body)
+
+    def test_no_fails_and_no_new_listeners_say_none(self):
+        _, body = daily.compose_report(self.OLD, ["tcp a loopback 1", "check x: ok", "info v: 2"], "h")
+        self.assertIn("Failing checks now:\n(none)", body)
+        self.assertIn("Listeners beyond loopback that are new:\n(none)", body)
+
+
+class DailyRun(unittest.TestCase):
+    """main() against stub tools, a temp HOME and a fake rig."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = self.root = Path(self.tmp.name)
+        for d in ("bin", "fix", "home", "monthly", "plugins", "app/Contents"):
+            (root / d).mkdir(parents=True)
+        self.fix = root / "fix"
+        (self.fix / "tcp").write_text(TCP)
+        (self.fix / "udp").write_text(UDP)
+        self.set_version("1.0")
+        self.skydive = root / "home/.codex/Skydive"
+        self.skydive.parent.mkdir(parents=True)
+        self.skydive.write_text("")
+        bin_dir = root / "bin"
+        self.root_file = root / "monthly/listeners.txt"
+        self.env = {
+            "HOME": str(root / "home"),
+            "SECURITY_WATCH_STATE": str(root / "state"),
+            "SECURITY_WATCH_MONTHLY": str(root / "monthly"),
+            "LSOF": write_stub(bin_dir, "lsof", "print((fix / ('tcp' if '-iTCP' in args else 'udp')).read_text(), end='')"),
+            "SOCKETFILTERFW": write_stub(bin_dir, "socketfilterfw", "print(f'The application {args[-1]} is ' + ('permitted' if (fix / 'unblocked').exists() else 'blocked'))"),
+            "PGREP": write_stub(bin_dir, "pgrep", "sys.exit(0 if (fix / 'cua-running').exists() else 1)"),
+            "RIG": write_stub(bin_dir, "rig", RIG_STUB),
+            "CHATGPT_APP": str(root / "app"),
+            "SKYDIVE_BINS": f"{self.skydive}:{root}/absent/Skydive",
+            "CUA_SOCK": str(root / "cua.sock"),
+            "PLUGINS_DIR": str(root / "plugins"),
+        }
+        self.state = root / "state"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def set_version(self, version):
+        (self.root / "app/Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleShortVersionString": version}))
+
+    def root_job(self):
+        listeners.main([str(self.root_file)], self.env)
+
+    def run_daily(self, root_job=True):
+        if root_job:
+            self.root_job()
+        with contextlib.redirect_stderr(io.StringIO()):
+            return daily.main(self.env)
+
+    def assert_new_row(self, before, containing):
+        rows = sent_rows(self.root)
+        self.assertEqual(len(rows), before + 1, f"expected a row containing {containing!r}")
+        self.assertIn(containing, rows[-1]["body"])
+        return rows[-1]
+
+    def assert_silent(self, before):
+        self.assertEqual(len(sent_rows(self.root)), before)
+
+    def test_baseline_then_silent_then_changes(self):
+        self.assertEqual(self.run_daily(), 0)
+        row = self.assert_new_row(0, "First run of the daily security watch")
+        self.assertIn("--destination", row["args"])
+        self.assertEqual(row["args"][row["args"].index("--destination") + 1], "operator-agent@kernel")
+        self.assertEqual(row["args"][row["args"].index("--source") + 1], "security-watch@dotfiles")
+        self.assertEqual(mode_of(self.state), 0o700)
+        state = (self.state / "state.txt").read_text()
+        self.assertIn("check root-listeners: ok", state)
+        self.assertIn(f"check firewall-skydive {self.root}/absent/Skydive: n/a (absent)", state)
+        self.assertIn("info chatgpt-version: 1.0", state)
+
+        self.run_daily()
+        self.assert_silent(1)
+
+        # An ephemeral port moving isn't a change.
+        (self.fix / "tcp").write_text(TCP.replace("*:51234", "*:52345"))
+        self.run_daily()
+        self.assert_silent(1)
+
+        # A new listener on every interface is.
+        (self.fix / "tcp").write_text(TCP + "sshd 9 root 3u IPv4 0x9 0t0 TCP *:22 (LISTEN)\n")
+        self.run_daily()
+        row = self.assert_new_row(1, "Listeners beyond loopback that are new:\ntcp sshd all 22")
+
+    def test_each_check_that_turns_bad_sends_a_row(self):
+        self.run_daily()
+        cases = [
+            ("unblocked", lambda: (self.fix / "unblocked").write_text(""), f"check firewall-skydive {self.skydive}: FAIL"),
+            ("socket", lambda: (self.root / "cua.sock").write_text(""), "check computer-use-socket: FAIL"),
+            ("process", lambda: (self.fix / "cua-running").write_text(""), "check computer-use-process: FAIL"),
+            ("plugin", lambda: (self.root / "plugins/OpenAIAuth.bundle").mkdir(), "check security-agent-plugins: FAIL (OpenAIAuth.bundle)"),
+            ("version", lambda: self.set_version("2.0"), "> info chatgpt-version: 2.0"),
+            ("mscp", lambda: (self.root / "monthly/mscp-latest.summary").write_text("mscp 2026-12-01 exit=0 3 report=r\n"), "> info mscp 2026-12-01"),
+            ("knockknock", lambda: (self.state / "knockknock-latest.summary").write_text("knockknock 2026-12-01 items=5 added=1 removed=0\n"), "> info knockknock 2026-12-01"),
+        ]
+        for count, (name, change, expected) in enumerate(cases, start=1):
+            with self.subTest(name):
+                change()
+                self.run_daily()
+                self.assert_new_row(count, expected)
+
+    def test_failed_notify_keeps_state_and_retries(self):
+        self.run_daily()
+        (self.fix / "tcp").write_text(TCP + "sshd 9 root 3u IPv4 0x9 0t0 TCP *:22 (LISTEN)\n")
+        (self.fix / "rig-fails").write_text("")
+        self.assertEqual(self.run_daily(), 1)
+        self.assertNotIn("sshd", (self.state / "state.txt").read_text())
+        (self.fix / "rig-fails").unlink()
+        self.assertEqual(self.run_daily(), 0)
+        self.assert_new_row(1, "tcp sshd all 22")
+
+    def test_reads_the_root_file_not_its_own_lsof(self):
+        self.run_daily()
+        with self.root_file.open("a") as f:
+            f.write("tcp _github-runner all 8080\n")
+        self.run_daily(root_job=False)
+        self.assert_new_row(1, "tcp _github-runner all 8080")
+
+    def test_stale_root_file_is_a_fail(self):
+        self.run_daily()
+        old = time.time() - 27 * 3600
+        os.utime(self.root_file, (old, old))
+        self.run_daily(root_job=False)
+        self.assert_new_row(1, "check root-listeners: FAIL (root listener file older than 26h)")
+
+    def test_missing_root_file_falls_back_to_own_lsof_and_fails(self):
+        self.run_daily()
+        self.root_file.unlink()
+        self.run_daily(root_job=False)
+        self.assert_new_row(1, "check root-listeners: FAIL (root listener file missing")
+        self.assertIn("tcp ControlCenter all 7000", (self.state / "state.txt").read_text())
+
+    def test_listener_copy_for_the_weekly_scan_is_private(self):
+        self.run_daily()
+        copy = self.state / "listeners.txt"
+        self.assertIn("tcp ControlCenter all 7000", copy.read_text())
+        self.assertEqual(mode_of(copy), 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
