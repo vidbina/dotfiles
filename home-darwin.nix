@@ -526,9 +526,6 @@
       theme = "base16";
     };
   };
-  services.syncthing = {
-    enable = true;
-  };
   home.sessionPath = [
     "${config.home.homeDirectory}/.local/share/mise/shims"
     "/opt/homebrew/opt/rustup/bin"

@@ -185,12 +185,34 @@ with lib;
       };
     };
 
+    # Screen lock (VID-859): ask for the password immediately.
+    defaults.screensaver = {
+      askForPassword = true;
+      askForPasswordDelay = 0;
+    };
+    # Automatic security updates (VID-859): security responses and system data
+    # files install on their own; full macOS upgrades don't.
+    defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate" = {
+      AutomaticCheckEnabled = true;
+      AutomaticDownload = true;
+      CriticalUpdateInstall = true;
+      ConfigDataInstall = true;
+    };
+
     activationScripts.postActivation.text = lib.mkAfter ''
       if [ -d /Applications/Xcode.app/Contents/Developer ]; then
         echo "selecting /Applications/Xcode.app as the system Xcode..." >&2
         /usr/bin/xcode-select --switch /Applications/Xcode.app/Contents/Developer
       fi
     '';
+  };
+
+  # App firewall (VID-859, VID-858): on, stealth, and ask before letting a signed
+  # app accept incoming connections, so Skydive's ports can be denied.
+  networking.applicationFirewall = {
+    enable = true;
+    enableStealthMode = true;
+    allowSignedApp = false;
   };
 
   homebrew = {
@@ -238,6 +260,9 @@ with lib;
       "pi-coding-agent"
     ];
     casks = builtins.filter (x: x != null) [
+      "knockknock"
+      "lulu"
+
       "zed"
       "grok-build-app"
       "copilot-cli"
