@@ -51,11 +51,19 @@ validate:
 	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
 	@echo "✅ Validation complete"
 
+# Red-case tests for the local account hardening (VID-857): the pf rule, the
+# CUAService folder lock, the plugin watch and the bearer check, with scratch
+# folders and stubs only (macOS: BSD stat).
+.PHONY: test-local-hardening
+test-local-hardening:
+	@echo "🔒 Testing the local account hardening..."
+	@bash local-hardening/test-local-hardening.sh
+
 # Verify literate config integrity: tangle org sources, confirm parity
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity test-runner-guard validate
+check-config: tangle verify-parity test-runner-guard test-local-hardening validate
 	@echo "✅ All checks passed"
 
 # Red-case test for the self-hosted runner's pre-job guard (VID-855): faked

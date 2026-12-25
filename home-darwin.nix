@@ -249,7 +249,7 @@
     })
     (writeShellApplication {
       name = "rigwake";
-      runtimeInputs = [ jq coreutils ];
+      runtimeInputs = [ jq coreutils openssl ];
       text = let
         cleanPath = lib.concatStringsSep ":" [
           "/etc/profiles/per-user/${config.home.username}/bin"
@@ -264,15 +264,20 @@
         ];
       in ''
         state_file="$HOME/.openrig/rignap-state.json"
+        token_file="$HOME/.openrig/terminal-token"
+        compaction_root="$HOME/.openrig/private/compaction-restore"
         clean_path="''${RIGWAKE_PATH:-${cleanPath}}"
         assume_yes=0
+        daemon_only=0
 
         for arg in "$@"; do
           case "$arg" in
             --yes|-y) assume_yes=1 ;;
+            --daemon-only) daemon_only=1 ;;
             -h|--help)
-              echo "usage: rigwake [--yes]"
+              echo "usage: rigwake [--yes] [--daemon-only]"
               echo "Start the daemon and restore the rigs rignap put to sleep."
+              echo "--daemon-only starts the daemon only: no rig start, rig up or viewers."
               exit 0
               ;;
             *) echo "rigwake: unknown argument: $arg" >&2; exit 2 ;;
@@ -289,6 +294,96 @@
           status=$(rig daemon status 2>/dev/null || true)
           [[ "$status" == "Daemon running on port"* ]]
         }
+
+        confirm() {
+          if [ "$assume_yes" -ne 1 ]; then
+            printf 'Go ahead? [y/N] '
+            read -r answer || answer=""
+            case "$answer" in
+              y|Y|yes|YES) ;;
+              *) echo "Nothing started."; exit 1 ;;
+            esac
+          fi
+        }
+
+        # The daemon's bearer token: one per machine, minted the first time into a
+        # 600 file (VID-857). Never printed.
+        mint_token() {
+          [ -e "$token_file" ] && return 0
+          mkdir -p "$(dirname "$token_file")"
+          if (umask 077 && openssl rand -hex 32 > "$token_file") 2>/dev/null; then
+            echo "Minted a daemon token in $token_file (mode 600)."
+          else
+            rm -f "$token_file"
+            echo "rigwake: couldn't mint $token_file." >&2
+          fi
+        }
+
+        token_usable() {
+          [ -f "$token_file" ] && [ ! -L "$token_file" ] &&
+            [ "$(stat -c %a "$token_file")" = 600 ] &&
+            [ "$(stat -c %u "$token_file")" = "$(id -u)" ] &&
+            [ -s "$token_file" ]
+        }
+
+        # Start the daemon with a clean environment: every exported variable is
+        # dropped, as env -i would, then only what the daemon needs is exported.
+        # The token is exported here rather than passed as VAR=value arguments,
+        # which ps would show to every account.
+        start_daemon() {
+          local rig_bin="" d token="" keep_home keep_user keep_logname keep_shell keep_tmpdir keep_lang
+          IFS=: read -r -a path_dirs <<<"$clean_path"
+          for d in "''${path_dirs[@]}"; do
+            if [ -x "$d/rig" ]; then rig_bin="$d/rig"; break; fi
+          done
+          if [ -z "$rig_bin" ]; then
+            echo "rigwake: no rig found on $clean_path" >&2
+            return 1
+          fi
+          mint_token
+          if token_usable; then
+            token=$(<"$token_file")
+          else
+            echo "rigwake: no usable token at $token_file (a 600 file you own); starting the daemon without tokens." >&2
+          fi
+          if [ ! -d "$HOME/.openrig/private" ]; then
+            mkdir -p "$HOME/.openrig"
+            mkdir -m 700 "$HOME/.openrig/private"
+          fi
+          keep_home="$HOME"
+          keep_user="''${USER:-$(id -un)}"
+          keep_logname="''${LOGNAME:-$(id -un)}"
+          keep_shell="''${SHELL:-/bin/zsh}"
+          keep_tmpdir="''${TMPDIR:-/tmp}"
+          keep_lang="''${LANG:-en_US.UTF-8}"
+          echo "Starting the daemon ($rig_bin)..."
+          (
+            while IFS= read -r v; do unset "$v" 2>/dev/null || true; done < <(compgen -e)
+            export HOME="$keep_home" USER="$keep_user" LOGNAME="$keep_logname" \
+              SHELL="$keep_shell" TMPDIR="$keep_tmpdir" LANG="$keep_lang" \
+              PATH="$clean_path" OPENRIG_COMPACTION_OUT_ROOT="$compaction_root"
+            if [ -n "$token" ]; then
+              export OPENRIG_TERMINAL_BEARER_TOKEN="$token" OPENRIG_AUTH_BEARER_TOKEN="$token"
+            fi
+            exec "$rig_bin" daemon start "$@"
+          )
+        }
+
+        if [ "$daemon_only" -eq 1 ]; then
+          if daemon_up; then
+            echo "The daemon is already running: nothing to do."
+            exit 0
+          fi
+          echo "rigwake will start the daemon only (no rig start, no rig up, no viewers)."
+          confirm
+          start_daemon || echo "rigwake: rig daemon start reported a problem; checking whether it came up." >&2
+          if ! daemon_up; then
+            echo "rigwake: the daemon isn't running. Check rig daemon logs." >&2
+            exit 1
+          fi
+          echo "Daemon running."
+          exit 0
+        fi
 
         running=()
         refresh_running() {
@@ -359,37 +454,10 @@
         echo "  - bring the kernel back with rig up kernel --existing if it isn't up by then"
         echo "  - open viewers (rig terminal open --all, and the kernel in a window)"
 
-        if [ "$assume_yes" -ne 1 ]; then
-          printf 'Go ahead? [y/N] '
-          read -r answer || answer=""
-          case "$answer" in
-            y|Y|yes|YES) ;;
-            *) echo "Nothing started."; exit 1 ;;
-          esac
-        fi
+        confirm
 
         if [ "$daemon_was_up" -eq 0 ]; then
-          rig_bin=""
-          IFS=: read -r -a path_dirs <<<"$clean_path"
-          for d in "''${path_dirs[@]}"; do
-            if [ -x "$d/rig" ]; then rig_bin="$d/rig"; break; fi
-          done
-          if [ -z "$rig_bin" ]; then
-            echo "rigwake: no rig found on $clean_path" >&2
-            exit 1
-          fi
-          echo "Starting the daemon ($rig_bin)..."
-          if ! env -i \
-              HOME="$HOME" \
-              USER="''${USER:-$(id -un)}" \
-              LOGNAME="''${LOGNAME:-$(id -un)}" \
-              SHELL="''${SHELL:-/bin/zsh}" \
-              TMPDIR="''${TMPDIR:-/tmp}" \
-              LANG="''${LANG:-en_US.UTF-8}" \
-              PATH="$clean_path" \
-              "$rig_bin" daemon start --wait-for-kernel; then
-            echo "rigwake: rig daemon start reported a problem; checking whether it came up." >&2
-          fi
+          start_daemon --wait-for-kernel || echo "rigwake: rig daemon start reported a problem; checking whether it came up." >&2
           if ! daemon_up; then
             echo "rigwake: the daemon isn't running. Check rig daemon logs." >&2
             exit 1
@@ -528,6 +596,11 @@
   services.syncthing = {
     enable = true;
   };
+  home.activation.openrigHomeMode = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+    if [ -d "$HOME/.openrig" ] && [ ! -L "$HOME/.openrig" ]; then
+      run /bin/chmod 700 "$HOME/.openrig"
+    fi
+  '';
   home.sessionPath = [
     "${config.home.homeDirectory}/.local/share/mise/shims"
     "/opt/homebrew/opt/rustup/bin"

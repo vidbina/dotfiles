@@ -15,6 +15,9 @@
       # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
       # Actions runner" below.
       ./github-runner.nix
+      # Keeps other local accounts away from OpenRig and Codex (VID-857), see
+      # "Local account hardening" below.
+      ./local-hardening.nix
     ];
   }
   {
