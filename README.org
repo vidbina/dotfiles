@@ -154,7 +154,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy security
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security
 
 .PHONY: test
 test:
@@ -7312,6 +7312,14 @@ if __name__ == "__main__":
     exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
   '';
 })
+#+end_src
+
+**** rigfit
+
+=rigfit= re-fits the calling seat's tmux window to its client: run =! rigfit= inside a seat that stays cramped after zooming it in herdr ([[https://linear.app/asabina/issue/VID-863][VID-863]]). It's temporary, until OpenRig stops pinning each seat's window to =window-size manual=. The script, its tests and its module live in [[file:openrig/rigfit/]]; this only imports the module.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./openrig/rigfit/default.nix
 #+end_src
 
 *** mise and rustup
