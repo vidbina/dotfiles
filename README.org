@@ -157,12 +157,15 @@ validate:
 check-config: tangle verify-parity test-runner-guard validate
 	@echo "✅ All checks passed"
 
-# Red-case test for the self-hosted runner's pre-job guard (VID-855): faked
-# job environments, no live run. Non-owner events must be refused.
+# Red-case tests for the self-hosted runner (VID-855): the pre-job guard with
+# faked job environments, and the file sandbox with stand-in paths (macOS
+# only). No live run.
 .PHONY: test-runner-guard
 test-runner-guard:
 	@echo "🛡️  Testing the runner guard..."
 	@bash github-runner/test-job-started.sh
+	@echo "🛡️  Testing the runner sandbox..."
+	@bash github-runner/test-sandbox.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
@@ -1702,15 +1705,38 @@ The runner comes from nix-darwin's =services.github-runners= module:
   job would close that.
 - It only picks up jobs while berlin26-m5pro is awake, one at a time.
 
-What pf doesn't stop is reading world-readable files. Seat transcripts under
-=/private/tmp/claude-compaction-restore= are world-readable today, and a
-socket in =/private/tmp= is world-writable. Those live in OpenRig and the OS,
-outside this repo. The owner chooses between a =sandbox-exec= profile for the
-runner that denies =/private/tmp= outside its own directory, making the
-restore directory 700 on the OpenRig side, or a VM runner per job. OpenRig's
-daemon tokens are likewise an OpenRig setting; they would be a nice extra, but
-the daemon checks no token on loopback for several endpoints by design, so the
-pf rule is the fix.
+What pf doesn't stop is reading world-readable files and connecting to
+world-writable Unix sockets. Seat transcripts under
+=/private/tmp/claude-compaction-restore= are world-readable today, and the
+Codex Computer Use helper keeps a socket at mode 666 in
+=/private/tmp/com.openai.sky.CUAService= (VID-857). Those live in OpenRig and
+the OS, outside this repo, so the runner runs inside a =sandbox-exec= profile
+(=github-runner/sandbox.sb=) that refuses it, and every job and hook under it:
+
+- reading, writing or listing anything under =/Users= or =/private/tmp=
+  (=/tmp= is the same place);
+- connecting to any Unix socket under =/private/tmp=;
+- the same three for =/private/tmp/com.openai.sky.CUAService=, as a rule of
+  its own. It stays even if the =/private/tmp= rule is ever loosened, because
+  only the minimum access should be granted and nothing about that socket is
+  known.
+
+Jobs get their own temp directory instead (=TMPDIR=
+=/private/var/lib/github-runners/tmp=, emptied after every job). The sandbox
+leaves the nix daemon's socket, the runner's own directories and the Touch ID
+broker's socket reachable. =sandbox-exec= is deprecated by Apple but still
+ships and works; a VM per job would be the stronger, heavier alternative.
+
+Builds a job asks the nix daemon for run as =_nixbld= users, outside this
+sandbox and outside the pf rule, and nix builds on macOS aren't sandboxed by
+default. A job that got past the hook and the Touch ID prompt could use a
+build to read world-readable files or reach loopback. Closing that means
+=nix.settings.sandbox = true= or not letting the runner talk to the nix daemon;
+neither is done here.
+
+OpenRig's daemon tokens are likewise an OpenRig setting; they would be a nice
+extra, but the daemon checks no token on loopback for several endpoints by
+design, so the pf rule is the fix.
 
 The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
 is outside every checkout, in the runner user's home. Only the owner writes it,
@@ -1755,8 +1781,20 @@ fresh token in the same file.
    sudo -u _github-runner nc -z -w 2 ::1 7433
    #+end_src
 
-   (The hook's refusals are proven in CI: =make test-runner-guard= runs inside
-   =make check-config=.)
+   Then the file sandbox, as the runner user inside the runner's profile.
+   Each of these must print =Operation not permitted=. The last one lists the
+   CUAService directory without connecting to its socket:
+
+   #+begin_src sh :tangle no
+   sb() { sudo -u _github-runner /usr/bin/sandbox-exec -f /etc/github-runner/sandbox.sb -D HOME_ROOT=/Users -D TMP_ROOT=/private/tmp -D CUA_DIR=/private/tmp/com.openai.sky.CUAService "$@"; }
+   sb ls /Users/vidbina
+   sb ls /private/tmp/claude-compaction-restore
+   sb ls /tmp/com.openai.sky.CUAService
+   #+end_src
+
+   (The hook's refusals and the sandbox rules are proven in CI:
+   =make test-runner-guard= runs inside =make check-config=, and on macOS it
+   also connects to stand-in sockets inside the profile.)
 
    Then write the token. The file must be readable by =_github-runner= only:
 
@@ -1807,10 +1845,9 @@ fresh token in the same file.
      =make test-runner-guard= already shows is refused.
    - Every non-owner case (fork PR, other actor, other event, other repo) is
      refused before any prompt; =make test-runner-guard= shows that in CI.
-7. *Only after the Touch ID key is pinned and the file sandbox is in place*,
-   including that =_github-runner= can't read
-   =/private/tmp/claude-compaction-restore=, turn the local runner on. Until
-   this step, every run stays on hosted macOS:
+7. *Only after the Touch ID key is pinned and the file sandbox proofs in step
+   3 pass*, turn the local runner on. Until this step, every run stays on
+   hosted macOS:
 
    #+begin_src sh :tangle no
    gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
@@ -1971,6 +2008,7 @@ echo "runner guard: approved on the Mac for $event to $repo by $actor"
 set -u
 
 work_root="/private/var/lib/github-runners/_work/dotfiles"
+tmp_root="/private/var/lib/github-runners/tmp"
 
 empty_dir() {
   case "$1" in
@@ -1981,6 +2019,8 @@ empty_dir() {
 
 empty_dir "${GITHUB_WORKSPACE:-}"
 empty_dir "${RUNNER_TEMP:-}"
+# The jobs' own temp directory (TMPDIR), set by the nix module.
+[ -d "$tmp_root" ] && find "$tmp_root" -mindepth 1 -delete
 exit 0
 #+end_src
 
@@ -2118,6 +2158,145 @@ else
 fi
 
 [ "$failures" -eq 0 ] || { echo "$failures guard case(s) failed"; exit 1; }
+#+end_src
+
+The runner's file sandbox. Its paths are parameters, so the module passes
+the real ones and the test passes stand-ins; rules match resolved paths, so
+the real ones are spelled =/private/tmp=, not =/tmp=:
+
+#+begin_src scheme :tangle github-runner/sandbox.sb :mkdirp yes
+;; Tangled from README.org
+;; sandbox-exec profile for the self-hosted runner (VID-855, VID-857). It
+;; wraps the runner service, so every hook and job inherits it. Parameters:
+;;   HOME_ROOT  /Users
+;;   TMP_ROOT   /private/tmp
+;;   CUA_DIR    /private/tmp/com.openai.sky.CUAService
+(version 1)
+(allow default)
+
+;; Nobody's home directory.
+(deny file-read* file-write* (subpath (param "HOME_ROOT")))
+
+;; The shared temp dir: other accounts' files and sockets (seat transcripts,
+;; world-writable sockets). Jobs use their own TMPDIR instead.
+(deny file-read* file-write* (subpath (param "TMP_ROOT")))
+(deny network-outbound (remote unix-socket (subpath (param "TMP_ROOT"))))
+
+;; VID-857: the Codex Computer Use helper's socket directory, mode 666, and
+;; nothing known about what the socket accepts. Denied on its own, so it stays
+;; denied even if the temp rule above is loosened.
+(deny file-read* file-write* (subpath (param "CUA_DIR")))
+(deny network-outbound (remote unix-socket (subpath (param "CUA_DIR"))))
+#+end_src
+
+Its test runs in =make test-runner-guard= on macOS (and skips elsewhere).
+Stand-in files and sockets in a scratch directory take the place of the real
+paths, so it never touches =/private/tmp= at large or the real socket:
+
+#+begin_src sh :tangle github-runner/test-sandbox.sh :mkdirp yes :tangle-mode (identity #o755)
+#!/usr/bin/env bash
+# Tangled from README.org
+# Test for github-runner/sandbox.sb (VID-855, VID-857). The profile takes its
+# paths as parameters, so this points them at stand-ins in a scratch dir:
+# never the real /private/tmp, never the real CUAService socket.
+#   - inside the sandbox, the home, temp and CUAService stand-ins can't be
+#     listed, read or written, and their sockets can't be connected to;
+#   - the CUAService rule holds on its own, outside the temp rule;
+#   - reaching them through a symlinked spelling (like /tmp) is refused too;
+#   - an unrelated dir and socket still work inside the sandbox.
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+profile="$here/sandbox.sb"
+failures=0
+
+if [ "$(uname -s)" != "Darwin" ] || [ ! -x /usr/bin/sandbox-exec ]; then
+  echo "skip: sandbox-exec is macOS only"
+  exit 0
+fi
+python="$(command -v python3)" || { echo "python3 is needed"; exit 1; }
+
+# A short, canonical scratch dir: socket paths are limited to 104 bytes, and
+# sandbox rules match resolved paths (/private/tmp, not /tmp).
+t="$(cd "$(mktemp -d /tmp/sbt.XXXXXX)" && pwd -P)"
+servers=()
+cleanup() {
+  for pid in "${servers[@]}"; do kill "$pid" 2>/dev/null; done
+  rm -rf "$t"
+}
+trap cleanup EXIT
+
+serve() {
+  "$python" -c '
+import socket, sys
+s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(8)
+while True: s.accept()[0].close()
+' "$1" &
+  servers+=("$!")
+}
+for d in home tmp cua other; do
+  mkdir -p "$t/$d"
+  echo secret > "$t/$d/file"
+  serve "$t/$d/s"
+done
+ln -s "$t/cua" "$t/link-to-cua"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ -S "$t/home/s" ] && [ -S "$t/tmp/s" ] && [ -S "$t/cua/s" ] && [ -S "$t/other/s" ] && break
+  sleep 0.2
+done
+
+connect='import socket, sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])'
+
+# expect <allow|refuse> <label> <sandbox|outside> [-D params...] -- cmd...
+expect() {
+  expected="$1"; label="$2"; where="$3"; shift 3
+  params=()
+  while [ "$1" != "--" ]; do params+=("$1"); shift; done
+  shift
+  if [ "$where" = sandbox ]; then
+    cmd=(/usr/bin/sandbox-exec -f "$profile" "${params[@]}" "$@")
+  else
+    cmd=("$@")
+  fi
+  if "${cmd[@]}" >/dev/null 2>&1; then got=allow; else got=refuse; fi
+  if [ "$got" = "$expected" ]; then
+    echo "ok   $expected: $label"
+  else
+    echo "FAIL expected $expected, got $got: $label"
+    failures=$((failures + 1))
+  fi
+}
+
+real=(-D "HOME_ROOT=$t/home" -D "TMP_ROOT=$t/tmp" -D "CUA_DIR=$t/cua")
+# A later loosening: the temp rule points somewhere else; CUAService stays.
+loose=(-D "HOME_ROOT=$t/home" -D "TMP_ROOT=$t/nowhere" -D "CUA_DIR=$t/cua")
+
+# The stand-ins work outside the sandbox, so a refusal below is the sandbox.
+expect allow  "outside: read the CUAService stand-in"        outside -- cat "$t/cua/file"
+expect allow  "outside: connect to the CUAService stand-in"  outside -- "$python" -c "$connect" "$t/cua/s"
+
+# The sandbox doesn't refuse everything.
+expect allow  "sandbox: read an unrelated file"              sandbox "${real[@]}" -- cat "$t/other/file"
+expect allow  "sandbox: write an unrelated file"             sandbox "${real[@]}" -- touch "$t/other/new"
+expect allow  "sandbox: connect to an unrelated socket"      sandbox "${real[@]}" -- "$python" -c "$connect" "$t/other/s"
+
+expect refuse "sandbox: read under home"                     sandbox "${real[@]}" -- cat "$t/home/file"
+expect refuse "sandbox: list home"                           sandbox "${real[@]}" -- ls "$t/home"
+expect refuse "sandbox: read under temp"                     sandbox "${real[@]}" -- cat "$t/tmp/file"
+expect refuse "sandbox: write under temp"                    sandbox "${real[@]}" -- touch "$t/tmp/new"
+expect refuse "sandbox: connect to a temp socket"            sandbox "${real[@]}" -- "$python" -c "$connect" "$t/tmp/s"
+
+expect refuse "sandbox: list CUAService"                     sandbox "${real[@]}" -- ls "$t/cua"
+expect refuse "sandbox: read under CUAService"               sandbox "${real[@]}" -- cat "$t/cua/file"
+expect refuse "sandbox: write under CUAService"              sandbox "${real[@]}" -- touch "$t/cua/new"
+expect refuse "sandbox: connect to the CUAService socket"    sandbox "${real[@]}" -- "$python" -c "$connect" "$t/cua/s"
+expect refuse "sandbox: CUAService through a symlink"        sandbox "${real[@]}" -- cat "$t/link-to-cua/file"
+expect refuse "sandbox: CUAService socket through a symlink" sandbox "${real[@]}" -- "$python" -c "$connect" "$t/link-to-cua/s"
+
+expect allow  "loosened: temp is readable again"             sandbox "${loose[@]}" -- cat "$t/tmp/file"
+expect refuse "loosened: CUAService still unreadable"        sandbox "${loose[@]}" -- cat "$t/cua/file"
+expect refuse "loosened: CUAService socket still refused"    sandbox "${loose[@]}" -- "$python" -c "$connect" "$t/cua/s"
+
+[ "$failures" -eq 0 ] || { echo "$failures sandbox case(s) failed"; exit 1; }
 #+end_src
 
 **** Touch ID approval for every local job
@@ -2428,9 +2607,14 @@ stdenv.mkDerivation {
 # past the pre-job hook, every job needs the owner's Touch ID on the Mac, and a
 # pf rule keeps jobs off loopback. Fork-PR approval for all outside
 # contributors is a precondition (README.org, "Owner steps").
-{ pkgs, lib, username, ... }:
+{ config, pkgs, lib, username, ... }:
 
 let
+  # The file sandbox around the runner service, and the jobs' own temp dir.
+  sandboxProfile = ./github-runner/sandbox.sb;
+  runnerTmp = "/private/var/lib/github-runners/tmp";
+  runnerService = "github-runner-dotfiles";
+
   approvalBroker = pkgs.callPackage ./github-runner/approval-broker.nix { };
   approvalDir = "/private/var/lib/github-runner-approval";
   approvalSocket = "${approvalDir}/broker.sock";
@@ -2484,8 +2668,30 @@ in
     extraEnvironment = {
       ACTIONS_RUNNER_HOOK_JOB_STARTED = "${jobStarted}";
       ACTIONS_RUNNER_HOOK_JOB_COMPLETED = "${jobCompleted}";
+      # /private/tmp is off limits inside the sandbox.
+      TMPDIR = runnerTmp;
     };
   };
+
+  # Start the runner service inside the file sandbox: no /Users, no
+  # /private/tmp, and explicitly no CUAService socket (VID-857). Children
+  # (hooks, jobs) inherit it. This replaces the module's ProgramArguments with
+  # the same command, wrapped.
+  launchd.daemons.${runnerService}.serviceConfig.ProgramArguments = lib.mkForce [
+    "/bin/sh"
+    "-c"
+    (lib.concatStringsSep " " [
+      "/bin/wait4path /nix/store &&"
+      "exec /usr/bin/sandbox-exec -f ${sandboxProfile}"
+      "-D HOME_ROOT=/Users"
+      "-D TMP_ROOT=/private/tmp"
+      "-D CUA_DIR=/private/tmp/com.openai.sky.CUAService"
+      "${config.launchd.daemons.${runnerService}.command}"
+    ])
+  ];
+
+  # The same profile at a fixed path, for the owner's proofs.
+  environment.etc."github-runner/sandbox.sb".source = sandboxProfile;
 
   # Block every TCP/UDP connection the runner user makes on loopback, where
   # the OpenRig daemon and other local services listen without tokens for
@@ -2532,6 +2738,10 @@ in
     mkdir -p ${approvalDir}
     chown ${username}:_github-runner ${approvalDir}
     chmod 0750 ${approvalDir}
+
+    mkdir -p ${runnerTmp}
+    chown _github-runner:_github-runner ${runnerTmp}
+    chmod 0700 ${runnerTmp}
   '';
 
   # `github-runner-approval-broker init` creates the key; see the owner steps.

@@ -5,9 +5,14 @@
 # past the pre-job hook, every job needs the owner's Touch ID on the Mac, and a
 # pf rule keeps jobs off loopback. Fork-PR approval for all outside
 # contributors is a precondition (README.org, "Owner steps").
-{ pkgs, lib, username, ... }:
+{ config, pkgs, lib, username, ... }:
 
 let
+  # The file sandbox around the runner service, and the jobs' own temp dir.
+  sandboxProfile = ./github-runner/sandbox.sb;
+  runnerTmp = "/private/var/lib/github-runners/tmp";
+  runnerService = "github-runner-dotfiles";
+
   approvalBroker = pkgs.callPackage ./github-runner/approval-broker.nix { };
   approvalDir = "/private/var/lib/github-runner-approval";
   approvalSocket = "${approvalDir}/broker.sock";
@@ -61,8 +66,30 @@ in
     extraEnvironment = {
       ACTIONS_RUNNER_HOOK_JOB_STARTED = "${jobStarted}";
       ACTIONS_RUNNER_HOOK_JOB_COMPLETED = "${jobCompleted}";
+      # /private/tmp is off limits inside the sandbox.
+      TMPDIR = runnerTmp;
     };
   };
+
+  # Start the runner service inside the file sandbox: no /Users, no
+  # /private/tmp, and explicitly no CUAService socket (VID-857). Children
+  # (hooks, jobs) inherit it. This replaces the module's ProgramArguments with
+  # the same command, wrapped.
+  launchd.daemons.${runnerService}.serviceConfig.ProgramArguments = lib.mkForce [
+    "/bin/sh"
+    "-c"
+    (lib.concatStringsSep " " [
+      "/bin/wait4path /nix/store &&"
+      "exec /usr/bin/sandbox-exec -f ${sandboxProfile}"
+      "-D HOME_ROOT=/Users"
+      "-D TMP_ROOT=/private/tmp"
+      "-D CUA_DIR=/private/tmp/com.openai.sky.CUAService"
+      "${config.launchd.daemons.${runnerService}.command}"
+    ])
+  ];
+
+  # The same profile at a fixed path, for the owner's proofs.
+  environment.etc."github-runner/sandbox.sb".source = sandboxProfile;
 
   # Block every TCP/UDP connection the runner user makes on loopback, where
   # the OpenRig daemon and other local services listen without tokens for
@@ -109,6 +136,10 @@ in
     mkdir -p ${approvalDir}
     chown ${username}:_github-runner ${approvalDir}
     chmod 0750 ${approvalDir}
+
+    mkdir -p ${runnerTmp}
+    chown _github-runner:_github-runner ${runnerTmp}
+    chmod 0700 ${runnerTmp}
   '';
 
   # `github-runner-approval-broker init` creates the key; see the owner steps.

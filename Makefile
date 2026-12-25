@@ -58,12 +58,15 @@ validate:
 check-config: tangle verify-parity test-runner-guard validate
 	@echo "✅ All checks passed"
 
-# Red-case test for the self-hosted runner's pre-job guard (VID-855): faked
-# job environments, no live run. Non-owner events must be refused.
+# Red-case tests for the self-hosted runner (VID-855): the pre-job guard with
+# faked job environments, and the file sandbox with stand-in paths (macOS
+# only). No live run.
 .PHONY: test-runner-guard
 test-runner-guard:
 	@echo "🛡️  Testing the runner guard..."
 	@bash github-runner/test-job-started.sh
+	@echo "🛡️  Testing the runner sandbox..."
+	@bash github-runner/test-sandbox.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
