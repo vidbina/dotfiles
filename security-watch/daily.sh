@@ -16,6 +16,8 @@ chatgpt_app=${CHATGPT_APP:-/Applications/ChatGPT.app}
 skydive_bins=${SKYDIVE_BINS:-$HOME/.codex/skydive/Skydive.app/Contents/MacOS/Skydive:$chatgpt_app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive}
 cua_sock=${CUA_SOCK:-/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock}
 plugins_dir=${PLUGINS_DIR:-/Library/Security/SecurityAgentPlugins}
+root_listeners=${ROOT_LISTENERS:-$monthly_dir/listeners.txt}
+listeners_script=${SECURITY_WATCH_LISTENERS:-$(dirname "$0")/listeners.sh}
 notify=${SECURITY_WATCH_NOTIFY:?SECURITY_WATCH_NOTIFY must name the notify script}
 
 mkdir -p "$state_dir"
@@ -23,34 +25,27 @@ chmod 700 "$state_dir"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/security-watch.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
 
-# One line per listener: proto, command, bind scope, port. Scope is loopback,
-# all (wildcard) or addr (one interface address, not recorded because DHCP and
-# IPv6 privacy addresses change). Ports at or above 49152 are ephemeral and
-# collapse to "eph", so a WebRTC client picking new ports isn't a change.
-normalize() {
-  awk -v proto="$1" 'NR > 1 {
-    name = $9
-    if (name ~ /->/) next
-    sub(/ \(LISTEN\)$/, "", name)
-    n = split(name, parts, ":")
-    port = parts[n]
-    addr = substr(name, 1, length(name) - length(port) - 1)
-    if (addr ~ /^(127\.|\[::1\]|localhost)/) scope = "loopback"
-    else if (addr == "*") scope = "all"
-    else scope = "addr"
-    if (port == "*") next
-    if (port + 0 >= 49152) port = "eph"
-    print proto, $1, scope, port
-  }'
-}
-
-"$lsof" +c 0 -nP -iTCP -sTCP:LISTEN 2>/dev/null | normalize tcp > "$tmp/tcp"
-"$lsof" +c 0 -nP -iUDP 2>/dev/null | normalize udp > "$tmp/udp"
-sort -u "$tmp/tcp" "$tmp/udp" > "$tmp/listeners"
+# Listeners come from the root job (security-watch-listeners), which sees
+# every account's sockets, root's and _github-runner's included. The owner's
+# own lsof sees only the owner's, so it's a fallback for when the root file is
+# missing, and that is a FAIL either way. A file older than 26h is a FAIL too:
+# the root job runs daily, so it has stopped.
+if [ -f "$root_listeners" ]; then
+  cp "$root_listeners" "$tmp/listeners"
+  if [ -n "$(find "$root_listeners" -mmin +1560 2>/dev/null)" ]; then
+    root_check="FAIL (root listener file older than 26h)"
+  else
+    root_check="ok"
+  fi
+else
+  LSOF=$lsof bash "$listeners_script" > "$tmp/listeners"
+  root_check="FAIL (root listener file missing; only the owner's listeners seen)"
+fi
 # The weekly scan reads this to rank findings that also listen.
 cp "$tmp/listeners" "$state_dir/listeners.txt"
 
 {
+  echo "check root-listeners: $root_check"
   # 1. The app firewall still blocks incoming connections for every Skydive copy.
   IFS=: read -r -a bins <<< "$skydive_bins"
   for bin in "${bins[@]}"; do

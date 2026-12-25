@@ -51,8 +51,11 @@ skydive="$t/Skydive"
 touch "$skydive"
 
 export FIX=$fix
+root_file=$t/monthly/listeners.txt
 run_daily() {
-  SECURITY_WATCH_STATE=$t/state SECURITY_WATCH_MONTHLY=$t/monthly \
+  # The root job's part: write the listener file, unless a test holds it back.
+  [ -e "$fix/no-root-run" ] || LSOF=$t/bin/lsof bash "$here/listeners.sh" "$root_file"
+  SECURITY_WATCH_STATE=$t/state SECURITY_WATCH_MONTHLY=$t/monthly ROOT_LISTENERS=$root_file \
   LSOF=$t/bin/lsof SOCKETFILTERFW=$t/bin/socketfilterfw PGREP=$t/bin/pgrep \
   PLISTBUDDY=$t/bin/plistbuddy CHATGPT_APP=$t/app SKYDIVE_BINS="$skydive:$t/absent" \
   CUA_SOCK=$t/cua.sock PLUGINS_DIR=$t/plugins SECURITY_WATCH_NOTIFY=$t/bin/notify \
@@ -116,6 +119,23 @@ if [ "$rc" -ne 0 ] && [ "$(sent)" -eq "$n" ]; then ok "a failed notify exits non
 run_daily; expect_row "$n" "the change is sent again on the next run" "tcp x all 8080"
 
 if [ "$(ls -ld "$t/state" | cut -c1-10)" = drwx------ ]; then ok "the state dir is private (700)"; else bad "the state dir is private (700)"; fi
+
+# --- root listener file -------------------------------------------------------------
+if grep -qx "check root-listeners: ok" "$t/state/state.txt"; then ok "a fresh root listener file is ok"; else bad "a fresh root listener file is ok"; fi
+if [ "$(ls -l "$root_file" | cut -c1-10)" = -rw-r--r-- ]; then ok "the root listener file is world-readable (644)"; else bad "the root listener file is world-readable (644)"; fi
+if ls "$t/monthly"/*.tmp > /dev/null 2>&1; then bad "no half-written listener file is left"; else ok "no half-written listener file is left"; fi
+
+touch "$fix/no-root-run"
+n=$(sent); echo "tcp sshd all 22" >> "$root_file"; run_daily
+expect_row "$n" "the daily job reads the root file, not its own lsof" "tcp sshd all 22"
+
+n=$(sent); touch -t 202001010000 "$root_file"; run_daily
+expect_row "$n" "a root listener file older than 26h is a FAIL" "root-listeners: FAIL (root listener file older than 26h)"
+
+n=$(sent); rm "$root_file"; run_daily
+expect_row "$n" "a missing root listener file is a FAIL" "root-listeners: FAIL (root listener file missing"
+if grep -qF "tcp ControlCenter all 7000" "$t/state/state.txt"; then ok "without the root file, the owner's lsof is the fallback"; else bad "without the root file, the owner's lsof is the fallback"; fi
+rm "$fix/no-root-run"; run_daily
 
 # --- weekly ---------------------------------------------------------------------
 cat > "$t/bin/brew" <<'EOF'

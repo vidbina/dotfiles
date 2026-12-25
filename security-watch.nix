@@ -27,7 +27,27 @@ let
 in
 {
   launchd.user.agents.security-watch-daily =
-    userJob ./security-watch/daily.sh { Hour = 10; Minute = 0; } { };
+    userJob ./security-watch/daily.sh { Hour = 10; Minute = 0; } {
+      # Fallback only, for when the root listener file is missing.
+      SECURITY_WATCH_LISTENERS = "${./security-watch/listeners.sh}";
+    };
+
+  # Root, so the list includes every account's listeners (root daemons,
+  # _github-runner), not just the owner's. Only lsof runs as root; the file it
+  # writes is world-readable and read by the owner's daily job. It also runs
+  # at load, so the file exists right after a switch.
+  launchd.daemons.security-watch-listeners.serviceConfig = {
+    ProgramArguments = [
+      "/bin/bash"
+      "${./security-watch/listeners.sh}"
+      "/Library/Logs/security-watch/listeners.txt"
+    ];
+    EnvironmentVariables.PATH = path;
+    StartCalendarInterval = [ { Hour = 9; Minute = 45; } ];
+    RunAtLoad = true;
+    StandardOutPath = "/var/log/security-watch-listeners.log";
+    StandardErrorPath = "/var/log/security-watch-listeners.log";
+  };
 
   launchd.user.agents.security-watch-weekly =
     userJob ./security-watch/weekly.sh { Weekday = 1; Hour = 11; Minute = 0; } {
