@@ -1,0 +1,72 @@
+# Tangled from README.org
+# Scheduled, read-only security checks (VID-859). See "Security watch"; the
+# scripts, their tests and the mSCP build live in security/.
+{ pkgs, username, ... }:
+
+let
+  mscp = pkgs.callPackage ./security/mscp.nix { };
+  # The whole folder, so each script can import common.py beside it.
+  scripts = ./security;
+  python = "${pkgs.python3}/bin/python3";
+  home = "/Users/${username}";
+  logs = "${home}/Library/Logs/security-watch.log";
+  # vulnxscan shells out to nix-store; the rest use absolute paths.
+  path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  env = {
+    PATH = path;
+    RIG = "/etc/profiles/per-user/${username}/bin/rig";
+  };
+  userJob = script: when: extraEnv: {
+    serviceConfig = {
+      ProgramArguments = [ python "${scripts}/${script}" ];
+      EnvironmentVariables = env // extraEnv;
+      StartCalendarInterval = [ when ];
+      ProcessType = "Background";
+      StandardOutPath = logs;
+      StandardErrorPath = logs;
+    };
+  };
+in
+{
+  launchd.user.agents.security-watch-daily =
+    userJob "daily.py" { Hour = 10; Minute = 0; } { };
+
+  # Root, so the list includes every account's listeners (root daemons,
+  # _github-runner), not just the owner's. Only lsof runs as root; the file it
+  # writes is world-readable and read by the owner's daily job. It also runs
+  # at load, so the file exists right after a switch.
+  launchd.daemons.security-watch-listeners.serviceConfig = {
+    ProgramArguments = [
+      python
+      "${scripts}/listeners.py"
+      "/Library/Logs/security-watch/listeners.txt"
+    ];
+    EnvironmentVariables.PATH = path;
+    StartCalendarInterval = [ { Hour = 9; Minute = 45; } ];
+    RunAtLoad = true;
+    StandardOutPath = "/var/log/security-watch-listeners.log";
+    StandardErrorPath = "/var/log/security-watch-listeners.log";
+  };
+
+  launchd.user.agents.security-watch-weekly =
+    userJob "weekly.py" { Weekday = 1; Hour = 11; Minute = 0; } {
+      VULNXSCAN = "${pkgs.sbomnix}/bin/vulnxscan";
+      OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
+    };
+
+  launchd.user.agents.security-watch-knockknock =
+    userJob "knockknock_monthly.py" { Day = 1; Hour = 12; Minute = 0; } { };
+
+  # Root, because the compliance checks read system state the owner can't.
+  # --check only; the wrapper refuses arguments.
+  launchd.daemons.security-watch-mscp.serviceConfig = {
+    ProgramArguments = [ python "${scripts}/mscp_monthly.py" ];
+    EnvironmentVariables = {
+      PATH = path;
+      MSCP_COMPLIANCE = "${mscp}/bin/cis_lvl1_compliance.sh";
+    };
+    StartCalendarInterval = [ { Day = 1; Hour = 9; Minute = 30; } ];
+    StandardOutPath = "/var/log/security-watch-mscp.log";
+    StandardErrorPath = "/var/log/security-watch-mscp.log";
+  };
+}
