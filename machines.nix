@@ -15,6 +15,8 @@
       # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
       # Actions runner" below.
       ./github-runner.nix
+      # Scheduled security checks (VID-859), see "Security watch" below.
+      ./security-watch.nix
     ];
   }
   {

@@ -55,8 +55,14 @@ validate:
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity validate
+check-config: tangle verify-parity test-security-watch validate
 	@echo "✅ All checks passed"
+
+# Stub tests for the security watch scripts (VID-859). Every system tool is
+# stubbed, so this reads nothing real and creates no queue rows. Needs jq.
+.PHONY: test-security-watch
+test-security-watch:
+	@bash security-watch/test-security-watch.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
@@ -125,7 +131,8 @@ help:
 	@echo "  make tangle            - Tangle all org files to generate config files"
 	@echo "  make verify-parity     - Verify tangled outputs match committed files"
 	@echo "  make validate          - Validate Nix configuration without building"
-	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
+	@echo "  make check-config      - Verify literate config (tangle + parity + tests + nix validate)"
+	@echo "  make test-security-watch - Stub tests for the security watch scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"

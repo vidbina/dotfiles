@@ -154,8 +154,14 @@ validate:
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity validate
+check-config: tangle verify-parity test-security-watch validate
 	@echo "✅ All checks passed"
+
+# Stub tests for the security watch scripts (VID-859). Every system tool is
+# stubbed, so this reads nothing real and creates no queue rows. Needs jq.
+.PHONY: test-security-watch
+test-security-watch:
+	@bash security-watch/test-security-watch.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
@@ -224,7 +230,8 @@ help:
 	@echo "  make tangle            - Tangle all org files to generate config files"
 	@echo "  make verify-parity     - Verify tangled outputs match committed files"
 	@echo "  make validate          - Validate Nix configuration without building"
-	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
+	@echo "  make check-config      - Verify literate config (tangle + parity + tests + nix validate)"
+	@echo "  make test-security-watch - Stub tests for the security watch scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
@@ -1619,6 +1626,8 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
       # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
       # Actions runner" below.
       ./github-runner.nix
+      # Scheduled security checks (VID-859), see "Security watch" below.
+      ./security-watch.nix
     ];
   }
   {
@@ -2107,6 +2116,833 @@ activationScripts.applications.text = lib.mkForce ''
           " 1>/dev/null
       done
 '';
+#+end_src
+
+*** Security watch
+:PROPERTIES:
+:CUSTOM_ID: security-watch
+:END:
+
+Scheduled, read-only checks that tell the owner when this Mac's exposure
+changes, plus a few host settings that close what the checks would otherwise
+keep finding ([[https://linear.app/asabina/issue/VID-859][VID-859]]). The tool choice is in VID-859 T1; the Skydive
+findings that drive the firewall settings are in [[https://linear.app/asabina/issue/VID-858][VID-858]].
+
+Nothing here fixes anything on its own. Every job reads, writes a report and,
+only when something changed, hands the owner a queue row to
+=operator-agent@kernel= (source =security-watch@dotfiles=, tag =security=).
+
+| Job | Schedule | Runs as | What it does | Reports to |
+|-----+----------+---------+--------------+------------|
+| =security-watch-daily= | daily 10:00 | owner | listeners (=lsof=), ChatGPT/Skydive checks, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
+| =security-watch-weekly= | Mondays 11:00 | owner | =brew vulns=, =vulnxscan= on =/run/current-system=, =osv-scanner= on npm and pip globals | =reports/weekly-<date>.md=; a row only for new high/critical findings |
+| =security-watch-knockknock= | 1st of the month 12:00 | owner | KnockKnock export of everything that starts on its own | =reports/knockknock-<date>.txt=; the daily job reports the summary |
+| =security-watch-mscp= | 1st of the month 09:30 | root | mSCP CIS Level 1 compliance script, =--check= only | =/Library/Logs/security-watch/mscp-<yyyy-mm>.txt=; the daily job reports the summary |
+
+launchd runs a calendar job that was missed while the Mac slept once it wakes.
+
+**** What the daily check looks at
+
+- *Listeners.* =lsof= for TCP listeners and UDP sockets, one line per
+  protocol, program, bind scope (=loopback=, =all= or =addr= for one interface
+  address) and port. Ports from 49152 up count as =eph=, so a WebRTC client
+  picking new ports every session isn't a change. Running as the owner, it
+  sees only the owner's processes; root and service accounts (=_github-runner=)
+  are out of view.
+- *The owner's ChatGPT choices* (VID-858). The =chatgpt= cask updates itself
+  outside darwin-rebuild (=auto_updates=, and =onActivation.upgrade = false=),
+  so an update could undo them silently:
+  1. the app firewall still blocks incoming connections for both Skydive
+     copies (=~/.codex/skydive= and the one inside =ChatGPT.app=), via
+     =socketfilterfw --getappblocked=;
+  2. Codex Computer Use stays off: no =SkyComputerUseService= process, and no
+     =/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock=
+     (checked by name; nothing connects to it);
+  3. =/Library/Security/SecurityAgentPlugins= holds no OpenAI, Sky or CUA
+     bundle;
+  4. the =ChatGPT.app= version, so a version change explains a new finding.
+- *Monthly summaries*, one line each from the mSCP and KnockKnock jobs.
+
+A row goes out on the first run (the baseline) and whenever any of that
+changes. A failing check that stays failing isn't sent again. If the row can't
+be created, the old state is kept and the next run tries again.
+
+**** The weekly scan
+
+| Scanner | Covers | Why this one |
+|---------+--------+--------------|
+| =brew vulns= (built into Homebrew) | Homebrew formulae, not casks | the only scanner that knows Homebrew's patches |
+| =vulnxscan= (sbomnix) | the nix system closure | runs vulnix, grype and OSV in one pass and gives a CVSS score per finding, which the high/critical rule needs. Tried on this Mac and works on darwin; vulnix alone works too but has no severity to filter on |
+| =osv-scanner= | npm globals (Homebrew's and mise's =latest= node) and pip globals (each pip's =freeze=) | OSV covers both ecosystems |
+
+High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on
+2026-12-25 found 107 high or critical matches in the system closure, many of
+them old CVEs matched by name, so a row for every high finding every week
+would be noise. A row goes out only when a high or critical finding is *new*
+since the last scan, plus one baseline row on the first run. Findings in a
+package whose name matches a listening program are marked =LISTENING= and
+listed first. That match is by name, so it's a hint, not proof.
+
+**** mSCP and KnockKnock
+
+- *mSCP* ([[https://github.com/usnistgov/macos_security][NIST macOS Security Compliance Project]]): the =cis_lvl1= compliance
+  script is generated at build time from the =tahoe= (macOS 26) branch, pinned
+  to a commit. A root daemon runs it monthly with =--check --quiet=1= and
+  =--non_compliant=. The wrapper takes no arguments and never runs =--fix= or
+  =--cfc=; the stub test checks that. The script also records results in
+  =/Library/Preferences/org.cis_lvl1.audit.plist= and
+  =/Library/Logs/cis_lvl1_baseline.log=, as mSCP always does. Read the fails
+  and encode the ones worth fixing in this file; don't remediate with mSCP.
+- *KnockKnock* ([[https://objective-see.org/products/knockknock.html][Objective-See]], Homebrew cask): =KnockKnock -whosthere -skipVT=
+  monthly. It needs Full Disk Access to see everything; without it the summary
+  says =FAILED=. VirusTotal lookups are off. BlockBlock isn't included:
+  nix-darwin rewrites its launch daemons on every switch, so it would alert on
+  each one.
+
+**** LuLu
+
+[[https://objective-see.org/products/lulu.html][LuLu]] (Homebrew cask) is an outbound firewall per app. Run it in *passive
+mode*, which allows and logs connections without prompting, so nothing waits on
+an alert while agents work unattended. Switch to alerting mode only while at the
+desk and tightening rules.
+
+**** Host settings
+
+- *App firewall* on, with stealth mode, and =allowSignedApp = false=.
+  Skydive is signed by OpenAI, so with the default the firewall would let its
+  LAN and IPv6 ports through without asking. With =false=, macOS asks once;
+  answer *Deny* (VID-858: its media goes out through outbound connections, so
+  nothing should break). =allowSigned= (Apple's own software) keeps its default.
+- *Screen lock*: ask for the password immediately (delay 0) once the screen
+  saver starts or the display sleeps. Recent macOS may ignore these
+  =com.apple.screensaver= keys in favour of Lock Screen settings; the monthly
+  mSCP check reports whether it holds.
+- *Automatic security updates*: check, download, and install security
+  responses and system data files automatically. Full macOS upgrades are not
+  installed automatically, since they restart the Mac.
+
+**** Owner steps, after the switch
+
+1. *Skydive Deny.* When macOS asks whether Skydive may accept incoming
+   connections, answer *Deny*. If it doesn't ask, set it in System Settings →
+   Network → Firewall → Options. Test: a Skydive voice session still connects.
+2. *LuLu.* Open LuLu once, approve its system extension and network filter in
+   System Settings, then pick passive mode (allow, don't create rules) in its
+   settings.
+3. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
+   Disk Access → add =/Applications/KnockKnock.app=.
+4. *Confirm a row arrives.* The first daily run sends a baseline row to
+   =operator-agent@kernel=. To run it now instead of at 10:00:
+
+   #+begin_src sh :tangle no
+   launchctl kickstart gui/$(id -u)/org.nixos.security-watch-daily
+   #+end_src
+
+**** Undo
+
+- One job: remove its block from =security-watch.nix= below and switch.
+- Everything: remove =./security-watch.nix= from =machines.nix=, the
+  =networking.applicationFirewall= and settings blocks and the two casks
+  below, then switch. Turning the firewall off afterwards is
+  =sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off=,
+  since nix-darwin leaves a removed setting where it was.
+- Reports and state: =~/.local/state/security-watch= and
+  =/Library/Logs/security-watch=.
+
+**** Settings and casks
+
+#+begin_src nix :noweb-ref nix-darwin
+# App firewall (VID-859, VID-858): on, stealth, and ask before letting a signed
+# app accept incoming connections, so Skydive's ports can be denied.
+networking.applicationFirewall = {
+  enable = true;
+  enableStealthMode = true;
+  allowSignedApp = false;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref darwin-system
+# Screen lock (VID-859): ask for the password immediately.
+defaults.screensaver = {
+  askForPassword = true;
+  askForPasswordDelay = 0;
+};
+# Automatic security updates (VID-859): security responses and system data
+# files install on their own; full macOS upgrades don't.
+defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate" = {
+  AutomaticCheckEnabled = true;
+  AutomaticDownload = true;
+  CriticalUpdateInstall = true;
+  ConfigDataInstall = true;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"knockknock"
+"lulu"
+#+end_src
+
+**** Module
+
+#+begin_src nix :tangle security-watch.nix
+# Tangled from README.org
+# Scheduled, read-only security checks (VID-859). See "Security watch".
+{ pkgs, username, ... }:
+
+let
+  mscp = pkgs.callPackage ./security-watch/mscp.nix { };
+  home = "/Users/${username}";
+  logs = "${home}/Library/Logs/security-watch.log";
+  # vulnxscan shells out to nix-store; the rest use absolute paths.
+  path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  env = {
+    PATH = path;
+    SECURITY_WATCH_NOTIFY = "${./security-watch/notify.sh}";
+    RIG = "/etc/profiles/per-user/${username}/bin/rig";
+    JQ = "${pkgs.jq}/bin/jq";
+  };
+  userJob = script: when: extraEnv: {
+    serviceConfig = {
+      ProgramArguments = [ "/bin/bash" "${script}" ];
+      EnvironmentVariables = env // extraEnv;
+      StartCalendarInterval = [ when ];
+      ProcessType = "Background";
+      StandardOutPath = logs;
+      StandardErrorPath = logs;
+    };
+  };
+in
+{
+  launchd.user.agents.security-watch-daily =
+    userJob ./security-watch/daily.sh { Hour = 10; Minute = 0; } { };
+
+  launchd.user.agents.security-watch-weekly =
+    userJob ./security-watch/weekly.sh { Weekday = 1; Hour = 11; Minute = 0; } {
+      VULNXSCAN = "${pkgs.sbomnix}/bin/vulnxscan";
+      OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
+    };
+
+  launchd.user.agents.security-watch-knockknock =
+    userJob ./security-watch/knockknock-monthly.sh { Day = 1; Hour = 12; Minute = 0; } { };
+
+  # Root, because the compliance checks read system state the owner can't.
+  # --check only; the wrapper refuses arguments.
+  launchd.daemons.security-watch-mscp.serviceConfig = {
+    ProgramArguments = [ "/bin/bash" "${./security-watch/mscp-monthly.sh}" ];
+    EnvironmentVariables = {
+      PATH = path;
+      MSCP_COMPLIANCE = "${mscp}/bin/cis_lvl1_compliance.sh";
+    };
+    StartCalendarInterval = [ { Day = 1; Hour = 9; Minute = 30; } ];
+    StandardOutPath = "/var/log/security-watch-mscp.log";
+    StandardErrorPath = "/var/log/security-watch-mscp.log";
+  };
+}
+#+end_src
+
+The compliance script is generated, not vendored: mSCP's =generate_guidance.py=
+builds it from the pinned baseline. The generator then tries to render the
+guide with asciidoctor, which isn't there and isn't needed, so the build only
+checks that the script came out.
+
+#+begin_src nix :tangle security-watch/mscp.nix :mkdirp yes
+# Tangled from README.org
+# mSCP cis_lvl1 compliance script, generated from a pinned commit (VID-859).
+{ stdenvNoCC, fetchFromGitHub, python3, which }:
+
+stdenvNoCC.mkDerivation {
+  pname = "mscp-cis-lvl1";
+  version = "tahoe-cf656e8";
+  src = fetchFromGitHub {
+    owner = "usnistgov";
+    repo = "macos_security";
+    rev = "cf656e844a4091868b2eeb8e6405f8f83952d08f";
+    hash = "sha256-KeYoMRKT7REbYQ5exzmjEJbnPXGnY8tD4eHRcHgoyKM=";
+  };
+  nativeBuildInputs = [ (python3.withPackages (ps: [ ps.pyyaml ps.xlwt ])) which ];
+  buildPhase = ''
+    # The guide render at the end fails without asciidoctor; only the script matters.
+    python3 scripts/generate_guidance.py -s baselines/cis_lvl1.yaml || true
+    test -s build/cis_lvl1/cis_lvl1_compliance.sh
+  '';
+  installPhase = ''
+    install -Dm755 build/cis_lvl1/cis_lvl1_compliance.sh $out/bin/cis_lvl1_compliance.sh
+  '';
+}
+#+end_src
+
+**** Scripts
+
+#+begin_src bash :tangle security-watch/notify.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): hand one security-watch report to the
+# owner as a queue row to operator-agent@kernel, which relays to the owner.
+# Usage: notify.sh <summary> <body-file>. Exits non-zero if the row wasn't
+# created, so the caller keeps its old state and tries again next run.
+set -u
+summary=$1
+body=$2
+rig=${RIG:-rig}
+"$rig" queue create \
+  --source security-watch@dotfiles \
+  --destination operator-agent@kernel \
+  --summary "$summary" \
+  --body-file "$body" \
+  --tags security,vid-859 > /dev/null
+#+end_src
+
+#+begin_src bash :tangle security-watch/daily.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): daily security watch, run by a launchd
+# user agent as the owner. Read-only: it lists listeners and checks that the
+# owner's ChatGPT/Skydive choices still hold, then compares the result with
+# the last run. It sends a queue row only when something changed (or on the
+# first run, as a baseline). It never connects to a socket or changes a setting.
+set -u
+
+state_dir=${SECURITY_WATCH_STATE:-$HOME/.local/state/security-watch}
+monthly_dir=${SECURITY_WATCH_MONTHLY:-/Library/Logs/security-watch}
+lsof=${LSOF:-/usr/sbin/lsof}
+socketfilterfw=${SOCKETFILTERFW:-/usr/libexec/ApplicationFirewall/socketfilterfw}
+pgrep=${PGREP:-/usr/bin/pgrep}
+plistbuddy=${PLISTBUDDY:-/usr/libexec/PlistBuddy}
+chatgpt_app=${CHATGPT_APP:-/Applications/ChatGPT.app}
+skydive_bins=${SKYDIVE_BINS:-$HOME/.codex/skydive/Skydive.app/Contents/MacOS/Skydive:$chatgpt_app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive}
+cua_sock=${CUA_SOCK:-/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock}
+plugins_dir=${PLUGINS_DIR:-/Library/Security/SecurityAgentPlugins}
+notify=${SECURITY_WATCH_NOTIFY:?SECURITY_WATCH_NOTIFY must name the notify script}
+
+mkdir -p "$state_dir"
+chmod 700 "$state_dir"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/security-watch.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+# One line per listener: proto, command, bind scope, port. Scope is loopback,
+# all (wildcard) or addr (one interface address, not recorded because DHCP and
+# IPv6 privacy addresses change). Ports at or above 49152 are ephemeral and
+# collapse to "eph", so a WebRTC client picking new ports isn't a change.
+normalize() {
+  awk -v proto="$1" 'NR > 1 {
+    name = $9
+    if (name ~ /->/) next
+    sub(/ \(LISTEN\)$/, "", name)
+    n = split(name, parts, ":")
+    port = parts[n]
+    addr = substr(name, 1, length(name) - length(port) - 1)
+    if (addr ~ /^(127\.|\[::1\]|localhost)/) scope = "loopback"
+    else if (addr == "*") scope = "all"
+    else scope = "addr"
+    if (port == "*") next
+    if (port + 0 >= 49152) port = "eph"
+    print proto, $1, scope, port
+  }'
+}
+
+"$lsof" +c 0 -nP -iTCP -sTCP:LISTEN 2>/dev/null | normalize tcp > "$tmp/tcp"
+"$lsof" +c 0 -nP -iUDP 2>/dev/null | normalize udp > "$tmp/udp"
+sort -u "$tmp/tcp" "$tmp/udp" > "$tmp/listeners"
+# The weekly scan reads this to rank findings that also listen.
+cp "$tmp/listeners" "$state_dir/listeners.txt"
+
+{
+  # 1. The app firewall still blocks incoming connections for every Skydive copy.
+  IFS=: read -r -a bins <<< "$skydive_bins"
+  for bin in "${bins[@]}"; do
+    if [ ! -e "$bin" ]; then
+      echo "check firewall-skydive $bin: n/a (absent)"
+    elif "$socketfilterfw" --getappblocked "$bin" 2>&1 | grep -q "is blocked"; then
+      echo "check firewall-skydive $bin: ok"
+    else
+      echo "check firewall-skydive $bin: FAIL (incoming not blocked)"
+    fi
+  done
+  # 2. Codex Computer Use stays off: no process, no socket (checked by name only).
+  if "$pgrep" -x SkyComputerUseService > /dev/null 2>&1; then
+    echo "check computer-use-process: FAIL (SkyComputerUseService running)"
+  else
+    echo "check computer-use-process: ok"
+  fi
+  if [ -e "$cua_sock" ]; then
+    echo "check computer-use-socket: FAIL ($cua_sock present)"
+  else
+    echo "check computer-use-socket: ok"
+  fi
+  # 3. No OpenAI or CUA authorization plugin in the login window.
+  found=$(ls -1 "$plugins_dir" 2>/dev/null | grep -iE 'openai|sky|cua' | tr '\n' ' ')
+  if [ -n "$found" ]; then
+    echo "check security-agent-plugins: FAIL ($found)"
+  else
+    echo "check security-agent-plugins: ok"
+  fi
+  # 4. The ChatGPT version, so a self-update explains a new finding.
+  version=$("$plistbuddy" -c "Print :CFBundleShortVersionString" "$chatgpt_app/Contents/Info.plist" 2>/dev/null || echo absent)
+  echo "info chatgpt-version: $version"
+  # Monthly results, written by the mSCP daemon and the KnockKnock agent.
+  for summary in "$monthly_dir/mscp-latest.summary" "$state_dir/knockknock-latest.summary"; do
+    [ -r "$summary" ] && echo "info $(head -n 1 "$summary")"
+  done
+} > "$tmp/checks"
+
+cat "$tmp/listeners" "$tmp/checks" > "$tmp/state"
+
+body="$tmp/body"
+if [ ! -f "$state_dir/state.txt" ]; then
+  summary="Security watch baseline recorded on $(hostname -s)"
+  { echo "First run of the daily security watch (VID-859). From now on a row comes only when this changes."; echo; grep ' FAIL ' "$tmp/checks"; echo; cat "$tmp/state"; } > "$body"
+elif ! cmp -s "$state_dir/state.txt" "$tmp/state"; then
+  summary="Security watch: change on $(hostname -s)"
+  {
+    echo "The daily security watch (VID-859) saw a change since the last run."
+    echo
+    echo "Failing checks now:"
+    grep ' FAIL ' "$tmp/checks" || echo "(none)"
+    echo
+    echo "Listeners beyond loopback that are new:"
+    diff "$state_dir/state.txt" "$tmp/state" | awk '/^> (tcp|udp) / && $4 != "loopback" {print substr($0, 3)}' | grep . || echo "(none)"
+    echo
+    echo "Full diff (< before, > now):"
+    diff "$state_dir/state.txt" "$tmp/state"
+  } > "$body"
+else
+  date -u +%FT%TZ > "$state_dir/last-run"
+  exit 0
+fi
+
+# Save the new state only once the row went out, so a failed delivery is
+# retried on the next run.
+if "$notify" "$summary" "$body"; then
+  cp "$tmp/state" "$state_dir/state.txt"
+  date -u +%FT%TZ > "$state_dir/last-run"
+else
+  echo "security-watch: notify failed; state not saved, will retry next run" >&2
+  exit 1
+fi
+#+end_src
+
+#+begin_src bash :tangle security-watch/weekly.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): weekly vulnerability scan, run by a
+# launchd user agent as the owner. Read-only. Three scanners:
+#   - brew vulns: Homebrew formulae (casks aren't covered)
+#   - vulnxscan (sbomnix): the nix system closure, via vulnix, grype and OSV
+#   - osv-scanner: npm globals and pip globals
+# Every high or critical finding goes into a report file. A queue row goes out
+# only when a high or critical finding is new since the last scan (or on the
+# first run), and findings in packages that also listen are listed first.
+set -u
+
+state_dir=${SECURITY_WATCH_STATE:-$HOME/.local/state/security-watch}
+brew=${BREW:-/opt/homebrew/bin/brew}
+vulnxscan=${VULNXSCAN:-vulnxscan}
+osv_scanner=${OSV_SCANNER:-osv-scanner}
+jq=${JQ:-jq}
+system_path=${SYSTEM_PATH:-/run/current-system}
+npm_dirs=${NPM_GLOBAL_DIRS:-/opt/homebrew/lib/node_modules:$HOME/.local/share/mise/installs/node/latest/lib/node_modules}
+pip_bins=${PIP_BINS:-/opt/homebrew/bin/pip3:$HOME/.local/share/mise/shims/pip3}
+notify=${SECURITY_WATCH_NOTIFY:?SECURITY_WATCH_NOTIFY must name the notify script}
+
+mkdir -p "$state_dir/reports"
+chmod 700 "$state_dir"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/security-scan.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+errors="$tmp/errors"
+: > "$errors"
+: > "$tmp/high"
+
+# Each scanner appends "<source> <package> <id> <severity>" lines for high and
+# critical findings. A scanner that produced no parsable output is an error,
+# reported, not a clean result.
+
+# Homebrew: exits 1 when it finds something, so judge by the JSON.
+"$brew" vulns --json --severity high > "$tmp/brew.json" 2>> "$tmp/brew.err"
+if "$jq" -e .findings "$tmp/brew.json" > /dev/null 2>&1; then
+  "$jq" -r '.findings[] | .formula as $f | .vulnerabilities[]
+    | select(.severity == "HIGH" or .severity == "CRITICAL")
+    | "brew \($f) \(.id) \(.severity | ascii_downcase)"' "$tmp/brew.json" >> "$tmp/high"
+else
+  echo "brew vulns: no result ($(tail -n 1 "$tmp/brew.err"))" >> "$errors"
+fi
+
+# Nix system closure: CVSS 7.0 and up counts as high.
+"$vulnxscan" "$system_path" --out "$tmp/vulns.csv" > "$tmp/vulnxscan.log" 2>&1
+if [ -s "$tmp/vulns.csv" ]; then
+  awk -F'","' 'NR > 1 && $5 != "" && $5 + 0 >= 7 {
+      sub(/^"/, "", $1)
+      sev = ($5 + 0 >= 9) ? "critical" : "high"
+      print "nix", $3, $1, sev, "(cvss " $5 ", " $9 " scanners)"
+    }' "$tmp/vulns.csv" >> "$tmp/high"
+else
+  echo "vulnxscan: no result ($(tail -n 1 "$tmp/vulnxscan.log"))" >> "$errors"
+fi
+
+# npm and pip globals. pip has no lockfile, so freeze each pip's packages
+# into a requirements.txt and scan that.
+set --
+IFS=: read -r -a dirs <<< "$npm_dirs"
+for d in "${dirs[@]}"; do [ -d "$d" ] && set -- "$@" "$d"; done
+IFS=: read -r -a pips <<< "$pip_bins"
+i=0
+for p in "${pips[@]}"; do
+  [ -x "$p" ] || continue
+  i=$((i + 1))
+  mkdir -p "$tmp/pip$i"
+  "$p" freeze --all > "$tmp/pip$i/requirements.txt" 2>/dev/null && set -- "$@" -L "$tmp/pip$i/requirements.txt"
+done
+if [ "$#" -gt 0 ]; then
+  "$osv_scanner" scan source -r --allow-no-lockfiles --format json "$@" > "$tmp/osv.json" 2> "$tmp/osv.err"
+  if "$jq" -e . "$tmp/osv.json" > /dev/null 2>&1; then
+    "$jq" -r '.results[]?.packages[]? | .package.name as $n | .groups[]?
+      | select((.max_severity // "0" | tonumber? // 0) >= 7)
+      | "osv \($n) \(.ids[0]) \(if (.max_severity | tonumber) >= 9 then "critical" else "high" end)"' \
+      "$tmp/osv.json" >> "$tmp/high"
+  else
+    echo "osv-scanner: no result ($(tail -n 1 "$tmp/osv.err"))" >> "$errors"
+  fi
+fi
+
+# Rank: a finding whose package names a listening command (from the daily
+# watch) goes first. A name match is a heuristic, not proof.
+listening="$tmp/listening"
+awk '{print tolower($2)}' "$state_dir/listeners.txt" 2>/dev/null | sort -u > "$listening"
+awk -v lf="$listening" 'BEGIN { while ((getline l < lf) > 0) cmd[l] = 1 }
+  { p = tolower($2); hit = 0
+    for (c in cmd) if (c == p || (length(p) >= 3 && index(c, p) == 1)) hit = 1
+    print (hit ? "0 LISTENING " : "1 ") $0 }' "$tmp/high" | sort -u | cut -d' ' -f2- > "$tmp/ranked"
+
+# The key for "new" leaves out the CVSS detail, so a rescored finding isn't new.
+awk '{ sub(/^LISTENING /, ""); print $1, $2, $3 }' "$tmp/ranked" | sort -u > "$tmp/keys"
+report="$state_dir/reports/weekly-$(date +%F).md"
+{
+  echo "# Weekly vulnerability scan, $(date +%F)"
+  echo
+  echo "High or critical findings: $(wc -l < "$tmp/keys" | tr -d ' ')"
+  echo
+  if [ -s "$errors" ]; then echo "## Scanner errors"; echo; sed 's/^/- /' "$errors"; echo; fi
+  echo "## Findings (listening packages first)"
+  echo
+  sed 's/^/- /' "$tmp/ranked"
+} > "$report"
+chmod 600 "$report"
+
+if [ -f "$state_dir/weekly-keys.txt" ]; then
+  comm -13 "$state_dir/weekly-keys.txt" "$tmp/keys" > "$tmp/new"
+  title="Security scan: new high/critical findings on $(hostname -s)"
+else
+  cp "$tmp/keys" "$tmp/new"
+  title="Security scan baseline on $(hostname -s)"
+fi
+
+if [ ! -s "$tmp/new" ] && [ ! -s "$errors" ]; then
+  cp "$tmp/keys" "$state_dir/weekly-keys.txt"
+  exit 0
+fi
+
+body="$tmp/body"
+{
+  echo "Weekly vulnerability scan (VID-859). Full report: $report"
+  echo
+  if [ -s "$errors" ]; then echo "Scanner errors:"; cat "$errors"; echo; fi
+  if [ -s "$tmp/new" ]; then
+    echo "New high or critical findings (listening packages first):"
+    grep -F -f "$tmp/new" "$tmp/ranked" | head -n 50
+  fi
+} > "$body"
+[ -s "$tmp/new" ] || title="Security scan: a scanner failed on $(hostname -s)"
+
+if "$notify" "$title" "$body"; then
+  cp "$tmp/keys" "$state_dir/weekly-keys.txt"
+else
+  echo "security-scan: notify failed; keys not saved, will retry next run" >&2
+  exit 1
+fi
+#+end_src
+
+#+begin_src bash :tangle security-watch/mscp-monthly.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): monthly mSCP CIS Level 1 check, run by a
+# root launchd daemon. --check ONLY: it records what passes and fails, and it
+# never runs --fix or --cfc. It takes no arguments, so nothing can add one.
+set -u
+[ "$#" -eq 0 ] || { echo "mscp-monthly: takes no arguments" >&2; exit 2; }
+
+mscp=${MSCP_COMPLIANCE:?MSCP_COMPLIANCE must name cis_lvl1_compliance.sh}
+out_dir=${SECURITY_WATCH_MONTHLY:-/Library/Logs/security-watch}
+mkdir -p "$out_dir"
+chmod 755 "$out_dir"
+
+report="$out_dir/mscp-$(date +%Y-%m).txt"
+# --quiet=1 prints only failed and exempted rules.
+"$mscp" --check --quiet=1 > "$report" 2>&1
+status=$?
+count=$("$mscp" --non_compliant 2>&1 | tr -s '\n' ' ')
+chmod 644 "$report"
+
+summary="mscp $(date +%F) exit=$status ${count:-no count} report=$report"
+printf '%s\n' "$summary" > "$out_dir/mscp-latest.summary"
+chmod 644 "$out_dir/mscp-latest.summary"
+#+end_src
+
+#+begin_src bash :tangle security-watch/knockknock-monthly.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): monthly KnockKnock export, run by a
+# launchd user agent as the owner. Lists everything set to start on its own
+# (launch agents and daemons, login items, extensions), saves it, and writes a
+# one-line summary of what was added or removed since last month. The daily
+# watch picks that line up and reports it. VirusTotal lookups are off.
+set -u -o pipefail
+
+state_dir=${SECURITY_WATCH_STATE:-$HOME/.local/state/security-watch}
+knockknock=${KNOCKKNOCK:-/Applications/KnockKnock.app/Contents/MacOS/KnockKnock}
+jq=${JQ:-jq}
+mkdir -p "$state_dir/reports"
+chmod 700 "$state_dir"
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/knockknock.XXXXXX") || exit 1
+trap 'rm -rf "$tmp"' EXIT
+
+today=$(date +%F)
+if [ ! -x "$knockknock" ]; then
+  echo "knockknock $today FAILED (not installed)" > "$state_dir/knockknock-latest.summary"
+  exit 1
+fi
+"$knockknock" -whosthere -skipVT > "$tmp/scan.json" 2> "$tmp/err"
+# One line per item: the plugin (category) and the item's path or name.
+if ! "$jq" -r 'to_entries[] | .key as $p | .value[] | "\($p)\t\(.path // .name // "?")"' \
+    "$tmp/scan.json" 2>/dev/null | sort -u > "$tmp/items"; then
+  echo "knockknock $today FAILED (no JSON; Full Disk Access granted?)" > "$state_dir/knockknock-latest.summary"
+  exit 1
+fi
+
+report="$state_dir/reports/knockknock-$today.txt"
+cp "$tmp/items" "$report"
+chmod 600 "$report"
+added=0
+removed=0
+if [ -f "$state_dir/knockknock-items.txt" ]; then
+  added=$(comm -13 "$state_dir/knockknock-items.txt" "$tmp/items" | wc -l | tr -d ' ')
+  removed=$(comm -23 "$state_dir/knockknock-items.txt" "$tmp/items" | wc -l | tr -d ' ')
+  comm -3 "$state_dir/knockknock-items.txt" "$tmp/items" > "$state_dir/reports/knockknock-$today.diff"
+fi
+cp "$tmp/items" "$state_dir/knockknock-items.txt"
+echo "knockknock $today items=$(wc -l < "$tmp/items" | tr -d ' ') added=$added removed=$removed report=$report" \
+  > "$state_dir/knockknock-latest.summary"
+#+end_src
+
+The stub test runs in =make check-config= (and so in CI):
+
+#+begin_src bash :tangle security-watch/test-security-watch.sh :tangle-mode (identity #o755) :mkdirp yes
+#!/bin/bash
+# Tangled from README.org (VID-859): stub tests for the security watch. Every
+# system tool is a stub in a scratch dir; nothing real is read or contacted,
+# and no queue row is created (notify is a stub that records its calls).
+# Needs jq.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+t=$(mktemp -d "${TMPDIR:-/tmp}/swt.XXXXXX")
+trap 'rm -rf "$t"' EXIT
+fails=0
+ok() { echo "OK   $1"; }
+bad() { echo "FAIL $1"; fails=$((fails + 1)); }
+
+mkdir -p "$t/bin" "$t/state" "$t/monthly" "$t/plugins" "$t/app/Contents" "$t/fixtures"
+
+# --- stubs -------------------------------------------------------------------
+cat > "$t/bin/lsof" <<'EOF'
+#!/bin/bash
+case "$*" in
+  *iTCP*) cat "$FIX/tcp" ;;
+  *iUDP*) cat "$FIX/udp" ;;
+esac
+EOF
+cat > "$t/bin/socketfilterfw" <<'EOF'
+#!/bin/bash
+if [ -e "$FIX/fw-blocked" ]; then echo "Incoming connection to $2 is blocked."; else echo "Incoming connection to $2 is permitted."; fi
+EOF
+cat > "$t/bin/pgrep" <<'EOF'
+#!/bin/bash
+[ -e "$FIX/cua-running" ]
+EOF
+cat > "$t/bin/plistbuddy" <<'EOF'
+#!/bin/bash
+cat "$FIX/version"
+EOF
+cat > "$t/bin/notify" <<'EOF'
+#!/bin/bash
+[ -e "$FIX/notify-fails" ] && exit 1
+n=$(ls "$FIX"/sent.* 2>/dev/null | wc -l | tr -d ' ')
+{ echo "SUMMARY: $1"; cat "$2"; } > "$FIX/sent.$((n + 1))"
+EOF
+chmod +x "$t/bin/"*
+
+fix=$t/fixtures
+header="COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME"
+printf '%s\n%s\n' "$header" "rig 10 v 3u IPv4 0x1 0t0 TCP 127.0.0.1:7433 (LISTEN)" > "$fix/tcp"
+printf '%s\n%s\n%s\n' "$header" "Skydive 11 v 4u IPv4 0x2 0t0 UDP 192.168.1.5:54852" "mDNS 12 v 5u IPv4 0x3 0t0 UDP *:5353" > "$fix/udp"
+echo "26.1218.1" > "$fix/version"
+touch "$fix/fw-blocked"
+skydive="$t/Skydive"
+touch "$skydive"
+
+export FIX=$fix
+run_daily() {
+  SECURITY_WATCH_STATE=$t/state SECURITY_WATCH_MONTHLY=$t/monthly \
+  LSOF=$t/bin/lsof SOCKETFILTERFW=$t/bin/socketfilterfw PGREP=$t/bin/pgrep \
+  PLISTBUDDY=$t/bin/plistbuddy CHATGPT_APP=$t/app SKYDIVE_BINS="$skydive:$t/absent" \
+  CUA_SOCK=$t/cua.sock PLUGINS_DIR=$t/plugins SECURITY_WATCH_NOTIFY=$t/bin/notify \
+  bash "$here/daily.sh"
+}
+sent() { ls "$fix"/sent.* 2>/dev/null | wc -l | tr -d ' '; }
+last() { cat "$fix/sent.$(sent)"; }
+expect_row() { # name, pattern
+  before=$1; shift
+  name=$1; pattern=$2
+  if [ "$(sent)" -gt "$before" ] && last | grep -qF -- "$pattern"; then ok "$name"; else bad "$name"; fi
+}
+expect_silent() {
+  before=$1; name=$2
+  if [ "$(sent)" -eq "$before" ]; then ok "$name"; else bad "$name"; fi
+}
+
+# --- daily ----------------------------------------------------------------------
+n=$(sent); run_daily; expect_row "$n" "first run sends a baseline row" "baseline recorded"
+n=$(sent); run_daily; expect_silent "$n" "an unchanged second run is silent"
+
+n=$(sent)
+printf '%s\n' "Skydive 11 v 4u IPv4 0x2 0t0 UDP 192.168.1.5:61001" "mDNS 12 v 5u IPv4 0x3 0t0 UDP *:5353" | cat <(echo "$header") - > "$fix/udp"
+run_daily; expect_silent "$n" "an ephemeral port change is not a change"
+
+n=$(sent)
+echo "ControlCenter 13 v 6u IPv6 0x4 0t0 TCP *:7000 (LISTEN)" >> "$fix/tcp"
+run_daily; expect_row "$n" "a new all-interfaces listener sends a row" "tcp ControlCenter all 7000"
+if last | sed -n '/Listeners beyond loopback/,/Full diff/p' | grep -qF "tcp ControlCenter all 7000"; then ok "it is listed under new listeners beyond loopback"; else bad "it is listed under new listeners beyond loopback"; fi
+
+n=$(sent); rm "$fix/fw-blocked"; run_daily
+expect_row "$n" "Skydive no longer blocked by the firewall is a FAIL" "firewall-skydive $skydive: FAIL"
+if grep -qF "$t/absent: n/a" "$t/state/state.txt"; then ok "an absent Skydive copy is n/a, not a FAIL"; else bad "an absent Skydive copy is n/a, not a FAIL"; fi
+touch "$fix/fw-blocked"; run_daily
+
+n=$(sent); touch "$t/cua.sock"; run_daily
+expect_row "$n" "the Computer Use socket appearing is a FAIL" "computer-use-socket: FAIL"
+rm "$t/cua.sock"; run_daily
+
+n=$(sent); touch "$fix/cua-running"; run_daily
+expect_row "$n" "SkyComputerUseService running is a FAIL" "computer-use-process: FAIL"
+rm "$fix/cua-running"; run_daily
+
+n=$(sent); mkdir "$t/plugins/OpenAILockScreen.bundle"; run_daily
+expect_row "$n" "an OpenAI SecurityAgent plugin is a FAIL" "security-agent-plugins: FAIL (OpenAILockScreen.bundle"
+rmdir "$t/plugins/OpenAILockScreen.bundle"; run_daily
+
+n=$(sent); echo "26.1230.2" > "$fix/version"; run_daily
+expect_row "$n" "a ChatGPT version change is reported" "chatgpt-version: 26.1230.2"
+
+n=$(sent); echo "mscp 2027-01-01 exit=0 non_compliant=12" > "$t/monthly/mscp-latest.summary"; run_daily
+expect_row "$n" "a new mSCP summary is reported" "mscp 2027-01-01"
+
+n=$(sent); echo "knockknock 2027-01-01 items=40 added=2 removed=0" > "$t/state/knockknock-latest.summary"; run_daily
+expect_row "$n" "a new KnockKnock summary is reported" "added=2"
+
+touch "$fix/notify-fails"; echo "x 14 v 7u IPv4 0x5 0t0 TCP *:8080 (LISTEN)" >> "$fix/tcp"
+n=$(sent); run_daily; rc=$?
+rm "$fix/notify-fails"
+if [ "$rc" -ne 0 ] && [ "$(sent)" -eq "$n" ]; then ok "a failed notify exits non-zero"; else bad "a failed notify exits non-zero"; fi
+run_daily; expect_row "$n" "the change is sent again on the next run" "tcp x all 8080"
+
+if [ "$(ls -ld "$t/state" | cut -c1-10)" = drwx------ ]; then ok "the state dir is private (700)"; else bad "the state dir is private (700)"; fi
+
+# --- weekly ---------------------------------------------------------------------
+cat > "$t/bin/brew" <<'EOF'
+#!/bin/bash
+cat "$FIX/brew.json"; exit 1
+EOF
+cat > "$t/bin/vulnxscan" <<'EOF'
+#!/bin/bash
+[ -e "$FIX/vulnx-fails" ] && { echo "boom" >&2; exit 1; }
+cp "$FIX/vulns.csv" "$3"
+EOF
+cat > "$t/bin/osv" <<'EOF'
+#!/bin/bash
+cat "$FIX/osv.json"; exit 1
+EOF
+cat > "$t/bin/pip3" <<'EOF'
+#!/bin/bash
+echo "requests==2.0.0"
+EOF
+chmod +x "$t/bin/"*
+mkdir -p "$t/npm"
+cat > "$fix/brew.json" <<'EOF'
+{"findings":[{"formula":"openssl@3","vulnerabilities":[{"id":"CVE-1","severity":"CRITICAL"},{"id":"CVE-2","severity":"MEDIUM"}]}]}
+EOF
+cat > "$fix/vulns.csv" <<'EOF'
+"vuln_id","url","package","version_local","severity","grype","osv","vulnix","sum","sortcol"
+"CVE-10","u","redis","8.8.1","9.8","1","0","0","1","x"
+"CVE-11","u","zlib","1.3","5.0","1","0","0","1","x"
+"CVE-12","u","rig","0.8","7.5","1","1","0","2","x"
+EOF
+cat > "$fix/osv.json" <<'EOF'
+{"results":[{"packages":[{"package":{"name":"requests"},"groups":[{"ids":["GHSA-1"],"max_severity":"7.5"},{"ids":["GHSA-2"],"max_severity":"4.0"}]}]}]}
+EOF
+jq_bin=$(command -v jq) || { echo "FAIL jq is required"; exit 1; }
+run_weekly() {
+  SECURITY_WATCH_STATE=$t/state BREW=$t/bin/brew VULNXSCAN=$t/bin/vulnxscan OSV_SCANNER=$t/bin/osv \
+  JQ=$jq_bin SYSTEM_PATH=/nonexistent NPM_GLOBAL_DIRS=$t/npm PIP_BINS=$t/bin/pip3 \
+  SECURITY_WATCH_NOTIFY=$t/bin/notify bash "$here/weekly.sh"
+}
+n=$(sent); run_weekly
+expect_row "$n" "the first weekly scan sends a baseline row" "Security scan baseline"
+for want in "brew openssl@3 CVE-1 critical" "nix redis CVE-10 critical" "osv requests GHSA-1 high"; do
+  if last | grep -qF "$want"; then ok "weekly finds: $want"; else bad "weekly finds: $want"; fi
+done
+for unwanted in CVE-2 CVE-11 GHSA-2; do
+  if last | grep -qF "$unwanted"; then bad "weekly drops medium: $unwanted"; else ok "weekly drops medium: $unwanted"; fi
+done
+first=$(last | grep -E '^(LISTENING )?(brew|nix|osv) ' | head -n 1)
+case "$first" in "LISTENING nix rig CVE-12"*) ok "a package that listens is ranked first";; *) bad "a package that listens is ranked first ($first)";; esac
+if ls "$t/state/reports"/weekly-*.md > /dev/null 2>&1; then ok "a weekly report file is written"; else bad "a weekly report file is written"; fi
+
+n=$(sent); run_weekly; expect_silent "$n" "an unchanged weekly scan is silent"
+
+n=$(sent); echo '"CVE-13","u","zlib","1.3","5.5","1","0","0","1","x"' >> "$fix/vulns.csv"; run_weekly
+expect_silent "$n" "a new medium finding is silent"
+
+n=$(sent); echo '"CVE-14","u","curl","8","8.1","1","0","0","1","x"' >> "$fix/vulns.csv"; run_weekly
+expect_row "$n" "a new high finding sends a row" "nix curl CVE-14 high"
+if last | grep -qF "CVE-10"; then bad "the row lists only new findings"; else ok "the row lists only new findings"; fi
+
+n=$(sent); touch "$fix/vulnx-fails"; run_weekly
+expect_row "$n" "a failing scanner is reported" "vulnxscan: no result"
+rm "$fix/vulnx-fails"
+
+# --- mSCP wrapper: --check only ---------------------------------------------------
+cat > "$t/bin/mscp" <<'EOF'
+#!/bin/bash
+echo "$*" >> "$FIX/mscp-args"
+case "$*" in --non_compliant) echo "12";; esac
+EOF
+chmod +x "$t/bin/mscp"
+MSCP_COMPLIANCE=$t/bin/mscp SECURITY_WATCH_MONTHLY=$t/monthly bash "$here/mscp-monthly.sh"
+if grep -qE -- '--fix|--cfc' "$fix/mscp-args"; then bad "mSCP never runs --fix or --cfc"; else ok "mSCP never runs --fix or --cfc"; fi
+if grep -qx -- '--check --quiet=1' "$fix/mscp-args"; then ok "mSCP runs --check"; else bad "mSCP runs --check"; fi
+if MSCP_COMPLIANCE=$t/bin/mscp SECURITY_WATCH_MONTHLY=$t/monthly bash "$here/mscp-monthly.sh" --fix 2>/dev/null; then bad "mSCP wrapper refuses arguments"; else ok "mSCP wrapper refuses arguments"; fi
+if grep -q "non_compliant\|12" "$t/monthly/mscp-latest.summary"; then ok "mSCP writes a summary"; else bad "mSCP writes a summary"; fi
+
+# --- KnockKnock -------------------------------------------------------------------
+cat > "$t/bin/knockknock" <<'EOF'
+#!/bin/bash
+cat "$FIX/kk.json"
+EOF
+chmod +x "$t/bin/knockknock"
+echo '{"LaunchItems":[{"path":"/Library/LaunchDaemons/a.plist"}],"LoginItems":[]}' > "$fix/kk.json"
+run_kk() { SECURITY_WATCH_STATE=$t/state KNOCKKNOCK=$t/bin/knockknock JQ=$jq_bin bash "$here/knockknock-monthly.sh"; }
+run_kk
+echo '{"LaunchItems":[{"path":"/Library/LaunchDaemons/a.plist"},{"path":"/Library/LaunchDaemons/b.plist"}],"LoginItems":[]}' > "$fix/kk.json"
+run_kk
+if grep -q "items=2 added=1 removed=0" "$t/state/knockknock-latest.summary"; then ok "KnockKnock reports what was added"; else bad "KnockKnock reports what was added"; fi
+echo "not json" > "$fix/kk.json"
+run_kk
+if grep -q "FAILED" "$t/state/knockknock-latest.summary"; then ok "KnockKnock without JSON is a FAILED summary"; else bad "KnockKnock without JSON is a FAILED summary"; fi
+
+echo
+if [ "$fails" -eq 0 ]; then echo "All security-watch checks passed"; else echo "$fails check(s) failed"; exit 1; fi
 #+end_src
 
 *** Setup homebrew
