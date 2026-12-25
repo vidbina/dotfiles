@@ -2160,6 +2160,19 @@ The scripts are Python files in [[file:security/][security/]], each with unit te
 why these scanners, and how the rows are decided. This section keeps only what
 changes the system: the jobs below, the host settings and the two casks.
 
+**** Local report
+
+Each owner job also rewrites one static page with the latest run of every
+check and what changed since the run before
+([[https://linear.app/asabina/issue/VID-864][VID-864]]): =~/.local/state/security-watch/report/index.html= (folder 700,
+file 600). =secreport= rewrites it and opens it in the browser with =file://=.
+No server, no port, and the page loads nothing from anywhere. The command's
+module lives in [[file:security/secreport.nix][security/secreport.nix]]; this only imports it.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./security/secreport.nix
+#+end_src
+
 **** LuLu
 
 [[https://objective-see.org/products/lulu.html][LuLu]] (Homebrew cask) is an outbound firewall per app. Run it in *passive

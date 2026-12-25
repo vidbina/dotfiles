@@ -150,6 +150,10 @@ class WeeklyRun(unittest.TestCase):
             self.assertNotIn(medium, body)
         listed = [l for l in body.splitlines() if l.startswith(("LISTENING", "brew", "nix", "osv"))]
         self.assertTrue(listed[0].startswith("LISTENING nix redis"))
+        state = Path(self.env["SECURITY_WATCH_STATE"])
+        recorded = (state / "runs/weekly-latest.txt").read_text().splitlines()
+        self.assertEqual(recorded, listed)
+        self.assertTrue((state / "report/index.html").is_file())
 
         osv_args = json.loads((self.fix / "osv-args").read_text())
         self.assertIn(f"{self.root}/npm", osv_args)

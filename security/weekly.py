@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import common
+import secreport
 
 HIGH_CVSS = 7.0
 CRITICAL_CVSS = 9.0
@@ -236,6 +237,18 @@ def main(env) -> int:
     report = state / "reports" / f"weekly-{date}.md"
     common.write_file(report, render_report(date, ranked, errors), 0o600)
 
+    common.record_run(state, "weekly", run_lines(ranked, errors))
+    status = deliver(env, state, ranked, errors, report)
+    secreport.regenerate(env)
+    return status
+
+
+def run_lines(ranked: list[tuple[Finding, bool]], errors: list[str]) -> list[str]:
+    """This scan's result for the report: scanner errors, then findings."""
+    return [f"error {e}" for e in errors] + [ranked_line(f, hit) for f, hit in ranked]
+
+
+def deliver(env, state: Path, ranked, errors, report: Path) -> int:
     keys = sorted({f.key for f, _ in ranked})
     row = compose_row(common.read_lines(state / "weekly-keys.txt"), ranked, errors, report, common.short_hostname())
     if row is None:

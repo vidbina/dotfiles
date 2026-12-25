@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 import common
+import secreport
 
 
 def parse_items(text: str) -> list[str] | None:
@@ -41,17 +42,25 @@ def summary_line(date: str, items: list[str], added: int, removed: int, report: 
 
 def main(env) -> int:
     state = common.state_dir(env)
+    status, lines = export(env, state)
+    common.record_run(state, "knockknock", lines)
+    secreport.regenerate(env)
+    return status
+
+
+def export(env, state: Path) -> tuple[int, list[str]]:
+    """Run the export; (exit status, this run's result for the report)."""
     knockknock = env.get("KNOCKKNOCK", "/Applications/KnockKnock.app/Contents/MacOS/KnockKnock")
     summary = state / "knockknock-latest.summary"
     date = common.today()
 
     if not os.access(knockknock, os.X_OK):
         common.write_file(summary, f"knockknock {date} FAILED (not installed)\n", 0o600)
-        return 1
+        return 1, ["FAILED (KnockKnock not installed)"]
     items = parse_items(common.run([knockknock, "-whosthere", "-skipVT"]).stdout)
     if items is None:
         common.write_file(summary, f"knockknock {date} FAILED (no JSON; Full Disk Access granted?)\n", 0o600)
-        return 1
+        return 1, ["FAILED (no JSON; Full Disk Access granted?)"]
 
     reports = state / "reports"
     report = reports / f"knockknock-{date}.txt"
@@ -64,7 +73,7 @@ def main(env) -> int:
         common.write_file(reports / f"knockknock-{date}.diff", common.lines_text(diff), 0o600)
     common.write_file(state / "knockknock-items.txt", common.lines_text(items), 0o600)
     common.write_file(summary, summary_line(date, items, len(added), len(removed), report) + "\n", 0o600)
-    return 0
+    return 0, [item.replace("\t", " ") for item in items]
 
 
 if __name__ == "__main__":
