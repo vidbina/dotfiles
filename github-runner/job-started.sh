@@ -43,4 +43,46 @@ grep -q "\"full_name\": *\"$allowed_repo\"" "$event_path" ||
 [ "$triggering_actor" = "$allowed_actor" ] ||
   refuse "triggering actor '$triggering_actor' is not $allowed_actor"
 
-echo "runner guard: allowed $event to $repo by $actor"
+# --- Touch ID approval on the Mac (stage 2) ----------------------------------
+# Only now, after every check above passed, is the owner asked. The broker
+# (a LaunchAgent in the owner's login session) shows these facts in a Touch ID
+# prompt and signs them with a Secure Enclave key; we verify the signature
+# against the public key pinned in the repo. No press, no signature: refused.
+# The tool paths and the wait come from the nix-store wrapper around this
+# script, not from the job, and anything missing means refuse.
+for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}"; do
+  [ -n "$tool" ] && [ -x "$tool" ] || refuse "approval tooling is missing"
+done
+[ -n "${APPROVAL_SOCKET:-}" ] || refuse "no approval socket configured"
+[ -n "${APPROVAL_PUBKEY:-}" ] && [ -s "$APPROVAL_PUBKEY" ] ||
+  refuse "no approval key is pinned yet (README.org, Touch ID owner steps)"
+
+work="$(mktemp -d)" || refuse "no temp dir"
+trap 'rm -rf "$work"' EXIT
+
+nonce="$("$OPENSSL" rand -hex 16)" || refuse "no nonce"
+printf '%s\n' \
+  "github-runner-approval-v1" \
+  "nonce=$nonce" \
+  "repo=$repo" \
+  "ref=${GITHUB_REF:-}" \
+  "sha=${GITHUB_SHA:-}" \
+  "actor=$actor" > "$work/message"
+
+wait_seconds="${APPROVAL_WAIT:-300}"
+echo "runner guard: waiting up to ${wait_seconds}s for Touch ID on the Mac"
+"$TIMEOUT" "$wait_seconds" "$APPROVAL_CLIENT" request "$APPROVAL_SOCKET" \
+  < "$work/message" > "$work/reply" 2>/dev/null ||
+  refuse "not approved: no answer in time, or the broker is unreachable"
+
+case "$(head -c 3 "$work/reply")" in
+  ERR | "") refuse "not approved: $(head -c 200 "$work/reply")" ;;
+esac
+"$OPENSSL" base64 -d -A -in "$work/reply" -out "$work/signature" 2>/dev/null &&
+  [ -s "$work/signature" ] ||
+  refuse "the broker's answer is not a signature"
+"$OPENSSL" dgst -sha256 -verify "$APPROVAL_PUBKEY" \
+  -signature "$work/signature" "$work/message" >/dev/null 2>&1 ||
+  refuse "the signature does not match the pinned key and this job"
+
+echo "runner guard: approved on the Mac for $event to $repo by $actor"

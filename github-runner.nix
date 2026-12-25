@@ -2,16 +2,37 @@
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
 # Runs validate for pushes to this repo while the repo variable LOCAL_RUNNER is
 # "on"; pull_request runs stay on hosted macOS. Only the owner's own pushes get
-# past the pre-job hook, and a pf rule keeps jobs off loopback. Fork-PR
-# approval for all outside contributors is a precondition (README.org,
-# "Owner steps").
-{ pkgs, ... }:
+# past the pre-job hook, every job needs the owner's Touch ID on the Mac, and a
+# pf rule keeps jobs off loopback. Fork-PR approval for all outside
+# contributors is a precondition (README.org, "Owner steps").
+{ pkgs, lib, username, ... }:
 
 let
+  approvalBroker = pkgs.callPackage ./github-runner/approval-broker.nix { };
+  approvalDir = "/private/var/lib/github-runner-approval";
+  approvalSocket = "${approvalDir}/broker.sock";
+
+  # The owner's public key, pinned here so that changing it takes a merged PR
+  # and a switch. Until the file exists, the hook refuses every job.
+  approvalKeyFile = ./github-runner/approval-key.pem;
+  approvalKey =
+    if builtins.pathExists approvalKeyFile then "${approvalKeyFile}" else "";
+
   # Store copies: root-owned and read-only, so a job can't edit them. The
-  # runner only runs hook files whose names end in .sh.
-  jobStarted = pkgs.writeScript "github-runner-job-started.sh"
+  # runner only runs hook files whose names end in .sh. The pre-job wrapper
+  # fixes the approval tooling and the wait, so a job can't redirect them.
+  jobStartedScript = pkgs.writeText "github-runner-job-started-body.sh"
     (builtins.readFile ./github-runner/job-started.sh);
+  jobStarted = pkgs.writeScript "github-runner-job-started.sh" ''
+    #!${pkgs.bash}/bin/bash
+    export APPROVAL_CLIENT=${lib.getExe approvalBroker}
+    export APPROVAL_SOCKET=${approvalSocket}
+    export APPROVAL_PUBKEY=${lib.escapeShellArg approvalKey}
+    export APPROVAL_WAIT=300
+    export OPENSSL=${pkgs.openssl}/bin/openssl
+    export TIMEOUT=${pkgs.coreutils}/bin/timeout
+    exec ${pkgs.bash}/bin/bash -e ${jobStartedScript}
+  '';
   jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
     (builtins.readFile ./github-runner/job-completed.sh);
 
@@ -66,4 +87,29 @@ in
       StandardOutPath = "/var/log/pf-github-runner.log";
     };
   };
+
+  # The Touch ID broker, in the owner's login session only (it needs the GUI
+  # session for the prompt and the Secure Enclave key).
+  launchd.user.agents.github-runner-approval = {
+    serviceConfig = {
+      ProgramArguments = [ (lib.getExe approvalBroker) "serve" approvalSocket ];
+      LimitLoadToSessionType = "Aqua";
+      RunAtLoad = true;
+      KeepAlive = true;
+      ProcessType = "Interactive";
+      StandardOutPath = "/Users/${username}/Library/Logs/github-runner-approval.log";
+      StandardErrorPath = "/Users/${username}/Library/Logs/github-runner-approval.log";
+    };
+  };
+
+  # The socket's directory: the owner's, group _github-runner, so only those
+  # two can reach the broker. The socket inherits the group.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    mkdir -p ${approvalDir}
+    chown ${username}:_github-runner ${approvalDir}
+    chmod 0750 ${approvalDir}
+  '';
+
+  # `github-runner-approval-broker init` creates the key; see the owner steps.
+  environment.systemPackages = [ approvalBroker ];
 }

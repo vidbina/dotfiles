@@ -1658,11 +1658,12 @@ macOS. The repo's fork-PR approval setting (all outside contributors) is not
 the Mac's gate; it only keeps unreviewed fork workflows from spending hosted
 minutes.
 
-*Status: stage 1 of 2.* This stage has the push-only trigger, the hook's
-refusals, the pf rule and the cleanup after each job. Stage 2 (VID-855) adds a
-Touch ID approval on the Mac for every local job, signed by a Secure Enclave
-key the hook verifies, and a file sandbox. *Keep =LOCAL_RUNNER= off until
-stage 2 is merged and proven.*
+*Status.* Stage 1 has the push-only trigger, the hook's refusals, the pf rule
+and the cleanup after each job. Stage 2 adds a Touch ID approval on the Mac
+for every local job, signed by a Secure Enclave key the hook verifies (see
+"Touch ID approval for every local job" below). The file sandbox is still to
+come. *Keep =LOCAL_RUNNER= off until the key is pinned, the sandbox is in
+place, and the owner steps' proofs pass.*
 
 The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
 queue until it wakes. Deleting the variable (the kill switch below) and pushing
@@ -1775,8 +1776,39 @@ fresh token in the same file.
 
    It should print the runner as =online busy=false= (Settings → Actions →
    Runners shows it as Idle).
-5. *Only after stage 2 (Touch ID approval and file sandbox) is merged and its
-   proofs pass*, including that =_github-runner= can't read
+5. Create the Touch ID key and pin its public key. Creating the key needs no
+   Touch ID; every later use does. Run this in your own Terminal (not an agent
+   session; the key can only be made inside your login session). To need only
+   one switch, do it before the merge, from a checkout of the branch:
+
+   #+begin_src sh :tangle no
+   nix build --impure --expr "(builtins.getFlake \"git+file://$PWD\").darwinConfigurations.berlin26-m5pro.pkgs.callPackage ./github-runner/approval-broker.nix {}"
+   ./result/bin/github-runner-approval-broker init > github-runner/approval-key.pem
+   #+end_src
+
+   (After the switch, plain =github-runner-approval-broker init= does the
+   same.) The private key never leaves the Secure Enclave; the blob in
+   =~/Library/Application Support/github-runner-approval= is useless on any
+   other Mac. Commit =github-runner/approval-key.pem= in a PR you merge, and
+   switch. Until then the hook refuses every job.
+6. Prove the approval before relying on it. Once step 7's preconditions hold,
+   set =LOCAL_RUNNER=, push a throwaway branch, and check each of these; if one
+   fails, delete =LOCAL_RUNNER= again:
+   - A Touch ID prompt names the repo, branch, commit and pusher. Press it:
+     the job runs.
+   - Push again and ignore the prompt: after 5 minutes the job fails with
+     "not approved".
+   - Push again and cancel the prompt: the job fails at once.
+   - A forged answer is refused: stop the broker
+     (=launchctl bootout gui/$(id -u)/org.nixos.github-runner-approval=) and
+     push. The job fails with "broker is unreachable". Restart it with
+     =launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.nixos.github-runner-approval.plist=.
+     A fake broker can only answer with a signature from some other key, which
+     =make test-runner-guard= already shows is refused.
+   - Every non-owner case (fork PR, other actor, other event, other repo) is
+     refused before any prompt; =make test-runner-guard= shows that in CI.
+7. *Only after the Touch ID key is pinned and the file sandbox is in place*,
+   including that =_github-runner= can't read
    =/private/tmp/claude-compaction-restore=, turn the local runner on. Until
    this step, every run stays on hosted macOS:
 
@@ -1865,7 +1897,49 @@ grep -q "\"full_name\": *\"$allowed_repo\"" "$event_path" ||
 [ "$triggering_actor" = "$allowed_actor" ] ||
   refuse "triggering actor '$triggering_actor' is not $allowed_actor"
 
-echo "runner guard: allowed $event to $repo by $actor"
+# --- Touch ID approval on the Mac (stage 2) ----------------------------------
+# Only now, after every check above passed, is the owner asked. The broker
+# (a LaunchAgent in the owner's login session) shows these facts in a Touch ID
+# prompt and signs them with a Secure Enclave key; we verify the signature
+# against the public key pinned in the repo. No press, no signature: refused.
+# The tool paths and the wait come from the nix-store wrapper around this
+# script, not from the job, and anything missing means refuse.
+for tool in "${APPROVAL_CLIENT:-}" "${OPENSSL:-}" "${TIMEOUT:-}"; do
+  [ -n "$tool" ] && [ -x "$tool" ] || refuse "approval tooling is missing"
+done
+[ -n "${APPROVAL_SOCKET:-}" ] || refuse "no approval socket configured"
+[ -n "${APPROVAL_PUBKEY:-}" ] && [ -s "$APPROVAL_PUBKEY" ] ||
+  refuse "no approval key is pinned yet (README.org, Touch ID owner steps)"
+
+work="$(mktemp -d)" || refuse "no temp dir"
+trap 'rm -rf "$work"' EXIT
+
+nonce="$("$OPENSSL" rand -hex 16)" || refuse "no nonce"
+printf '%s\n' \
+  "github-runner-approval-v1" \
+  "nonce=$nonce" \
+  "repo=$repo" \
+  "ref=${GITHUB_REF:-}" \
+  "sha=${GITHUB_SHA:-}" \
+  "actor=$actor" > "$work/message"
+
+wait_seconds="${APPROVAL_WAIT:-300}"
+echo "runner guard: waiting up to ${wait_seconds}s for Touch ID on the Mac"
+"$TIMEOUT" "$wait_seconds" "$APPROVAL_CLIENT" request "$APPROVAL_SOCKET" \
+  < "$work/message" > "$work/reply" 2>/dev/null ||
+  refuse "not approved: no answer in time, or the broker is unreachable"
+
+case "$(head -c 3 "$work/reply")" in
+  ERR | "") refuse "not approved: $(head -c 200 "$work/reply")" ;;
+esac
+"$OPENSSL" base64 -d -A -in "$work/reply" -out "$work/signature" 2>/dev/null &&
+  [ -s "$work/signature" ] ||
+  refuse "the broker's answer is not a signature"
+"$OPENSSL" dgst -sha256 -verify "$APPROVAL_PUBKEY" \
+  -signature "$work/signature" "$work/message" >/dev/null 2>&1 ||
+  refuse "the signature does not match the pinned key and this job"
+
+echo "runner guard: approved on the Mac for $event to $repo by $actor"
 #+end_src
 
 #+begin_src sh :tangle github-runner/job-completed.sh :mkdirp yes :tangle-mode (identity #o755)
@@ -1897,51 +1971,381 @@ proven without a live job. It runs as part of =make check-config=:
 #+begin_src sh :tangle github-runner/test-job-started.sh :mkdirp yes :tangle-mode (identity #o755)
 #!/usr/bin/env bash
 # Tangled from README.org
-# Red-case test for github-runner/job-started.sh (VID-855).
+# Red-case test for github-runner/job-started.sh (VID-855), with no live run
+# and no Touch ID: a stub stands in for the broker and signs with a software
+# P-256 key, the same algorithm and format as the Secure Enclave key.
+#   - every non-owner event is refused BEFORE the broker is asked (no prompt);
+#   - an owner push is allowed only with a valid signature over this job;
+#   - a forged, mismatched, refused, garbled or missing answer is refused.
 set -u
 guard="$(dirname "$0")/job-started.sh"
 failures=0
+openssl_bin="$(command -v openssl)" || { echo "openssl is needed"; exit 1; }
 
+t="$(mktemp -d)"
+trap 'rm -rf "$t"' EXIT
+
+printf '{"repository": {"full_name": "vidbina/dotfiles"}}\n' > "$t/own.json"
+printf '{"repository": {"full_name": "someone/dotfiles"}}\n' > "$t/fork.json"
+
+for name in good other; do
+  "$openssl_bin" ecparam -name prime256v1 -genkey -noout -out "$t/$name.key" 2>/dev/null
+done
+"$openssl_bin" ec -in "$t/good.key" -pubout -out "$t/good.pub" 2>/dev/null
+
+# Stand-in for `github-runner-approval-broker request <socket>`.
+cat > "$t/broker" <<'EOF'
+#!/usr/bin/env bash
+cat > "$STUB_DIR/message"
+touch "$STUB_DIR/asked"
+sign() { "$OPENSSL" dgst -sha256 -sign "$1" "$2" | "$OPENSSL" base64 -A; }
+case "$STUB_MODE" in
+  approve)   sign "$STUB_DIR/good.key" "$STUB_DIR/message" ;;
+  other-key) sign "$STUB_DIR/other.key" "$STUB_DIR/message" ;;
+  other-job) sed 's/^sha=./sha=0/' "$STUB_DIR/message" > "$STUB_DIR/forged"
+             sign "$STUB_DIR/good.key" "$STUB_DIR/forged" ;;
+  deny)      echo "ERR not approved" ;;
+  garbage)   echo "this is not a signature" ;;
+  ignore)    sleep 5 ;;
+esac
+EOF
+# Stand-in for coreutils timeout (macOS has none by default).
+cat > "$t/timeout" <<'EOF'
+#!/usr/bin/env perl
+my $seconds = shift; alarm $seconds; exec @ARGV or die "exec: $!";
+EOF
+chmod +x "$t/broker" "$t/timeout"
+
+approval="APPROVAL_CLIENT=$t/broker APPROVAL_SOCKET=$t/sock APPROVAL_PUBKEY=$t/good.pub
+  OPENSSL=$openssl_bin TIMEOUT=$t/timeout APPROVAL_WAIT=2 STUB_DIR=$t"
+job="GITHUB_REF=refs/heads/main GITHUB_SHA=2b94976fdf27feba91965cb959d34cf5df40440b"
+own="GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$t/own.json $job"
+me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
+
+# check <allow|refuse> <asked|not-asked> <label> [VAR=value ...]
 check() {
-  expected="$1"; shift
-  label="$1"; shift
+  expected="$1"; expected_asked="$2"; label="$3"; shift 3
+  rm -f "$t/asked"
   if env -i PATH="$PATH" "$@" bash -e "$guard" >/dev/null 2>&1; then
     got=allow
   else
     got=refuse
   fi
-  if [ "$got" = "$expected" ]; then
-    echo "ok   $expected: $label"
+  if [ -e "$t/asked" ]; then asked=asked; else asked=not-asked; fi
+  if [ "$got" = "$expected" ] && [ "$asked" = "$expected_asked" ]; then
+    echo "ok   $expected ($asked): $label"
   else
-    echo "FAIL expected $expected, got $got: $label"
+    echo "FAIL expected $expected ($expected_asked), got $got ($asked): $label"
     failures=$((failures + 1))
   fi
 }
 
-payloads="$(mktemp -d)"
-trap 'rm -rf "$payloads"' EXIT
-printf '{"repository": {"full_name": "vidbina/dotfiles"}}\n' > "$payloads/own.json"
-printf '{"repository": {"full_name": "someone/dotfiles"}}\n' > "$payloads/fork.json"
-
-own="GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$payloads/own.json"
-me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
-
 # shellcheck disable=SC2086
 {
-  check allow  "owner push"              $own GITHUB_EVENT_NAME=push $me
-  check refuse "owner dispatch"          $own GITHUB_EVENT_NAME=workflow_dispatch $me
-  check refuse "pull_request (fork PR)"  $own GITHUB_EVENT_NAME=pull_request GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone
-  check refuse "owner's pull_request"    $own GITHUB_EVENT_NAME=pull_request $me
-  check refuse "pull_request_target"     $own GITHUB_EVENT_NAME=pull_request_target $me
-  check refuse "push by someone else"    $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone
-  check refuse "re-run by someone else"  $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=someone
-  check refuse "another repository"      GITHUB_REPOSITORY=someone/dotfiles GITHUB_EVENT_PATH=$payloads/own.json GITHUB_EVENT_NAME=push $me
-  check refuse "payload names a fork"    GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$payloads/fork.json GITHUB_EVENT_NAME=push $me
-  check refuse "no event payload"        GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_NAME=push $me
-  check refuse "empty environment"
+  # Refused before anyone is asked.
+  check refuse not-asked "owner dispatch"         $approval $own GITHUB_EVENT_NAME=workflow_dispatch $me STUB_MODE=approve
+  check refuse not-asked "pull_request (fork PR)" $approval $own GITHUB_EVENT_NAME=pull_request GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone STUB_MODE=approve
+  check refuse not-asked "owner's pull_request"   $approval $own GITHUB_EVENT_NAME=pull_request $me STUB_MODE=approve
+  check refuse not-asked "pull_request_target"    $approval $own GITHUB_EVENT_NAME=pull_request_target $me STUB_MODE=approve
+  check refuse not-asked "push by someone else"   $approval $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=someone GITHUB_TRIGGERING_ACTOR=someone STUB_MODE=approve
+  check refuse not-asked "re-run by someone else" $approval $own GITHUB_EVENT_NAME=push GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=someone STUB_MODE=approve
+  check refuse not-asked "another repository"     $approval GITHUB_REPOSITORY=someone/dotfiles GITHUB_EVENT_PATH=$t/own.json $job GITHUB_EVENT_NAME=push $me STUB_MODE=approve
+  check refuse not-asked "payload names a fork"   $approval GITHUB_REPOSITORY=vidbina/dotfiles GITHUB_EVENT_PATH=$t/fork.json $job GITHUB_EVENT_NAME=push $me STUB_MODE=approve
+  check refuse not-asked "no event payload"       $approval GITHUB_REPOSITORY=vidbina/dotfiles $job GITHUB_EVENT_NAME=push $me STUB_MODE=approve
+  check refuse not-asked "no pinned key"          $approval APPROVAL_PUBKEY=$t/missing.pub $own GITHUB_EVENT_NAME=push $me STUB_MODE=approve
+  check refuse not-asked "no approval tooling"    $own GITHUB_EVENT_NAME=push $me
+  check refuse not-asked "empty environment"
+
+  # The owner's push: asked, and allowed only with a valid signature.
+  check allow  asked "owner push, Touch ID pressed"        $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=approve
+  check refuse asked "owner push, Touch ID cancelled"      $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=deny
+  check refuse asked "owner push, prompt ignored"          $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=ignore
+  check refuse asked "forged answer: another key"          $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=other-key
+  check refuse asked "forged answer: signed another job"   $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=other-job
+  check refuse asked "forged answer: not a signature"      $approval $own GITHUB_EVENT_NAME=push $me STUB_MODE=garbage
 }
 
 [ "$failures" -eq 0 ] || { echo "$failures guard case(s) failed"; exit 1; }
+#+end_src
+
+**** Touch ID approval for every local job
+
+Anything that arrives from GitHub is untrusted, the owner's own pushes
+included, so every job that passes the hook's checks still needs the owner to
+approve it on the Mac with Touch ID. Nothing agentic can stand in for that:
+
+- The hook runs as =_github-runner= in a system daemon, outside the owner's
+  login session, so it can't raise Touch ID itself. A broker running as the
+  owner (a LaunchAgent in their login session) does. The hook reaches it over a
+  Unix socket in =/private/var/lib/github-runner-approval=, which only the
+  owner and =_github-runner= can enter. pf doesn't cover Unix sockets, so this
+  path stays open while loopback TCP is blocked.
+- Agents run as the owner too, so they could stop the broker and answer the
+  socket themselves. The answer therefore has to be unforgeable: the hook sends
+  a fresh nonce and the job's facts (repo, branch, commit, pusher); the broker
+  shows them in the Touch ID prompt and signs them with a Secure Enclave P-256
+  key whose access control requires biometry on every use
+  (=biometryCurrentSet=, no passcode fallback, only while the Mac is
+  unlocked). The hook checks the signature against the public key pinned in
+  this repo (=github-runner/approval-key.pem=). Without a press there is no
+  signature, and the job is refused.
+- The pinned public key is in the repo and in the nix store, so replacing it
+  takes a PR the owner merges and a switch with the owner's Touch ID. A job, or
+  an agent, can't swap it.
+- An ignored prompt is cancelled after 4 minutes and the hook gives up after
+  5, so the job fails rather than hanging. That PR then has no passing
+  =validate=; the fallback is the kill switch (delete =LOCAL_RUNNER=) and a new
+  push, which runs =validate= on hosted macOS.
+- Until a key is pinned, the hook refuses every job.
+
+The broker, built from this one Swift file with the Swift toolchain from
+nixpkgs:
+
+#+begin_src swift :tangle github-runner/approval-broker.swift :mkdirp yes
+// Tangled from README.org
+// Touch ID approval broker for the self-hosted runner (VID-855).
+//
+// Runs as the owner in their login (Aqua) session, as a LaunchAgent. The
+// runner's pre-job hook sends it the job's facts; it shows them in a Touch ID
+// prompt and, only if the owner presses, signs them with a Secure Enclave key
+// that requires biometry on every use (no passcode fallback). The hook checks
+// the signature against a public key pinned in the repo. Without a press there
+// is no signature, so nobody else, an agent included, can approve a job.
+//
+//   github-runner-approval-broker init             create the key, print its public key
+//   github-runner-approval-broker pubkey           print the public key again
+//   github-runner-approval-broker serve <socket>   the LaunchAgent: answer the hook
+//   github-runner-approval-broker request <socket> the hook's client: stdin in, reply out
+import CryptoKit
+import Foundation
+import LocalAuthentication
+import Security
+
+let header = "github-runner-approval-v1"
+let promptTimeout: TimeInterval = 240  // the hook gives up at 300 s
+let maxRequest = 1024
+
+let keyDir = FileManager.default.homeDirectoryForCurrentUser
+    .appendingPathComponent("Library/Application Support/github-runner-approval")
+let keyBlob = keyDir.appendingPathComponent("key.blob")
+
+func fail(_ msg: String) -> Never {
+    FileHandle.standardError.write(("approval-broker: " + msg + "\n").data(using: .utf8)!)
+    exit(1)
+}
+
+// The request is exactly the message to sign:
+//   github-runner-approval-v1\nnonce=..\nrepo=..\nref=..\nsha=..\nactor=..\n
+// Every field is checked against a strict pattern, so the prompt shows exactly
+// what gets signed.
+let fields: [(String, String)] = [
+    ("nonce", "^[0-9a-f]{32}$"),
+    ("repo", "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"),
+    ("ref", "^refs/heads/[A-Za-z0-9._/-]{1,200}$"),
+    ("sha", "^[0-9a-f]{40}$"),
+    ("actor", "^[A-Za-z0-9-]{1,39}$"),
+]
+
+func parse(_ message: String) -> [String: String]? {
+    let lines = message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    guard lines.count == fields.count + 2, lines.first == header, lines.last == "" else { return nil }
+    var values: [String: String] = [:]
+    for (i, (name, pattern)) in fields.enumerated() {
+        let line = lines[i + 1]
+        guard line.hasPrefix(name + "=") else { return nil }
+        let value = String(line.dropFirst(name.count + 1))
+        guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        values[name] = value
+    }
+    return values
+}
+
+func accessControl() -> SecAccessControl {
+    var err: Unmanaged<CFError>?
+    guard let access = SecAccessControlCreateWithFlags(
+        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        [.privateKeyUsage, .biometryCurrentSet], &err)
+    else { fail("access control: \(String(describing: err?.takeRetainedValue()))") }
+    return access
+}
+
+func loadKey(_ context: LAContext? = nil) throws -> SecureEnclave.P256.Signing.PrivateKey {
+    let blob = try Data(contentsOf: keyBlob)
+    if let context = context {
+        return try SecureEnclave.P256.Signing.PrivateKey(
+            dataRepresentation: blob, authenticationContext: context)
+    }
+    return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: blob)
+}
+
+func initKey() {
+    guard SecureEnclave.isAvailable else { fail("no Secure Enclave on this Mac") }
+    if FileManager.default.fileExists(atPath: keyBlob.path) {
+        fail("a key already exists at \(keyBlob.path); remove it first to make a new one")
+    }
+    do {
+        try FileManager.default.createDirectory(
+            at: keyDir, withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: accessControl())
+        FileManager.default.createFile(
+            atPath: keyBlob.path, contents: key.dataRepresentation,
+            attributes: [.posixPermissions: 0o600])
+        print(key.publicKey.pemRepresentation)
+    } catch {
+        fail("could not create the key: \(error)")
+    }
+}
+
+func printPublicKey() {
+    do { print(try loadKey().publicKey.pemRepresentation) } catch { fail("no key: \(error)") }
+}
+
+// Sign one validated request. The Touch ID prompt appears when the key is
+// used; it is cancelled after promptTimeout so an ignored prompt can't block
+// the next job.
+func approve(_ message: String) -> String {
+    guard let v = parse(message) else { return "ERR malformed request" }
+    let context = LAContext()
+    context.touchIDAuthenticationAllowableReuseDuration = 0
+    context.localizedFallbackTitle = ""
+    let branch = v["ref"]!.replacingOccurrences(of: "refs/heads/", with: "")
+    context.localizedReason =
+        "run a CI job on this Mac: \(v["repo"]!) \(branch) at \(v["sha"]!.prefix(12)), pushed by \(v["actor"]!)"
+    DispatchQueue.global().asyncAfter(deadline: .now() + promptTimeout) { context.invalidate() }
+    do {
+        let signature = try loadKey(context).signature(for: Data(message.utf8))
+        return signature.derRepresentation.base64EncodedString()
+    } catch {
+        return "ERR not approved"
+    }
+}
+
+// --- Unix socket plumbing ---------------------------------------------------
+
+func socketAddress(_ path: String) -> sockaddr_un {
+    var addr = sockaddr_un()
+    addr.sun_family = sa_family_t(AF_UNIX)
+    let capacity = MemoryLayout.size(ofValue: addr.sun_path)
+    guard path.utf8.count < capacity else { fail("socket path too long: \(path)") }
+    withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+        ptr.withMemoryRebound(to: CChar.self, capacity: capacity) { _ = strncpy($0, path, capacity - 1) }
+    }
+    return addr
+}
+
+func withSockaddr<T>(_ addr: inout sockaddr_un, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T {
+    withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            body($0, socklen_t(MemoryLayout<sockaddr_un>.size))
+        }
+    }
+}
+
+func readAll(_ fd: Int32, limit: Int) -> Data? {
+    var data = Data()
+    var buffer = [UInt8](repeating: 0, count: 512)
+    while true {
+        let n = read(fd, &buffer, buffer.count)
+        if n < 0 { return nil }
+        if n == 0 { return data }
+        data.append(buffer, count: n)
+        if data.count > limit { return nil }
+    }
+}
+
+func writeAll(_ fd: Int32, _ text: String) {
+    let bytes = Array(text.utf8)
+    var offset = 0
+    while offset < bytes.count {
+        let n = bytes[offset...].withUnsafeBufferPointer { write(fd, $0.baseAddress, $0.count) }
+        if n <= 0 { return }
+        offset += n
+    }
+}
+
+func serve(_ path: String) {
+    signal(SIGPIPE, SIG_IGN)
+    unlink(path)
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { fail("socket: \(errno)") }
+    var addr = socketAddress(path)
+    guard withSockaddr(&addr, { bind(fd, $0, $1) }) == 0 else { fail("bind \(path): \(errno)") }
+    // The directory is the owner's and group _github-runner (set up by
+    // nix-darwin), so the socket inherits that group: only the runner user
+    // and the owner can connect.
+    chmod(path, 0o660)
+    guard listen(fd, 4) == 0 else { fail("listen: \(errno)") }
+    while true {
+        let client = accept(fd, nil, nil)
+        if client < 0 { continue }
+        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let reply: String
+        if let data = readAll(client, limit: maxRequest), let message = String(data: data, encoding: .utf8) {
+            reply = approve(message)
+        } else {
+            reply = "ERR unreadable request"
+        }
+        writeAll(client, reply + "\n")
+        close(client)
+    }
+}
+
+func request(_ path: String) {
+    let input = FileHandle.standardInput.readDataToEndOfFile()
+    guard input.count <= maxRequest, let message = String(data: input, encoding: .utf8) else {
+        fail("request too large or not UTF-8")
+    }
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { fail("socket: \(errno)") }
+    var addr = socketAddress(path)
+    guard withSockaddr(&addr, { connect(fd, $0, $1) }) == 0 else { fail("cannot reach the broker at \(path)") }
+    writeAll(fd, message)
+    shutdown(fd, SHUT_WR)
+    guard let data = readAll(fd, limit: 4096), let reply = String(data: data, encoding: .utf8) else {
+        fail("no reply from the broker")
+    }
+    print(reply.trimmingCharacters(in: .whitespacesAndNewlines))
+}
+
+let args = CommandLine.arguments
+switch (args.count, args.count > 1 ? args[1] : "") {
+case (2, "init"): initKey()
+case (2, "pubkey"): printPublicKey()
+case (3, "serve"): serve(args[2])
+case (3, "request"): request(args[2])
+default:
+    fail("usage: github-runner-approval-broker init | pubkey | serve <socket> | request <socket>")
+}
+#+end_src
+
+Its package, kept in its own file so the owner can build it before the switch
+to create the key (see the owner steps):
+
+#+begin_src nix :tangle github-runner/approval-broker.nix :mkdirp yes
+# Tangled from README.org
+# The Touch ID approval broker for the self-hosted runner (VID-855).
+{ stdenv, swift }:
+
+stdenv.mkDerivation {
+  pname = "github-runner-approval-broker";
+  version = "1";
+  src = ./approval-broker.swift;
+  dontUnpack = true;
+  nativeBuildInputs = [ swift ];
+  buildPhase = ''
+    runHook preBuild
+    swiftc -O -o github-runner-approval-broker "$src"
+    runHook postBuild
+  '';
+  installPhase = ''
+    runHook preInstall
+    install -Dm755 github-runner-approval-broker "$out/bin/github-runner-approval-broker"
+    runHook postInstall
+  '';
+  meta.mainProgram = "github-runner-approval-broker";
+}
 #+end_src
 
 #+begin_src nix :tangle github-runner.nix
@@ -1949,16 +2353,37 @@ me="GITHUB_ACTOR=vidbina GITHUB_TRIGGERING_ACTOR=vidbina"
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
 # Runs validate for pushes to this repo while the repo variable LOCAL_RUNNER is
 # "on"; pull_request runs stay on hosted macOS. Only the owner's own pushes get
-# past the pre-job hook, and a pf rule keeps jobs off loopback. Fork-PR
-# approval for all outside contributors is a precondition (README.org,
-# "Owner steps").
-{ pkgs, ... }:
+# past the pre-job hook, every job needs the owner's Touch ID on the Mac, and a
+# pf rule keeps jobs off loopback. Fork-PR approval for all outside
+# contributors is a precondition (README.org, "Owner steps").
+{ pkgs, lib, username, ... }:
 
 let
+  approvalBroker = pkgs.callPackage ./github-runner/approval-broker.nix { };
+  approvalDir = "/private/var/lib/github-runner-approval";
+  approvalSocket = "${approvalDir}/broker.sock";
+
+  # The owner's public key, pinned here so that changing it takes a merged PR
+  # and a switch. Until the file exists, the hook refuses every job.
+  approvalKeyFile = ./github-runner/approval-key.pem;
+  approvalKey =
+    if builtins.pathExists approvalKeyFile then "${approvalKeyFile}" else "";
+
   # Store copies: root-owned and read-only, so a job can't edit them. The
-  # runner only runs hook files whose names end in .sh.
-  jobStarted = pkgs.writeScript "github-runner-job-started.sh"
+  # runner only runs hook files whose names end in .sh. The pre-job wrapper
+  # fixes the approval tooling and the wait, so a job can't redirect them.
+  jobStartedScript = pkgs.writeText "github-runner-job-started-body.sh"
     (builtins.readFile ./github-runner/job-started.sh);
+  jobStarted = pkgs.writeScript "github-runner-job-started.sh" ''
+    #!${pkgs.bash}/bin/bash
+    export APPROVAL_CLIENT=${lib.getExe approvalBroker}
+    export APPROVAL_SOCKET=${approvalSocket}
+    export APPROVAL_PUBKEY=${lib.escapeShellArg approvalKey}
+    export APPROVAL_WAIT=300
+    export OPENSSL=${pkgs.openssl}/bin/openssl
+    export TIMEOUT=${pkgs.coreutils}/bin/timeout
+    exec ${pkgs.bash}/bin/bash -e ${jobStartedScript}
+  '';
   jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
     (builtins.readFile ./github-runner/job-completed.sh);
 
@@ -2013,6 +2438,31 @@ in
       StandardOutPath = "/var/log/pf-github-runner.log";
     };
   };
+
+  # The Touch ID broker, in the owner's login session only (it needs the GUI
+  # session for the prompt and the Secure Enclave key).
+  launchd.user.agents.github-runner-approval = {
+    serviceConfig = {
+      ProgramArguments = [ (lib.getExe approvalBroker) "serve" approvalSocket ];
+      LimitLoadToSessionType = "Aqua";
+      RunAtLoad = true;
+      KeepAlive = true;
+      ProcessType = "Interactive";
+      StandardOutPath = "/Users/${username}/Library/Logs/github-runner-approval.log";
+      StandardErrorPath = "/Users/${username}/Library/Logs/github-runner-approval.log";
+    };
+  };
+
+  # The socket's directory: the owner's, group _github-runner, so only those
+  # two can reach the broker. The socket inherits the group.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    mkdir -p ${approvalDir}
+    chown ${username}:_github-runner ${approvalDir}
+    chmod 0750 ${approvalDir}
+  '';
+
+  # `github-runner-approval-broker init` creates the key; see the owner steps.
+  environment.systemPackages = [ approvalBroker ];
 }
 #+end_src
 
