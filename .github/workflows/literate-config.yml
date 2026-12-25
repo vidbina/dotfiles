@@ -2,8 +2,8 @@ name: Literate Config
 
 # The path check runs on ubuntu-latest, so a PR that touches no literate
 # files never waits for a macOS runner. validate then runs on macOS only when
-# the filter matches; otherwise it is skipped, and a skipped job reports
-# "Success" to branch protection, so the required check is still satisfied.
+# the filter matches; otherwise it runs on ubuntu-latest with its steps
+# skipped and reports "Success", so the required check is still satisfied.
 # See AGENTS.md "CI workflows and branch protection".
 #
 # Self-hosted runner on berlin26-m5pro (VID-855): while the repo variable
@@ -36,6 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       literate: ${{ steps.filter.outputs.literate }}
+      # "true" when this run's validate should actually check the config:
+      # it is the run that reports "validate" for this commit (see validate)
+      # and the literate files changed.
+      check: ${{ steps.mode.outputs.check }}
     steps:
       - uses: actions/checkout@v4
 
@@ -53,14 +57,41 @@ jobs:
               - 'Makefile'
               - '.github/workflows/**'
 
+      - name: Decide whether this run checks the config
+        id: mode
+        env:
+          REPORTS: >-
+            ${{ !(vars.LOCAL_RUNNER == 'on'
+            && github.event_name == 'pull_request'
+            && github.event.pull_request.head.repo.full_name == github.repository)
+            && !(vars.LOCAL_RUNNER != 'on'
+            && github.event_name == 'push'
+            && github.ref != 'refs/heads/main') }}
+          LITERATE: ${{ steps.filter.outputs.literate }}
+        run: |
+          if [ "$REPORTS" = "true" ] && [ "$LITERATE" = "true" ]; then
+            echo "check=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "check=false" >> "$GITHUB_OUTPUT"
+          fi
+
   validate:
     needs: changes
+    # validate is never skipped at the job level: GitHub shows a skipped job's
+    # name expression unevaluated, so a skipped reporting job would never
+    # report under the required name "validate". Instead it always runs, and
+    # when it has nothing to check it runs on ubuntu-latest with every step
+    # skipped (no macOS runner, no wait).
+    #
     # The run that reports "validate" for a commit:
     # - LOCAL_RUNNER on: the push run (local). A same-repo pull_request run is
-    #   renamed and skipped.
+    #   named "validate (local runner, on push)" and checks nothing.
     # - LOCAL_RUNNER off: the pull_request run (hosted), and pushes to main. A
-    #   push to any other branch is renamed and skipped.
+    #   push to any other branch is named "validate (hosted, on the PR)" and
+    #   checks nothing.
     # Fork PRs have no push run here, so their pull_request run always reports.
+    # If changes fails, validate is skipped and "validate" never reports, so
+    # the PR stays blocked rather than passing unchecked.
     name: >-
       ${{ (vars.LOCAL_RUNNER == 'on'
       && github.event_name == 'pull_request'
@@ -71,39 +102,39 @@ jobs:
       && github.ref != 'refs/heads/main')
       && 'validate (hosted, on the PR)'
       || 'validate' }}
-    if: >-
-      needs.changes.outputs.literate == 'true'
-      && !(vars.LOCAL_RUNNER == 'on'
-      && github.event_name == 'pull_request'
-      && github.event.pull_request.head.repo.full_name == github.repository)
-      && !(vars.LOCAL_RUNNER != 'on'
-      && github.event_name == 'push'
-      && github.ref != 'refs/heads/main')
-    # Self-hosted only for pushes while LOCAL_RUNNER is "on". A push event
+    # Self-hosted only for pushes that check the config while LOCAL_RUNNER is
+    # "on"; ubuntu-latest when there is nothing to check. A push event
     # always comes from this repo, which takes write access. A fork could
     # still edit this file to target the runner, which is why fork-PR
     # approval is required for all outside contributors and the runner's hook
     # refuses pull_request jobs (README.org, "Self-hosted GitHub Actions
     # runner").
     runs-on: >-
-      ${{ vars.LOCAL_RUNNER == 'on'
+      ${{ needs.changes.outputs.check != 'true' && 'ubuntu-latest'
+      || vars.LOCAL_RUNNER == 'on'
       && github.event_name == 'push'
       && fromJSON('["self-hosted","macOS","ARM64","self-hosted-macos"]')
       || 'macos-latest' }}
     steps:
+      - name: Nothing to check in this run
+        if: needs.changes.outputs.check != 'true'
+        run: echo "No literate changes, or another run reports validate for this commit."
+
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.check == 'true'
 
       # The self-hosted runner already has nix (nix-darwin) and keeps its
       # store between jobs, so it skips the install and the cache.
       - uses: cachix/install-nix-action@v31
-        if: runner.environment == 'github-hosted'
+        if: needs.changes.outputs.check == 'true' && runner.environment == 'github-hosted'
 
       - uses: nix-community/cache-nix-action@v6
-        if: runner.environment == 'github-hosted'
+        if: needs.changes.outputs.check == 'true' && runner.environment == 'github-hosted'
         with:
           primary-key: nix-${{ runner.os }}-${{ hashFiles('flake.lock') }}
           restore-prefixes-first-match: nix-${{ runner.os }}-
           gc-max-store-size-macos: 4000000000
 
       - name: Check config
+        if: needs.changes.outputs.check == 'true'
         run: nix develop --command make check-config
