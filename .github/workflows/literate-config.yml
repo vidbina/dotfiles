@@ -56,6 +56,9 @@ jobs:
               - 'flake.lock'
               - 'Makefile'
               - '.github/workflows/**'
+              # Untangled nix modules (CONTRIBUTING.md, "What belongs in
+              # README.org"): the runner's module lives here, not in an .org.
+              - 'ci/**'
 
       - name: Decide whether this run checks the config
         id: mode
@@ -107,8 +110,7 @@ jobs:
     # always comes from this repo, which takes write access. A fork could
     # still edit this file to target the runner, which is why fork-PR
     # approval is required for all outside contributors and the runner's hook
-    # refuses pull_request jobs (README.org, "Self-hosted GitHub Actions
-    # runner").
+    # refuses pull_request jobs (ci/github-runner/README.md).
     runs-on: >-
       ${{ needs.changes.outputs.check != 'true' && 'ubuntu-latest'
       || vars.LOCAL_RUNNER == 'on'

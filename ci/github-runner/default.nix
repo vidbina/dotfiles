@@ -1,19 +1,23 @@
-# Tangled from README.org
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# Runs validate for pushes to this repo while the repo variable LOCAL_RUNNER is
-# "on"; pull_request runs stay on hosted macOS. Only the owner's own pushes get
-# past the pre-job hook, and a pf rule keeps jobs off loopback. Fork-PR
-# approval for all outside contributors is a precondition (README.org,
-# "Owner steps").
+# See README.md in this folder. Runs validate for pushes to this repo while
+# the repo variable LOCAL_RUNNER is "on"; pull_request runs stay on hosted
+# macOS. Only the owner's own pushes get past the pre-job hook, and a pf rule
+# keeps jobs off loopback. Fork-PR approval for all outside contributors is a
+# precondition (README.md, "Owner steps").
 { pkgs, ... }:
 
 let
-  # Store copies: root-owned and read-only, so a job can't edit them. The
-  # runner only runs hook files whose names end in .sh.
-  jobStarted = pkgs.writeScript "github-runner-job-started.sh"
-    (builtins.readFile ./github-runner/job-started.sh);
-  jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
-    (builtins.readFile ./github-runner/job-completed.sh);
+  # The runner only runs hook files whose names end in .sh, and runs them
+  # with bash. Each wrapper is one line that calls python3 by its store path
+  # (-I: no PYTHON* variables, no script dir or cwd on sys.path), so a job
+  # can't shadow the interpreter or the module. Store copies are root-owned
+  # and read-only, so a job can't edit them either.
+  python = "${pkgs.python3}/bin/python3";
+  hook = name: script: pkgs.writeScript "github-runner-${name}.sh" ''
+    exec ${python} -I ${script}
+  '';
+  jobStarted = hook "job-started" ./job_started.py;
+  jobCompleted = hook "job-completed" ./job_completed.py;
 
   pfAnchor = "com.apple/dotfiles-github-runner";
   pfRulesFile = "/etc/pf.anchors/dotfiles-github-runner";

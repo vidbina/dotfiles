@@ -55,7 +55,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy ci/github-runner
 
 .PHONY: test
 test:
@@ -74,15 +74,8 @@ test:
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity test-runner-guard validate
+check-config: tangle verify-parity validate
 	@echo "✅ All checks passed"
-
-# Red-case test for the self-hosted runner's pre-job guard (VID-855): faked
-# job environments, no live run. Non-owner events must be refused.
-.PHONY: test-runner-guard
-test-runner-guard:
-	@echo "🛡️  Testing the runner guard..."
-	@bash github-runner/test-job-started.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
