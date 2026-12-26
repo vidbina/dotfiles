@@ -3572,8 +3572,8 @@ graphviz
 
 **** Vectorising: potrace and vtracer
 
-The Unistory illustrator seats (VID-865) sketch with image generation, then
-turn the sketches into vectors. [[https://potrace.sourceforge.net/][potrace]] traces
+Two command-line tools for turning bitmaps into SVG.
+[[https://potrace.sourceforge.net/][potrace]] traces
 a monochrome bitmap into smooth curves (SVG, PDF, EPS), which suits line art.
 [[https://github.com/visioncortex/vtracer][vtracer]] traces colour raster images
 into layered SVG.
