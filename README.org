@@ -7022,7 +7022,7 @@ Every run first lists the spaces: id, name, rig, when that rig was created and w
 
 CI runs the tests in the =hook-tests= job.
 
-=rigtidy= is the canonical tool. =~/.openrig/bin/herdr-tidy= (and its =.before-subset-fix= copy) is the older script it grew from; it lives outside this repo, has the shell and hand-run-pane gaps above, and can go: =rm ~/.openrig/bin/herdr-tidy ~/.openrig/bin/herdr-tidy.before-subset-fix=, the owner's call.
+=rigtidy= is the only tool for this. The older =~/.openrig/bin/herdr-tidy= and its =.before-subset-fix= copy were removed on 2026-12-26 at the owner's word: "Replace herdr-tidy. No need for legacy."
 
 After a seat relaunch, herdr may show the rig in a new space next to the old one. Both hold the rig's seats, so they group as one rig: the space with the most seats is kept, any seat or shell only the other one shows is moved over, and the other closes. Run =rigtidy= (dry run first) once the relaunched seats are up; run it before they are all up and it keeps whichever space shows more, and a second run after the rest arrive folds again.
 

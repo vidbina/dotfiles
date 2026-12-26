@@ -323,9 +323,9 @@ class RigtidyTest(unittest.TestCase):
             with self.subTest(other_team=older):
                 self.load(fixture_of([
                     (older, "other-team", [agent(older, 1, "lead@other-team")]),
-                    (newer, "other-team-0834", [
-                        agent(newer, 1, "lead@other-team-0834"),
-                        agent(newer, 2, "builder@other-team-0834"),
+                    (newer, "other-team-9001", [
+                        agent(newer, 1, "lead@other-team-9001"),
+                        agent(newer, 2, "builder@other-team-9001"),
                     ]),
                 ]))
                 dry = self.run_tidy()
