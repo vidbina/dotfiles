@@ -9,7 +9,8 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | `listeners.py` | root daemon `security-watch-listeners`, daily 09:45 and at load | lists every account's listening sockets into `/Library/Logs/security-watch/listeners.txt` (mode 644) |
 | `daily.py` | owner agent `security-watch-daily`, daily 10:00 | listener diff, ChatGPT/Skydive checks, monthly summaries; a row on change |
 | `weekly.py` | owner agent `security-watch-weekly`, Mondays 11:00 | `brew vulns`, `vulnxscan`, `osv-scanner`; a row for new high/critical findings |
-| `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | KnockKnock export and a one-line summary |
+| (KnockKnock itself) | owner agent `security-watch-knockknock-export`, 1st of the month 11:50 | `KnockKnock -whosthere -skipVT` into `knockknock-export.json`; the only job that needs Full Disk Access |
+| `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
@@ -59,4 +60,8 @@ Every owner job (daily, weekly, KnockKnock) keeps its result as `runs/<job>-late
 ## mSCP and KnockKnock
 
 - **mSCP** ([NIST macOS Security Compliance Project](https://github.com/usnistgov/macos_security)): `mscp.nix` generates the `cis_lvl1` compliance script at build time from the `tahoe` (macOS 26) branch, pinned to a commit. A root daemon runs it monthly with `--check --quiet=1` and `--non_compliant`. `mscp_monthly.py` takes no arguments and never runs `--fix` or `--cfc`; `test_mscp_monthly.py` checks both. The script also records results in `/Library/Preferences/org.cis_lvl1.audit.plist` and `/Library/Logs/cis_lvl1_baseline.log`, as mSCP always does. Read the fails and encode the ones worth fixing in `README.org`; don't remediate with mSCP.
-- **KnockKnock** ([Objective-See](https://objective-see.org/products/knockknock.html), Homebrew cask): `KnockKnock -whosthere -skipVT` monthly. It needs Full Disk Access to see everything; without it the summary says `FAILED`. VirusTotal lookups are off. BlockBlock isn't included: nix-darwin rewrites its launch daemons on every switch, so it would alert on each one.
+- **KnockKnock** ([Objective-See](https://objective-see.org/products/knockknock.html), Homebrew cask): `KnockKnock -whosthere -skipVT` monthly. It needs Full Disk Access to see everything; without it the summary says `FAILED` and the reason goes to `~/Library/Logs/security-watch.log`. VirusTotal lookups are off.
+
+  **Why KnockKnock runs as its own job.** macOS charges Full Disk Access to the launchd job's executable (the responsible process), not to KnockKnock when something else launches it. When `knockknock_monthly.py` ran KnockKnock, that executable was the nix `python3.14` in a `/nix/store` path. Its code requirement is a bare hash (`codesign -d -r-` shows `designated => cdhash H"…"`), so a grant breaks at every python rebuild, even if the binary were copied to a fixed path. KnockKnock's requirement is its Developer ID (`identifier "com.objective-see.KnockKnock"` and team `VBG97UB4TA`), which survives updates. So `security-watch-knockknock-export` runs KnockKnock directly, and `knockknock_monthly.py` only reads its output, waiting up to ten minutes for it (launchd starts missed jobs together on wake).
+
+  **Owner step, once, after the switch:** System Settings → Privacy & Security → Full Disk Access → add `/Applications/KnockKnock.app`. Don't grant the nix `python3`. BlockBlock isn't included: nix-darwin rewrites its launch daemons on every switch, so it would alert on each one.

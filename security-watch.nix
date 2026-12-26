@@ -54,6 +54,21 @@ in
       OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
     };
 
+  # KnockKnock itself is this job's executable, so Full Disk Access granted to
+  # /Applications/KnockKnock.app applies. macOS charges the access to the
+  # job's executable, and a nix python changes identity with every rebuild
+  # (its code requirement is a bare cdhash); KnockKnock's is its Developer ID
+  # team, which survives updates. The python job below only reads the output.
+  launchd.user.agents.security-watch-knockknock-export.serviceConfig = {
+    ProgramArguments = [ "/Applications/KnockKnock.app/Contents/MacOS/KnockKnock" "-whosthere" "-skipVT" ];
+    StartCalendarInterval = [ { Day = 1; Hour = 11; Minute = 50; } ];
+    ProcessType = "Background";
+    StandardOutPath = "${home}/.local/state/security-watch/knockknock-export.json";
+    StandardErrorPath = logs;
+  };
+
+  # Waits up to ten minutes for a fresh export: after sleep, launchd starts
+  # both missed jobs at once on wake.
   launchd.user.agents.security-watch-knockknock =
     userJob "knockknock_monthly.py" { Day = 1; Hour = 12; Minute = 0; } { };
 

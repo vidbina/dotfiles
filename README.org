@@ -2150,7 +2150,8 @@ only when something changed, hands the owner a queue row to
 | =security-watch-listeners= | daily 09:45, and at load | root | =lsof= of every account's listeners, nothing else | =/Library/Logs/security-watch/listeners.txt= (mode 644), read by the daily job |
 | =security-watch-daily= | daily 10:00 | owner | listener diff, ChatGPT/Skydive checks, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
 | =security-watch-weekly= | Mondays 11:00 | owner | =brew vulns=, =vulnxscan= on =/run/current-system=, =osv-scanner= on npm and pip globals | =reports/weekly-<date>.md=; a row only for new high/critical findings |
-| =security-watch-knockknock= | 1st of the month 12:00 | owner | KnockKnock export of everything that starts on its own | =reports/knockknock-<date>.txt=; the daily job reports the summary |
+| =security-watch-knockknock-export= | 1st of the month 11:50 | owner | runs KnockKnock itself, the only job that needs Full Disk Access | =knockknock-export.json= in the state folder |
+| =security-watch-knockknock= | 1st of the month 12:00 | owner | reads that export: everything that starts on its own, and what changed | =reports/knockknock-<date>.txt=; the daily job reports the summary |
 | =security-watch-mscp= | 1st of the month 09:30 | root | mSCP CIS Level 1 compliance script, =--check= only | =/Library/Logs/security-watch/mscp-<yyyy-mm>.txt=; the daily job reports the summary |
 
 launchd runs a calendar job that was missed while the Mac slept once it wakes.
@@ -2204,7 +2205,16 @@ desk and tightening rules.
    System Settings, then pick passive mode (allow, don't create rules) in its
    settings.
 3. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
-   Disk Access → add =/Applications/KnockKnock.app=.
+   Disk Access → add =/Applications/KnockKnock.app=. Grant it once: the
+   =security-watch-knockknock-export= job runs KnockKnock directly, so the
+   grant survives nixpkgs and python bumps and KnockKnock updates. Don't grant
+   the nix =python3= the old job ran under; that grant would break at the
+   next python change. To test now instead of on the 1st:
+
+   #+begin_src sh :tangle no
+   launchctl kickstart gui/$(id -u)/org.nixos.security-watch-knockknock-export
+   launchctl kickstart gui/$(id -u)/org.nixos.security-watch-knockknock
+   #+end_src
 4. *Confirm a row arrives.* The first daily run sends a baseline row to
    =operator-agent@kernel=. To run it now instead of at 10:00:
 
@@ -2315,6 +2325,21 @@ in
       OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
     };
 
+  # KnockKnock itself is this job's executable, so Full Disk Access granted to
+  # /Applications/KnockKnock.app applies. macOS charges the access to the
+  # job's executable, and a nix python changes identity with every rebuild
+  # (its code requirement is a bare cdhash); KnockKnock's is its Developer ID
+  # team, which survives updates. The python job below only reads the output.
+  launchd.user.agents.security-watch-knockknock-export.serviceConfig = {
+    ProgramArguments = [ "/Applications/KnockKnock.app/Contents/MacOS/KnockKnock" "-whosthere" "-skipVT" ];
+    StartCalendarInterval = [ { Day = 1; Hour = 11; Minute = 50; } ];
+    ProcessType = "Background";
+    StandardOutPath = "${home}/.local/state/security-watch/knockknock-export.json";
+    StandardErrorPath = logs;
+  };
+
+  # Waits up to ten minutes for a fresh export: after sleep, launchd starts
+  # both missed jobs at once on wake.
   launchd.user.agents.security-watch-knockknock =
     userJob "knockknock_monthly.py" { Day = 1; Hour = 12; Minute = 0; } { };
 

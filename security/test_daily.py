@@ -83,6 +83,19 @@ class Checks(unittest.TestCase):
         )
         self.assertIn("unreadable", daily.auto_update_check(None))
 
+    def test_auto_update_automatic_check_absent_0_and_1(self):
+        absent = {k: v for k, v in UPDATES_ON.items() if k != "AutomaticCheckEnabled"}
+        self.assertEqual(daily.auto_update_check(absent), "check auto-update: ok")
+        self.assertEqual(daily.auto_update_check({**UPDATES_ON, "AutomaticCheckEnabled": 1}), "check auto-update: ok")
+        for off in (0, False):
+            self.assertEqual(daily.auto_update_check({**UPDATES_ON, "AutomaticCheckEnabled": off}),
+                             "check auto-update: FAIL (AutomaticCheckEnabled not on)")
+        self.assertIn("AutomaticCheckEnabled not on",
+                      daily.auto_update_check({**UPDATES_ON, "AutomaticCheckEnabled": "yes"}))
+        # The other keys stay strict: absent is off.
+        no_download = {k: v for k, v in UPDATES_ON.items() if k != "AutomaticDownload"}
+        self.assertIn("AutomaticDownload not on", daily.auto_update_check(no_download))
+
     def test_chatgpt_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             plist = Path(tmp) / "Info.plist"
