@@ -2192,10 +2192,13 @@ desk and tightening rules.
   (=security/skydive_block.py=), skipping a copy that's missing or already
   blocked. A ChatGPT update between switches can undo it; the daily check
   reports that, and the next switch blocks it again.
-- *Screen lock*: ask for the password immediately (delay 0) once the screen
-  saver starts or the display sleeps. Recent macOS may ignore these
-  =com.apple.screensaver= keys in favour of Lock Screen settings; the monthly
-  mSCP check reports whether it holds.
+- *Screen lock*: ask for the password immediately once the screen saver
+  starts or the display sleeps. This macOS ignores the
+  =com.apple.screensaver= keys below: they are written, but
+  =sysadminctl -screenLock status= still reported a 300 s delay (VID-859,
+  checked by host-inspector). The owner sets it once in System Settings (owner
+  step 3), and the daily check reports if it drifts. Activation can't set it:
+  =sysadminctl -screenLock= needs the owner's password.
 - *Automatic security updates*: check, download, and install security
   responses and system data files automatically. Full macOS upgrades are not
   installed automatically, since they restart the Mac.
@@ -2208,10 +2211,17 @@ desk and tightening rules.
    Network → Firewall → Options. Test: a Skydive voice session still connects.
 2. *LuLu.* Open LuLu once, approve its system extension and network filter in
    System Settings, then pick passive mode (allow, don't create rules) in its
-   settings.
-3. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
+   settings. This stays a manual step: LuLu keeps its settings in
+   =/Library/Objective-See/LuLu/preferences.plist=, not in a =defaults= domain
+   that =system.defaults= can write. Its system extension reads that file once
+   at startup and rewrites it from memory, so a switch-time edit would need an
+   extension restart and would be undone by the next change in LuLu's window.
+3. *Screen lock.* System Settings → Lock Screen → "Require password after
+   screen saver begins or display is turned off" → *Immediately*. Check:
+   =sysadminctl -screenLock status= says =immediate=.
+4. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
    Disk Access → add =/Applications/KnockKnock.app=.
-4. *Confirm a row arrives.* The first daily run sends a baseline row to
+5. *Confirm a row arrives.* The first daily run sends a baseline row to
    =operator-agent@kernel=. To run it now instead of at 10:00:
 
    #+begin_src sh :tangle no
@@ -2242,7 +2252,9 @@ networking.applicationFirewall = {
 #+end_src
 
 #+begin_src nix :noweb-ref darwin-system
-# Screen lock (VID-859): ask for the password immediately.
+# Screen lock (VID-859): ask for the password immediately. This macOS ignores
+# these keys (owner step 3 sets it); kept so the intent is on record and older
+# macOS that still reads them gets it.
 defaults.screensaver = {
   askForPassword = true;
   askForPasswordDelay = 0;
