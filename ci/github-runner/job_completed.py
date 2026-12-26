@@ -3,8 +3,10 @@
 The runner is not ephemeral, so after every job this empties what the job
 left in its workspace and temp directory. Only directories inside the
 runner's work directory are touched, checked after resolving symlinks and
-"..". The runner's state directory (its HOME, holding its registration) is
-never wiped. Always exits 0: a failed cleanup must not fail the job.
+"..". It also empties the jobs' own temp directory (TMPDIR, set by the nix
+module, because /private/tmp is off limits inside the sandbox). The runner's
+state directory (its HOME, holding its registration) is never wiped. Always
+exits 0: a failed cleanup must not fail the job.
 """
 
 import os
@@ -12,6 +14,7 @@ import shutil
 import sys
 
 WORK_ROOT = "/private/var/lib/github-runners/_work/dotfiles"
+TMP_ROOT = "/private/var/lib/github-runners/tmp"
 
 
 def inside(root, path):
@@ -64,10 +67,20 @@ def clean(paths, root, err):
             print(f"runner cleanup: {message}", file=err)
 
 
-def main(env=None, root=WORK_ROOT, err=None):
+def clean_tmp(tmp_root, err):
+    """Empty the jobs' temp dir, a fixed path rather than one from the job.
+    """
+    if not os.path.isdir(tmp_root) or os.path.islink(tmp_root):
+        return
+    for message in empty_dir(tmp_root):
+        print(f"runner cleanup: {message}", file=err)
+
+
+def main(env=None, root=WORK_ROOT, tmp_root=TMP_ROOT, err=None):
     env = os.environ if env is None else env
     err = sys.stderr if err is None else err
     clean(targets(env), root, err)
+    clean_tmp(tmp_root, err)
     return 0
 
 

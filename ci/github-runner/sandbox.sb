@@ -1,0 +1,21 @@
+;; sandbox-exec profile for the self-hosted runner (VID-855, VID-857). It
+;; wraps the runner service, so every hook and job inherits it. Parameters:
+;;   HOME_ROOT  /Users
+;;   TMP_ROOT   /private/tmp
+;;   CUA_DIR    /private/tmp/com.openai.sky.CUAService
+(version 1)
+(allow default)
+
+;; Nobody's home directory.
+(deny file-read* file-write* (subpath (param "HOME_ROOT")))
+
+;; The shared temp dir: other accounts' files and sockets (seat transcripts,
+;; world-writable sockets). Jobs use their own TMPDIR instead.
+(deny file-read* file-write* (subpath (param "TMP_ROOT")))
+(deny network-outbound (remote unix-socket (subpath (param "TMP_ROOT"))))
+
+;; VID-857: the Codex Computer Use helper's socket directory, mode 666, and
+;; nothing known about what the socket accepts. Denied on its own, so it stays
+;; denied even if the temp rule above is loosened.
+(deny file-read* file-write* (subpath (param "CUA_DIR")))
+(deny network-outbound (remote unix-socket (subpath (param "CUA_DIR"))))

@@ -33,11 +33,31 @@ class Cleanup(unittest.TestCase):
         touch(os.path.join(self.workspace, ".git", "config"))
         touch(os.path.join(self.temp, "scratch"))
         touch(os.path.join(self.outside, "registration"))
+        self.tmp = os.path.join(self.base, "tmp")
+        touch(os.path.join(self.tmp, "nix-build-1", "out"))
+        touch(os.path.join(self.tmp, "file"))
 
     def run_main(self, env):
         err = io.StringIO()
-        code = job_completed.main(env, self.root, err)
+        code = job_completed.main(env, root=self.root, tmp_root=self.tmp,
+                                  err=err)
         return code, err.getvalue()
+
+    def test_empties_the_jobs_tmpdir_whatever_the_env_says(self):
+        self.run_main({})
+        self.assertEqual(os.listdir(self.tmp), [])
+        self.assertTrue(os.path.isdir(self.tmp))
+
+    def test_a_symlinked_tmpdir_is_left_alone(self):
+        os.rename(self.tmp, self.tmp + "-real")
+        os.symlink(self.outside, self.tmp)
+        self.run_main({})
+        self.assertEqual(os.listdir(self.outside), ["registration"])
+
+    def test_a_missing_tmpdir_is_harmless(self):
+        os.rename(self.tmp, self.tmp + "-gone")
+        code, _ = self.run_main({})
+        self.assertEqual(code, 0)
 
     def test_empties_workspace_and_temp_but_keeps_the_dirs(self):
         code, err = self.run_main({"GITHUB_WORKSPACE": self.workspace,

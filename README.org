@@ -1661,6 +1661,9 @@ folder, [[file:ci/github-runner/README.md][ci/github-runner]]: the nix-darwin mo
 tests, and the owner steps for registering it. =machines.nix= above imports
 the module.
 
+The full setup is a numbered tick-off checklist in that README ("Owner steps:
+setup checklist"), written so it can be repeated on another Mac.
+
 ** nix-darwin
 :PROPERTIES:
 :header-args: :noweb-sep "\n\n"
