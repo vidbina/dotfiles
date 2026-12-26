@@ -18,6 +18,8 @@ with lib;
       mkdir -p $out/bin
       ln -s /Applications/Ghostty.app/Contents/MacOS/ghostty $out/bin/ghostty
     '')
+    potrace
+    vtracer
     pdftk
     hunspell
     hunspellDicts.nl_NL
