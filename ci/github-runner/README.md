@@ -174,34 +174,145 @@ after that the runner keeps its own credentials in its state directory. A
 config change that triggers re-registration (`url`, labels, `name`) needs a
 fresh token in the same file.
 
-## Owner steps, in order
+## Owner steps: setup checklist
 
-1. **Require approval for every fork PR. This is a precondition: if it isn't
-   set, do not register the runner.** This repo is public and user-owned, so
-   there are no runner groups. A fork PR runs its own edited workflow, so it
-   can remove the same-repo guard and target the `self-hosted-macos` label
-   directly. Approval of fork-PR workflows is the only gate:
+Once this is set up, `validate` for your own pushes runs on this Mac; fork PRs
+and anyone else's work always stay on hosted macOS, and every local job waits
+for your Touch ID. Work through the steps in order and tick each one off. If
+anything looks different from what a step says, stop and see [If a step
+fails](#if-a-step-fails).
+
+The checklist is written to repeat on another Mac:
+
+- **Host name.** The commands use `berlin26-m5pro`, today's runner host. On
+  another Mac use its name under `darwinConfigurations` (README.org's "Machine
+  Definitions", tangled to `machines.nix`), and import `./ci/github-runner`
+  for that machine there first.
+- **Checkout path.** `/tmp/dotfiles-runner` is only an example: any throwaway
+  checkout of the branch that adds the key works.
+- **Run each command on its own line**, and wait for one to finish before
+  pasting the next. Pasting two commands onto one line passes the second as
+  arguments to the first (step 1's `nix build` then reads the `init` path as an
+  installable and fails).
+- **Where.** "Your Terminal" means your own Terminal window, never an agent
+  pane: the key, the token and the Touch ID prompts belong to you.
+
+1. - [ ] **Create the Touch ID key** (your Terminal; no Touch ID, no sudo;
+   about 10 min, mostly the build)
+
+   This makes a key in this Mac's Secure Enclave and writes out its public
+   half. Do it before the merge, from a checkout of the branch, so one switch
+   covers everything:
 
    ```sh
-   gh api -X PUT repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+   cd ~/Code/vidbina/dotfiles
+   git fetch origin <branch>
+   git worktree add /tmp/dotfiles-runner origin/<branch>
+   cd /tmp/dotfiles-runner
+   ```
+
+   Then build the broker. Wait until this has finished:
+
+   ```sh
+   nix build --impure --expr "(builtins.getFlake \"git+file://$PWD\").darwinConfigurations.berlin26-m5pro.pkgs.callPackage ./ci/github-runner/approval-broker.nix {}"
+   ```
+
+   Then, on its own line, make the key:
+
+   ```sh
+   ./result/bin/github-runner-approval-broker init > ci/github-runner/approval-key.pem
+   ```
+
+   And print it:
+
+   ```sh
+   cat ci/github-runner/approval-key.pem
+   ```
+
+   The output starts with `-----BEGIN PUBLIC KEY-----`; it is public, so it
+   is safe to share. **Run `init` only once**: a second run refuses with
+   `a key already exists at …`. To print the key again, run
+   `./result/bin/github-runner-approval-broker pubkey`. (After the switch,
+   plain `github-runner-approval-broker init` / `pubkey` do the same.) The
+   private key never leaves the Secure Enclave; the blob in
+   `~/Library/Application Support/github-runner-approval` is useless on any
+   other Mac.
+
+   If `direnv` asks, `direnv allow` in that checkout reinstalls the repo's
+   shared pre-commit hook from there. Step 15 removes the checkout, and then
+   you run `direnv reload` in your main checkout so the hook points back at
+   it.
+
+2. - [ ] **Commit the public key in a PR** (about 15 to 30 min with CI)
+
+   Commit `ci/github-runner/approval-key.pem` (the whole block, `BEGIN`
+   through `END`, with a trailing newline) on the branch, in a commit of its
+   own, or hand the block to the agent working that PR. Until a key is
+   pinned, the hook refuses every job.
+
+3. - [ ] **Wait for that PR's checks to go green.**
+
+4. - [ ] **Re-check fork-PR approval** (your Terminal; read only; 1 min)
+
+   This repo is public and user-owned, so there are no runner groups. A fork
+   PR runs its own edited workflow, so it could remove the same-repo guard and
+   target the `self-hosted-macos` label directly; approval of fork-PR
+   workflows keeps that from happening unreviewed. **If it isn't set, don't
+   register the runner.**
+
+   ```sh
    gh api repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval
    ```
 
-   The second command must print `"approval_policy":"all_external_contributors"`.
-   (Set on 2026-12-25 on the owner's word; re-check it before registering.)
-2. Switch (`make nix-darwin-switch`). This creates `_github-runner`, the
-   runner's directories, the job hooks and the pf anchor, so the token can't
-   be written before this step.
-   Until step 3 the runner's launchd daemon fails to read the missing token
-   file and exits. Because the module sets `KeepAlive.Crashed = false`,
-   launchd restarts it after every non-crash exit, at most once every 30
-   seconds (`ThrottleInterval`). Each retry logs a missing-file error to
+   It must print `"approval_policy":"all_external_contributors"` (set on
+   2026-12-25). If it doesn't, set it, then check again:
+
+   ```sh
+   gh api -X PUT repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+   ```
+
+5. - [ ] **Check the required checks are tied to GitHub Actions** (your
+   Terminal; read only; 1 min)
+
+   Agents hold your gh token and could post a commit status named
+   `validate`; a check tied to the GitHub Actions app ignores statuses from
+   anyone else.
+
+   ```sh
+   gh api repos/vidbina/dotfiles/branches/main/protection --jq '.required_status_checks.checks'
+   ```
+
+   Every entry must show `"app_id": 15368`. If one shows `null` or another
+   id, re-add that check with GitHub Actions as its source (Settings →
+   Branches → main → required status checks).
+
+6. - [ ] **Merge the PR that carries the key** (GitHub, squash and merge),
+   along with anything it is stacked on.
+
+7. - [ ] **Build and read what a switch would change.** Build without
+   activating (`darwin-rebuild build`), compare `./result` with
+   `/run/current-system` (`nix store diff-closures`), and decide go or not.
+   In the dotfiles team that is host-applier and host-inspector.
+
+8. - [ ] **Switch** (password or Touch ID for sudo; 5 to 15 min)
+
+   ```sh
+   make nix-darwin-switch
+   ```
+
+   This creates `_github-runner`, the runner's directories, the job hooks,
+   the sandbox profile and the pf anchor, so the token can't be written
+   before it. Until step 10 the runner's launchd daemon fails to read the
+   missing token file and exits. Because the module sets
+   `KeepAlive.Crashed = false`, launchd restarts it after every non-crash
+   exit, at most once every 30 seconds (`ThrottleInterval`), and each retry
+   logs a missing-file error to
    `/var/log/github-runners/dotfiles/launchd-stderr.log`. It registers nothing
-   and is harmless, and it stops once the token exists. Do step 3 right after
-   the switch.
-3. Write the registration token from your own shell, never from an agent
-   session. First prove the sandbox, right after the switch. Each of these
-   must fail; if one succeeds, stop and don't write the token:
+   and stops once the token exists. Do steps 9 and 10 right after the switch.
+
+9. - [ ] **Prove the sandbox** (your Terminal; sudo; 3 min)
+
+   Each of these three **must fail**:
 
    ```sh
    sudo -u _github-runner ls /Users/vidbina
@@ -210,8 +321,9 @@ fresh token in the same file.
    ```
 
    Then the file sandbox, as the runner user inside the runner's profile.
-   Each of these must print `Operation not permitted`. The last one lists the
-   CUAService directory without connecting to its socket:
+   Define `sb`; the three lines after it **must each print
+   `Operation not permitted`**. The last one lists the CUAService directory
+   without connecting to its socket:
 
    ```sh
    sb() { sudo -u _github-runner /usr/bin/sandbox-exec -f /etc/github-runner/sandbox.sb -D HOME_ROOT=/Users -D TMP_ROOT=/private/tmp -D CUA_DIR=/private/tmp/com.openai.sky.CUAService "$@"; }
@@ -220,80 +332,118 @@ fresh token in the same file.
    sb ls /tmp/com.openai.sky.CUAService
    ```
 
+   Anything else, `No such file or directory` included, is a failure. **If
+   any line succeeds, stop and don't write the token.**
+
    (The hook's refusals are proven in CI: `make test` runs
    `test_job_started.py` in the `hook-tests` job. `test_sandbox.py` proves the
    sandbox rules against stand-in sockets on macOS; run `make test` on the Mac
    to see it, since CI's `hook-tests` runs on Linux and skips it.)
 
-   Then write the token. The file must be readable by `_github-runner` only:
+10. - [ ] **Write the registration token: only you** (your Terminal, never
+    an agent pane; sudo; 2 min)
 
-   ```sh
-   gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
-     | sudo sh -c 'umask 077; tr -d "\n" > /var/lib/github-runners/dotfiles.token'
-   sudo chown _github-runner:_github-runner /var/lib/github-runners/dotfiles.token
-   ```
+    The file must be readable by `_github-runner` only. It is never
+    committed, and no agent reads or prints it:
 
-   launchd watches the token file, so the runner registers itself once the file
-   exists.
-4. Confirm the runner shows as Idle. Don't go on until it does:
+    ```sh
+    gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
+      | sudo sh -c 'umask 077; tr -d "\n" > /var/lib/github-runners/dotfiles.token'
+    sudo chown _github-runner:_github-runner /var/lib/github-runners/dotfiles.token
+    ```
 
-   ```sh
-   gh api repos/vidbina/dotfiles/actions/runners --jq '.runners[] | "\(.name): \(.status) busy=\(.busy)"'
-   ```
+    launchd watches the token file, so the runner registers itself once the
+    file exists. (The first command spans two lines with a trailing `\`;
+    paste those two together.)
 
-   It should print the runner as `online busy=false` (Settings → Actions →
-   Runners shows it as Idle).
-5. Create the Touch ID key and pin its public key. Creating the key needs no
-   Touch ID; every later use does. Run this in your own Terminal (not an agent
-   session; the key can only be made inside your login session). To need only
-   one switch, do it before the merge, from a checkout of the branch:
+11. - [ ] **Confirm the runner is online and idle** (1 to 2 min)
 
-   ```sh
-   nix build --impure --expr "(builtins.getFlake \"git+file://$PWD\").darwinConfigurations.berlin26-m5pro.pkgs.callPackage ./ci/github-runner/approval-broker.nix {}"
-   ./result/bin/github-runner-approval-broker init > ci/github-runner/approval-key.pem
-   ```
+    ```sh
+    gh api repos/vidbina/dotfiles/actions/runners --jq '.runners[] | "\(.name): \(.status) busy=\(.busy)"'
+    ```
 
-   (After the switch, plain `github-runner-approval-broker init` does the
-   same.) The private key never leaves the Secure Enclave; the blob in
-   `~/Library/Application Support/github-runner-approval` is useless on any
-   other Mac. Commit `ci/github-runner/approval-key.pem` in a PR you merge,
-   and switch. Until then the hook refuses every job.
-6. Prove the approval before relying on it. Once step 7's preconditions hold,
-   set `LOCAL_RUNNER`, push a throwaway branch, and check each of these; if one
-   fails, delete `LOCAL_RUNNER` again:
-   - A Touch ID prompt names the repo, branch, commit and pusher. Press it:
-     the job runs.
-   - Push again and ignore the prompt: after 5 minutes the job fails with
-     "not approved".
-   - Push again and cancel the prompt: the job fails at once.
-   - A forged answer is refused: stop the broker
-     (`launchctl bootout gui/$(id -u)/org.nixos.github-runner-approval`) and
-     push. The job fails with "broker is unreachable". Restart it with
-     `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.nixos.github-runner-approval.plist`.
-     A fake broker can only answer with a signature from some other key, which
-     `make test` already shows is refused.
-   - Every non-owner case (fork PR, other actor, other event, other repo) is
-     refused before any prompt; `make test` shows that in CI.
-7. **Only after the Touch ID key is pinned and the file sandbox proofs in step
-   3 pass**, turn the local runner on. Until this step, every run stays on
-   hosted macOS:
+    It must print the runner as `online busy=false` (Settings → Actions →
+    Runners shows it as Idle). Don't go on until it does.
 
-   ```sh
-   gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
-   ```
+12. - [ ] **Turn the local runner on**: only after the key is merged and
+    switched in (steps 6 to 8) and the sandbox proofs passed (step 9). From
+    now on your pushes run here:
 
-Also keep the required checks tied to the GitHub Actions app. Agents hold your
-gh token and could post a commit status named `validate`; a check tied to the
-app ignores statuses from anyone else. It is set that way today (`app_id`
-15368 for both checks); confirm it before step 7:
+    ```sh
+    gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
+    ```
 
-```sh
-gh api repos/vidbina/dotfiles/branches/main/protection --jq '.required_status_checks.checks'
-```
+13. - [ ] **First approval** (Touch ID; 5 to 10 min)
 
-Every entry should show `"app_id": 15368`. If one shows `null` or another id,
-re-add that check with GitHub Actions as its source (Settings → Branches →
-main → required status checks).
+    Push an empty commit on a throwaway branch:
+
+    ```sh
+    cd ~/Code/vidbina/dotfiles
+    git fetch origin main
+    git worktree add -b runner-proof /tmp/runner-proof origin/main
+    cd /tmp/runner-proof
+    git commit --allow-empty -m "test: local runner proof 1"
+    git push -u origin runner-proof
+    ```
+
+    A Touch ID prompt names the repo, branch, commit, pusher and subject (0
+    files changed for an empty commit). Press it: the job runs. **A press
+    approves whatever is at that commit**, including commits an agent pushed
+    as you; read the diff first if you didn't push it yourself.
+
+14. - [ ] **Prove the refusals** (don't press any prompt here; about 15 min)
+
+    For each case, push a new empty commit from `/tmp/runner-proof`
+    (`git commit --allow-empty -m "test: local runner proof N"`, then
+    `git push`):
+
+    - [ ] **Ignore the prompt.** It closes after about 4 minutes; within 5 the
+      job fails with "not approved".
+    - [ ] **Cancel the prompt.** The job fails at once with "not approved".
+    - [ ] **Stop the broker, then push.** The job fails with "not approved:
+      no answer in time, or the broker is unreachable". A fake broker could
+      only sign with some other key, which `make test` shows is refused. Stop
+      the broker with:
+
+      ```sh
+      launchctl bootout gui/$(id -u)/org.nixos.github-runner-approval
+      ```
+
+      and restart it afterwards with:
+
+      ```sh
+      launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.nixos.github-runner-approval.plist
+      ```
+
+    Every non-owner case (fork PR, other actor, other event, other repo) is
+    refused before any prompt; `make test` shows that in CI. If any job
+    *runs* when it should have failed, use the kill switch below at once.
+
+15. - [ ] **Clean up**
+
+    ```sh
+    cd ~/Code/vidbina/dotfiles
+    git worktree remove --force /tmp/dotfiles-runner
+    git worktree remove --force /tmp/runner-proof
+    git push origin --delete runner-proof
+    git branch -D runner-proof
+    direnv reload
+    ```
+
+    `--force` is needed for the key checkout when the key file there was never
+    committed in it; the real copy is on `main`. `direnv reload` points the
+    shared pre-commit hook back at the main checkout (see step 1).
+
+### If a step fails
+
+- Stop, and note the step number and exactly what you saw.
+- **Kill switch:** `gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles`
+  sends every later run back to hosted macOS, with no switch or merge needed.
+  A PR whose local `validate` is already queued needs a new event to get a
+  hosted run: push to it, or close and reopen it, and cancel the queued push
+  run.
+- While the Mac sleeps or is off, checks wait in the queue; GitHub cancels a
+  job that waits more than 24 hours.
 
 **pf is turned on for the whole host.** macOS ships with pf off; the
 `pf-github-runner` daemon runs `pfctl -E` at boot, which enables pf for every
