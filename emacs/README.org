@@ -8364,10 +8364,14 @@ Known issues:
 #+end_src
 
 
+Since <2026-12-26 Sat>, nixpkgs dropped =emacs30= ("superseded by 'emacs' on
+august 2026"), so this follows the default =emacs=, which is 31.1 at the pin
+from that day (VID-859 nixpkgs bump).
+
 #+begin_src nix :noweb-ref nix-darwin-overlays
 # Overlay custom Emacs build into pkgs
 (self: super: {
-  my-emacs = super.emacs30.pkgs.withPackages (epkgs: (
+  my-emacs = super.emacs.pkgs.withPackages (epkgs: (
     with epkgs; [
       notmuch
       vterm

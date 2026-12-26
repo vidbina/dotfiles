@@ -2425,6 +2425,25 @@ nixpkgs.overlays = [
 ];
 #+end_src
 
+**** Hold back packages that don't build at the current pin
+
+Since <2026-12-26 Sat> (VID-859), =nixd= and =wezterm= come from the nixpkgs
+pin of 2026-08-19 (=afe3d8ac=, the =nixpkgs-aug2026= flake input). At the
+newer pin =nixd= 2.9.4 doesn't compile against LLVM 23 and =wezterm='s cargo
+build fails, and neither is in the binary cache. Everything else follows the
+current pin. Drop this overlay, and the =nixpkgs-aug2026= input, once =nixd=
+builds against LLVM 23 and =wezterm= builds from cargo at the current pin.
+
+#+begin_src nix :noweb-ref darwin-overlays
+(final: prev:
+  let
+    aug2026 = inputs.nixpkgs-aug2026.legacyPackages.${prev.stdenv.hostPlatform.system};
+  in
+  {
+    inherit (aug2026) nixd wezterm;
+  })
+#+end_src
+
 
 ** Editors
 *** VsCode

@@ -332,7 +332,13 @@ with lib;
   ];
 
   nixpkgs.overlays = [
-
+    (final: prev:
+      let
+        aug2026 = inputs.nixpkgs-aug2026.legacyPackages.${prev.stdenv.hostPlatform.system};
+      in
+      {
+        inherit (aug2026) nixd wezterm;
+      })
   ];
 
   environment.pathsToLink = [ "/share/myspell" "/share/hunspell" "/share/openrig" ];
