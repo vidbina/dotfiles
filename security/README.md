@@ -12,6 +12,7 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | (KnockKnock itself) | owner agent `security-watch-knockknock-export`, 1st of the month 11:50 | `KnockKnock -whosthere -skipVT` into `knockknock-export.json`; the only job that needs Full Disk Access |
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
+| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds each Skydive copy to the app firewall and blocks its incoming connections; skips a copy that's missing or already blocked, and never fails the switch |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
@@ -50,6 +51,15 @@ A row goes out on the first run (the baseline) and whenever any of that changes.
 | `osv-scanner` | npm globals (Homebrew's and mise's `latest` node) and pip globals (each pip's `freeze`) | OSV covers both ecosystems |
 
 High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
+
+The first scan's triage (2026-12-26) found 18 of 122 keys were false positives, mostly vulnix matching an NVD product name that belongs to something else (a Jenkins plugin called git, a Ruby gem called zlib). So the scan now does four more things:
+
+- **Evidence.** Each nix finding shows the installed version and which of grype, OSV and vulnix matched, e.g. `(cvss 7.5, version 2.55.0, grype+vulnix)`.
+- **`cve-ignore.toml`.** It lists findings known not to apply here, each with a reason, an evidence link, the date it was added and an expiry date, plus an optional `until_version`. Matching findings are hidden and counted. An entry stops hiding once it expires, or once the installed version reaches `until_version`; the report and the row then list it for review. A broken file is reported like a scanner error.
+- **Unconfirmed.** A nix finding that only vulnix matched goes into the report's Unconfirmed section, not the findings or the row. If grype or OSV later agree, it counts as new.
+- **Grouping.** The Homebrew and nix copies of one advisory (`openssl@3` and `openssl`) show as one line, `brew+nix openssl@3/openssl CVE-…`. It's new only if neither copy was in the last scan.
+
+The row says how many new findings there are and how many it shows, e.g. `(122 findings, first 50 shown)`. Only confirmed findings are remembered between scans, so a finding a lapsed ignore entry brings back counts as new.
 
 ## The local report (VID-864)
 

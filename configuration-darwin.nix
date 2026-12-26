@@ -185,7 +185,9 @@ with lib;
       };
     };
 
-    # Screen lock (VID-859): ask for the password immediately.
+    # Screen lock (VID-859): ask for the password immediately. This macOS ignores
+    # these keys (owner step 3 sets it); kept so the intent is on record and older
+    # macOS that still reads them gets it.
     defaults.screensaver = {
       askForPassword = true;
       askForPasswordDelay = 0;
@@ -332,7 +334,13 @@ with lib;
   ];
 
   nixpkgs.overlays = [
-
+    (final: prev:
+      let
+        aug2026 = inputs.nixpkgs-aug2026.legacyPackages.${prev.stdenv.hostPlatform.system};
+      in
+      {
+        inherit (aug2026) nixd wezterm;
+      })
   ];
 
   environment.pathsToLink = [ "/share/myspell" "/share/hunspell" "/share/openrig" ];
