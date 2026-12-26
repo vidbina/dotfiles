@@ -1,6 +1,11 @@
 # Tangled from README.org
-{ config, pkgs, lib, inputs, dotfilesPath, ... }:
+{ config, pkgs, lib, inputs, ... }:
 
+let
+  # Live config links point through ~/.dotfiles, which `make nix-darwin-switch`
+  # points at this machine's checkout, so the repo never names a path (VID-853).
+  dotfilesPath = "${config.home.homeDirectory}/.dotfiles";
+in
 {
   imports = [
     ./vim.nix

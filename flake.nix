@@ -42,7 +42,7 @@
           # See https://github.com/LnL7/nix-darwin#using-flake-inputs
           specialArgs = {
             inherit inputs;
-            inherit (machine) username dotfilesPath;
+            inherit (machine) username;
           };
 
           modules = [
@@ -55,7 +55,7 @@
               home-manager.useUserPackages = true;
               home-manager.extraSpecialArgs = {
                 inherit inputs;
-                inherit (machine) username dotfilesPath;
+                inherit (machine) username;
               };
               home-manager.users.${machine.username} = import ./home-darwin.nix;
               home-manager.verbose = true;
