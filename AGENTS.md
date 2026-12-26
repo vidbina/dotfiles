@@ -6,6 +6,15 @@ Before making any contributions, read and follow [`CONTRIBUTING.md`](CONTRIBUTIN
 
 This repo uses literate config — `README.org` is the system config. Editing it IS the system change, expressed declaratively and version-controlled. The user runs `darwin-rebuild switch` (or `make switch`) to apply, as part of their normal workflow.
 
+### Two owner rules for new work (VID-862)
+
+Details in [`CONTRIBUTING.md`](CONTRIBUTING.md) ("What belongs in README.org", "Scripts: Python with tests").
+
+1. **`README.org` holds system config only.** That means nix-darwin, launchd, pf and the firewall, and system defaults. Repo tooling (CI, the runner), per-user tools and app settings each get their own folder (`ci/`, `security/`, `local-hardening/`, …) with a `.nix` module, Python scripts and tests, imported from the flake. A launchd job or firewall rule stays system config, but the script it runs is a file in the concern's folder, never an inline body.
+2. **Scripts are Python 3 with unit tests.** Use the standard library where possible, keep the logic in pure functions behind a thin `main()`, and put `test_<name>.py` (unittest) beside the script. Nix points at the file or wraps it (`writers.writePython3Bin`); no inlined shell. Run the tests with `make test` (folders listed in `TEST_DIRS`); CI's `hook-tests` job runs the same target.
+
+Both rules apply to new or changed code. Don't rewrite existing shell or move existing sections unless the change is already touching them.
+
 ### Tangled files
 
 Some files in this repo are **tangled** (auto-generated) from `README.org`. These files are identified by a `# Tangled from README.org` comment on line 1 — this is a repo convention (see `CONTRIBUTING.md`).
@@ -233,7 +242,12 @@ Some operations have no MCP equivalent and still require `Bash`:
 
 The repo uses **three workflow files**:
 
-- `.github/workflows/literate-config.yml` — runs on `*.org`, `flake.*`, `Makefile`, `.github/workflows/**` changes (path-filtered)
+- `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches, and is skipped otherwise (job-level `if:`), so doc-only PRs never wait for a macOS runner (VID-723)
+  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for pushes to main and same-repo PRs (VID-855; README.org "Self-hosted GitHub Actions runner"). Fork PRs, PRs with the `run-hosted` label, and every run while the variable is unset use GitHub-hosted `macos-latest`.
+  - The runner only works while berlin26-m5pro is awake. When a PR's `validate` sits queued because the Mac is asleep or off, and the owner says to fall back: `gh pr edit <N> --add-label run-hosted`. Adding (or removing) the label starts a new run.
+  - While the label is on a PR, later pushes also run hosted. Remove it to go back to local.
+  - The kill switch for all runs is the owner's: `gh variable delete LOCAL_RUNNER`. Agents don't set or delete the variable.
+  - A manual `gh workflow run` (workflow_dispatch) does **not** satisfy the required check, so don't use it for this.
 - `.github/workflows/agent-scripts.yml` — runs on `agents/**`, `.github/workflows/**` changes (path-filtered)
 - `.github/workflows/lint-pr.yaml` — validates PR titles against the `type(scope): subject` convention via [`amannn/action-semantic-pull-request`](https://github.com/amannn/action-semantic-pull-request) (runs on all PRs)
 

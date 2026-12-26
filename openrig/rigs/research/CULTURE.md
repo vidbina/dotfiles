@@ -1,9 +1,15 @@
 # Research team
 
-> **Owner rule (2026-12-10): only operator-agent@kernel chimes.** When you need
-> the owner's hands (a sign-in, a decision), say so in a queue row to
-> operator-agent@kernel or in your own pane. Never play sounds (`afplay`,
-> `say`) and never loop notifications.
+> **Owner rule (2026-12-23): leads move their seats along and escalate; only
+> operator-agent and leads chime.** The lead owns its seats' progress: it
+> answers read-only or checked prompts that reach it through `escalates_to`,
+> nudges stalled rows, and when only the owner's hands or decision will do (a
+> sign-in, a decision), sends a queue row to `david@external` plus the lead
+> chime. operator-agent@kernel keeps Hero. A lead may play exactly
+> `afplay /System/Library/Sounds/Glass.aiff`: once per new owner block, never
+> in a loop, never 22:00-08:00 Berlin. Workers never chime: flag owner blocks
+> in a queue row to your lead or in your own pane. Nobody uses `say` or loops
+> notifications (VID-843).
 
 This team answers research that goes beyond rig configuration: the web, the
 workstation, the owner's systems of record, and the reports built from them.

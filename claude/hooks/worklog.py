@@ -13,7 +13,8 @@ Wired in claude/settings.json; tests in claude/hooks/test_worklog.py.
                              OpenRig seat) to ~/.claude/worklog.db and print
                              "OK". origin is "agent" for prompts nobody typed
                              (task notifications, OpenRig deliveries,
-                             scheduled tasks), else "human".
+                             scheduled-task fires seen in the transcript),
+                             else "human".
   worklog.py plan [--db P]   For /worklog sync: read the pending heartbeats
                              (read-only), group them into human and agent
                              work blocks and label each one; print JSON.
@@ -37,7 +38,7 @@ import string
 import subprocess
 import sys
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable, List, NamedTuple, Optional
 
@@ -79,6 +80,17 @@ HUMAN, AGENT = "human", "agent"
 SET_BY_HOOK, SET_BY_BACKFILL = "hook", "backfill"
 SEAT_VARIABLE = "OPENRIG_SESSION_NAME"
 
+# The one OpenRig seat that syncs the worklog to the calendar (VID-850).
+# Every seat records heartbeats; only this one (or a plain session, with no
+# OPENRIG_SESSION_NAME) may mark them synced. seat_guard.py's CALENDAR_SEAT
+# names the same seat and refuses calendar writes from every other one.
+SYNC_SEAT = "time-tracker@admin"
+
+
+def may_mark_synced(seat: str) -> bool:
+    """Whether a session may mark heartbeats synced: the sync seat or a plain session."""
+    return not seat or seat == SYNC_SEAT
+
 # Prompts nobody typed: Claude Code's background-task notifications, and
 # OpenRig deliveries (peer messages and queue wakes carry a From:/To:
 # envelope; watchdog nudges and other scheduler text a bracketed tag).
@@ -88,15 +100,37 @@ SEAT_VARIABLE = "OPENRIG_SESSION_NAME"
 # with a "Recovered queue notification: …" line before From:. A person can
 # paste an email too, so a wrapped envelope counts only with OpenRig's own
 # "Sent: 12-21 17:07Z" line; an email's Sent: line has a different format.
+#
+# Also agent (VID-828; shapes the earlier pattern tagged human in transcripts
+# from 12-08..12-22): pasted watchdog nudges and digests, the daemon's own notices
+# (From: daemon@kernel, no Sent: line), "Urgent (marked by …):" before From:,
+# pasted identity context, and "N held messages were kept…" after a restore.
+# An envelope without Sent: counts only when both addresses are seat
+# addresses (seat@rig, no dot after the @), which an email's never are.
+#
+# Also agent: a prompt that is only "/rc" or "/rc <name>" on one line.
+# operator-agent@kernel types it into a seat it has just relaunched, to
+# re-attach Remote Control. If the owner types it, it is seconds of time.
+_SEAT = r"[\w.-]+@[\w-]+"
+_PASTE_PREFIX = r"(?:(?:Recovered queue notification:|Urgent \(marked by [^)\n]*\):)[^\n]*\n)*"
 _INJECTED = re.compile(
     r"\A\s*(?:"
     r"<task-notification>"
     r"|From: \S+@\S+[^\n]*\nTo: \S+@\S+"
     r"|\[OpenRig "
-    r"|<pasted_content id=\"[^\"]*\">\s*"
-    r"(?:Recovered queue notification:[^\n]*\n)?"
+    r"|OpenRig-generated identity context \(not a project task\):"
+    r"|Queue handoff: qitem-"
+    r"|/rc(?:[ \t]+\S[^\n]*)?\s*\Z"
+    r"|(?:Automatic input is no longer held\. )?"
+    r"\d+ held messages? (?:was|were) kept for this seat and not delivered"
+    r"|<pasted_content id=\"[^\"]*\">\s*(?:"
+    r"\[OpenRig "
+    r"|OpenRig-generated identity context \(not a project task\):"
+    r"|Queue handoff: qitem-"
+    r"|" + _PASTE_PREFIX + r"(?:"
     r"From: \S+@\S+[^\n]*\nTo: \S+@\S+[^\n]*\nSent: \d\d-\d\d \d\d:\d\dZ"
-    r")"
+    r"|From: " + _SEAT + r"[ \t]*\nTo: " + _SEAT + r"[ \t]*\n"
+    r")))"
 )
 
 # Branches that say nothing about the work.
@@ -150,6 +184,87 @@ def parse_prompt(payload_text: str) -> str:
     return parse_field(payload_text, "prompt")
 
 
+def parse_transcript_path(payload_text: str) -> str:
+    """The payload's "transcript_path", or "" when it is missing or unreadable."""
+    return parse_field(payload_text, "transcript_path")
+
+
+# A scheduled task's fire (/loop, CronCreate, ScheduleWakeup; VID-828). The
+# hook's payload can't tell a fired "/worklog sync" from one the owner types,
+# but the transcript can: Claude Code logs a system record with this subtype,
+# the fired prompt and the cron, then runs the hook, then logs the prompt
+# (with turnOrigin "scheduled"). So when the hook runs for a fire, the newest
+# user or fire record in the transcript is that fire.
+FIRE_SUBTYPE = "scheduled_task_fire"
+# A fire for the same prompt counts while this recent (a busy session queues
+# it); one for another prompt only within FIRE_FRESH, in case the hook sees
+# the prompt spelled differently from the fire record.
+FIRE_WINDOW = timedelta(minutes=30)
+FIRE_FRESH = timedelta(seconds=5)
+TAIL_BYTES = 1 << 20
+
+
+def _transcript_tail(path: str) -> List[str]:
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        size = f.tell()
+        f.seek(max(0, size - TAIL_BYTES))
+        data = f.read()
+    lines = data.decode("utf-8", errors="replace").splitlines()
+    return lines[1:] if size > TAIL_BYTES else lines  # the first may be cut
+
+
+def fired_by_schedule(transcript_path: Optional[str], prompt: str, now: datetime) -> bool:
+    """True when the prompt the hook runs for is a scheduled task's fire.
+
+    That is: the transcript's newest user or fire record is a fire not yet
+    followed by its prompt, for this prompt and within FIRE_WINDOW of now (or
+    for any prompt within FIRE_FRESH). Claude Code sometimes logs the fire's
+    prompt (turnOrigin "scheduled") before the hook reads the transcript; that
+    record counts as the fire too while it is within FIRE_FRESH of now and
+    nothing has answered it yet. Any doubt (no transcript, unreadable, no
+    fire) answers False, so the prompt's own text decides.
+    """
+    if not transcript_path:
+        return False
+    try:
+        lines = _transcript_tail(transcript_path)
+    except OSError:
+        return False
+    answered = False
+    for line in reversed(lines):
+        if '"user"' not in line and '"assistant"' not in line and FIRE_SUBTYPE not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") == "assistant":
+            answered = True
+            continue
+        if record.get("type") == "user":
+            # The fire's own prompt, logged before the hook ran: still the fire.
+            if record.get("turnOrigin") == "scheduled" and not answered:
+                try:
+                    logged = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
+                    return abs(now - logged) <= FIRE_FRESH
+                except (TypeError, ValueError):
+                    return False
+            return False  # the last fire already has its prompt, or there is none
+        if record.get("type") != "system" or record.get("subtype") != FIRE_SUBTYPE:
+            continue
+        try:
+            fired = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
+            age = abs(now - fired)
+        except (TypeError, ValueError):
+            return False
+        same = " ".join(str(record.get("prompt", "")).split()) == " ".join(prompt.split())
+        return age <= (FIRE_WINDOW if same else FIRE_FRESH)
+    return False
+
+
 def is_injected_prompt(prompt: str) -> bool:
     """True for a prompt nobody typed: a task notification or an OpenRig delivery."""
     return bool(_INJECTED.match(prompt))
@@ -160,17 +275,13 @@ def prompt_origin(prompt: str) -> str:
     return AGENT if is_injected_prompt(prompt) else HUMAN
 
 
-# A scheduled task's prompt (a /loop wake or a cron run) carries no envelope,
-# so its text looks typed. Claude Code marks it in the transcript instead: a
+# How backfill recognises a scheduled task's records in a transcript: a
 # "scheduled_task_fire" system record ("Running scheduled task (…)"), and a
 # prompt record with turnOrigin "scheduled" and a scheduledTaskId. A slash
-# command typed by hand has turnOrigin "human". VID-832.
+# command typed by hand has turnOrigin "human". VID-832. The hook itself
+# decides with fired_by_schedule (VID-828) above.
 SCHEDULED_TASK = "Running scheduled task"
-SCHEDULED_FIRE = "scheduled_task_fire"
-# How much of the transcript's end the hook reads, and how close before the
-# prompt a scheduled-task fire must be when the prompt's own record is missing.
-TRANSCRIPT_TAIL = 256 * 1024
-FIRE_WINDOW = timedelta(seconds=5)
+SCHEDULED_FIRE = FIRE_SUBTYPE
 
 
 def is_scheduled_record(record: dict) -> bool:
@@ -194,47 +305,6 @@ def utc_moment(stamp) -> Optional[datetime]:
     except ValueError:
         return None
     return moment if moment.tzinfo is not None else None
-
-
-def is_scheduled_prompt(transcript_path: str, prompt_id: str, now: datetime) -> bool:
-    """True when the transcript shows the arriving prompt came from a scheduled task.
-
-    Claude Code writes the task's records before UserPromptSubmit fires, so
-    the hook can read them from the end of the payload's transcript_path. The
-    prompt's own record (same promptId) decides. Without one, a scheduled-task
-    fire within FIRE_WINDOW of now counts. `now` must be timezone-aware. Any
-    read error means False: the prompt text decides, as before.
-    """
-    if not transcript_path:
-        return False
-    try:
-        with open(transcript_path, "rb") as f:
-            f.seek(0, os.SEEK_END)
-            f.seek(max(0, f.tell() - TRANSCRIPT_TAIL))
-            tail = f.read()
-    except OSError:
-        return False
-    fired = False
-    for line in reversed(tail.decode("utf-8", "replace").splitlines()):
-        if '"type"' not in line:
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(record, dict):
-            continue
-        if (
-            prompt_id
-            and record.get("type") == "user"
-            and record.get("promptId") == prompt_id
-            and prompt_text((record.get("message") or {}).get("content")) is not None
-        ):
-            return is_scheduled_record(record)
-        if not fired and record.get("type") == "system" and is_scheduled_record(record):
-            moment = utc_moment(record.get("timestamp"))
-            fired = moment is not None and abs(now - moment) <= FIRE_WINDOW
-    return fired
 
 
 def prompt_text(content) -> Optional[str]:
@@ -885,6 +955,9 @@ def main(argv=None) -> int:
         if db_path is None or roots is None or len(args) != expected:
             print(USAGE, file=sys.stderr)
             return 2
+        if argv[0] == "mark" and not may_mark_synced(os.environ.get("OPENRIG_SESSION_NAME", "")):
+            print(f"only {SYNC_SEAT} syncs the worklog (VID-850); nothing marked", file=sys.stderr)
+            return 3
         if not db_path.exists():
             print(f"no worklog database at {db_path}", file=sys.stderr)
             return 1
@@ -907,14 +980,12 @@ def main(argv=None) -> int:
         print(session_message(project, cwd, root))
         return 0
     if project.code:
-        now = datetime.now()
-        ts = now.strftime("%Y-%m-%dT%H:%M:%S")
-        transcript_path = parse_field(payload, "transcript_path")
-        prompt_id = parse_field(payload, "prompt_id")
-        if is_scheduled_prompt(transcript_path, prompt_id, now.astimezone()):
+        ts = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+        prompt = parse_prompt(payload)
+        transcript_path = parse_transcript_path(payload)
+        origin = prompt_origin(prompt)
+        if origin == HUMAN and fired_by_schedule(transcript_path, prompt, datetime.now(timezone.utc)):
             origin = AGENT
-        else:
-            origin = prompt_origin(parse_prompt(payload))
         record_heartbeat(
             default_db,
             ts,
@@ -924,7 +995,7 @@ def main(argv=None) -> int:
             origin,
             session_id=parse_field(payload, "session_id"),
             transcript_path=transcript_path,
-            prompt_id=prompt_id,
+            prompt_id=parse_field(payload, "prompt_id"),
             seat=os.environ.get(SEAT_VARIABLE, ""),
         )
     print("OK")

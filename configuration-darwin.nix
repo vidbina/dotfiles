@@ -18,6 +18,8 @@ with lib;
       mkdir -p $out/bin
       ln -s /Applications/Ghostty.app/Contents/MacOS/ghostty $out/bin/ghostty
     '')
+    potrace
+    vtracer
     pdftk
     hunspell
     hunspellDicts.nl_NL
@@ -185,12 +187,36 @@ with lib;
       };
     };
 
+    # Screen lock (VID-859): ask for the password immediately. This macOS ignores
+    # these keys (owner step 3 sets it); kept so the intent is on record and older
+    # macOS that still reads them gets it.
+    defaults.screensaver = {
+      askForPassword = true;
+      askForPasswordDelay = 0;
+    };
+    # Automatic security updates (VID-859): security responses and system data
+    # files install on their own; full macOS upgrades don't.
+    defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate" = {
+      AutomaticCheckEnabled = true;
+      AutomaticDownload = true;
+      CriticalUpdateInstall = true;
+      ConfigDataInstall = true;
+    };
+
     activationScripts.postActivation.text = lib.mkAfter ''
       if [ -d /Applications/Xcode.app/Contents/Developer ]; then
         echo "selecting /Applications/Xcode.app as the system Xcode..." >&2
         /usr/bin/xcode-select --switch /Applications/Xcode.app/Contents/Developer
       fi
     '';
+  };
+
+  # App firewall (VID-859, VID-858): on, stealth, and ask before letting a signed
+  # app accept incoming connections, so Skydive's ports can be denied.
+  networking.applicationFirewall = {
+    enable = true;
+    enableStealthMode = true;
+    allowSignedApp = false;
   };
 
   homebrew = {
@@ -238,6 +264,9 @@ with lib;
       "pi-coding-agent"
     ];
     casks = builtins.filter (x: x != null) [
+      "knockknock"
+      "lulu"
+
       "zed"
       "grok-build-app"
       "copilot-cli"
@@ -283,6 +312,7 @@ with lib;
       "anthropics/tap/ant"
       "granola"
       "antigravity-cli"
+      "grok-build"
       (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
       "codex"
       "t3-code"
@@ -306,7 +336,13 @@ with lib;
   ];
 
   nixpkgs.overlays = [
-
+    (final: prev:
+      let
+        aug2026 = inputs.nixpkgs-aug2026.legacyPackages.${prev.stdenv.hostPlatform.system};
+      in
+      {
+        inherit (aug2026) nixd wezterm;
+      })
   ];
 
   environment.pathsToLink = [ "/share/myspell" "/share/hunspell" "/share/openrig" ];

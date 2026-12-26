@@ -48,6 +48,43 @@ Always run `make verify-parity` before committing changes that touch `README.org
 
 CI runs the same check, so commits with parity drift will fail.
 
+## What belongs in README.org
+
+`README.org` covers **system config** only: what nix-darwin applies to the machine. That means packages, casks, nix-darwin and home-manager modules, launchd agents and daemons, pf and application-firewall settings, and system defaults.
+
+Anything else gets **its own folder per concern**: repo tooling (CI and the self-hosted runner), per-user tools, and app settings. Each folder holds:
+
+- its `.nix` module, imported from `flake.nix` or `machines.nix` like any other module;
+- its Python scripts (see the next section);
+- the tests for those scripts.
+
+The folder is the source: its files are edited directly and not tangled. `README.org` gets at most a short paragraph naming the folder and linking to it.
+
+Current homes:
+
+| Folder | Concern |
+|---|---|
+| `ci/` | CI tooling and the self-hosted runner |
+| `security/` | the scheduled security checks (VID-859) |
+| `local-hardening/` | local agent hardening (VID-857) |
+| `system/darwin/` | hand-written nix-darwin modules (existing) |
+
+When something sits on the line, split it. A launchd daemon is system config, so its declaration stays in `README.org` or the concern's module, but the script it runs lives in the concern's folder as a file, not inline. The same goes for a firewall rule and the check that watches it.
+
+This rule applies to new work and to sections a change already touches. Existing sections move only when someone is changing them anyway.
+
+## Scripts: Python with tests
+
+Scripts the repo adds are **Python 3 with unit tests**. Python is easier to review than shell, and its functions can be tested one at a time.
+
+- **Standard library where possible.** If a script needs a third-party package, take it from nixpkgs in the script's nix wrapper, never from `pip install`.
+- **Pure functions, thin entry point.** Keep parsing and decisions in functions that take values and return values. Leave a small `main()` to read the environment, stdin and argv and to do the I/O. The tests cover the functions, plus one or two runs of `main()` against stubs (a stub command on `PATH`, a temp dir as `HOME`).
+- **Tests sit beside the script** as `test_<name>.py` and use `unittest`, which every folder already uses (`claude/hooks/test_worklog.py`, `openrig/rigtidy/test_rigtidy.py`). They never touch the real system: no real sockets, no real queue rows, no `sudo`.
+- **Nix runs the file; nothing is inlined.** A module points at the script by path (`ProgramArguments = [ "${pkgs.python3}/bin/python3" "${./security/daily.py}" ]`) or wraps it as a command (`pkgs.writers.writePython3Bin`). Avoid long `writeShellScript` or `''…''` bodies: if a few lines of shell grow logic, they become a Python file.
+- **How tests run:** `make test` runs every `test_*.py` in the folders listed in `TEST_DIRS` in the Makefile (defined in `README.org`). CI's `hook-tests` job (`.github/workflows/hook-tests.yml`) runs `make test` on every PR. To cover a new folder, add it to `TEST_DIRS`.
+
+This applies to **new or changed scripts**. Existing shell scripts are not rewritten for this rule; a shell script is converted when a change would add real logic to it.
+
 ## Commit Convention
 
 ### Format

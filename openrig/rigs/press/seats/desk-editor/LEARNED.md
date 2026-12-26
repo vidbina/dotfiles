@@ -23,7 +23,11 @@ allow and deny lists.
   for quick lookups (owner decision 2026-12-19). Browser, computer use,
   image generation, memories and apps (ChatGPT connectors) are off, and so
   is every MCP server in the owner's Codex config (github, posthog,
-  node_repl, context7, mobbin).
+  node_repl, context7, mobbin). Sub-agents, multi-agent tools and the
+  built-in `codex_tui` thread server are off too (VID-847). But
+  `list_threads` and `read_thread` may still work, and they can read every
+  thread under `~/.codex`, the owner's included. Don't use them; real
+  isolation needs this seat's own `CODEX_HOME`.
 - **Bigger research** goes to `desk-clerk@research` as a row; the press rig
   has no researcher.
 - **Publishing** goes through `desk-clerk@research`.

@@ -1,0 +1,91 @@
+{
+  "_note": "herdr state on 2026-12-22 ~22:35Z, scrubbed by operator-agent@kernel for rigtidy (VID-841). cwd/foreground_cwd, terminal ids and scroll fields dropped. The separate team's space is renamed other-team. Only the five duplicate pairs plus other-team are included; the other 12 live spaces had no duplicates. pane_count matches the real count. Real space numbers kept as workspace_id.",
+  "workspace_list": {
+    "result": {
+      "type": "workspace_list",
+      "workspaces": [
+        {"workspace_id": "w1T", "label": "admin", "pane_count": 4, "tab_count": 2},
+        {"workspace_id": "w1Z", "label": "dotfiles", "pane_count": 6, "tab_count": 2},
+        {"workspace_id": "w10", "label": "flashy", "pane_count": 2, "tab_count": 1},
+        {"workspace_id": "w25", "label": "kb", "pane_count": 2, "tab_count": 1},
+        {"workspace_id": "w28", "label": "sales", "pane_count": 4, "tab_count": 1},
+        {"workspace_id": "w2D", "label": "kb (2)", "pane_count": 3, "tab_count": 1},
+        {"workspace_id": "w2E", "label": "admin (2)", "pane_count": 6, "tab_count": 1},
+        {"workspace_id": "w2F", "label": "sales (2)", "pane_count": 6, "tab_count": 1},
+        {"workspace_id": "w2G", "label": "dotfiles (2)", "pane_count": 6, "tab_count": 1},
+        {"workspace_id": "w2H", "label": "other-team", "pane_count": 4, "tab_count": 1},
+        {"workspace_id": "w2J", "label": "flashy (2)", "pane_count": 3, "tab_count": 1}
+      ]
+    }
+  },
+  "pane_lists": {
+    "w1T": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w1T:p2", "tab_id": "w1T:t2", "agent": "claude", "label": "main.lead", "terminal_title_stripped": "main-lead@admin"},
+      {"pane_id": "w1T:p4", "tab_id": "w1T:t2", "agent": "claude", "label": "tooling.agent", "terminal_title_stripped": "tooling-agent@admin"},
+      {"pane_id": "w1T:p3", "tab_id": "w1T:t2", "agent": "claude", "label": "main.research", "terminal_title_stripped": "main-research@admin"},
+      {"pane_id": "w1T:p6", "tab_id": "w1T:t3", "terminal_title_stripped": "tooling-agent@admin", "_comment": "plain shell in a second tab, no agent; title is a leftover"}
+    ]}},
+    "w2E": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2E:p2", "tab_id": "w2E:t2", "agent": "claude", "label": "main.lead", "terminal_title_stripped": "main-lead@admin"},
+      {"pane_id": "w2E:p4", "tab_id": "w2E:t2", "agent": "claude", "label": "tooling.agent", "terminal_title_stripped": "tooling-agent@admin"},
+      {"pane_id": "w2E:p5", "tab_id": "w2E:t2", "agent": "claude", "label": "main.research", "terminal_title_stripped": "main-research@admin"},
+      {"pane_id": "w2E:p3", "tab_id": "w2E:t2", "agent": "claude", "label": "time.tracker", "terminal_title_stripped": "time-tracker@admin"},
+      {"pane_id": "w2E:p6", "tab_id": "w2E:t2", "agent": "claude", "label": "report.agent", "terminal_title_stripped": "report-agent@admin"},
+      {"pane_id": "w2E:p7", "tab_id": "w2E:t2", "_comment": "plain shell, no agent, no title"}
+    ]}},
+    "w1Z": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w1Z:p2", "tab_id": "w1Z:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@dotfiles"},
+      {"pane_id": "w1Z:p4", "tab_id": "w1Z:t2", "agent": "claude", "label": "dev.builder", "terminal_title_stripped": "dev-builder@dotfiles"},
+      {"pane_id": "w1Z:p5", "tab_id": "w1Z:t2", "agent": "claude", "label": "host.applier", "terminal_title_stripped": "host-applier@dotfiles"},
+      {"pane_id": "w1Z:p3", "tab_id": "w1Z:t2", "agent": "claude", "label": "host.inspector", "terminal_title_stripped": "host-inspector@dotfiles"},
+      {"pane_id": "w1Z:p6", "tab_id": "w1Z:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@dotfiles"},
+      {"pane_id": "w1Z:p8", "tab_id": "w1Z:t3", "_comment": "plain shell in a second tab with 81 lines of history; possibly the owner's own"}
+    ]}},
+    "w2G": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2G:p2", "tab_id": "w2G:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@dotfiles"},
+      {"pane_id": "w2G:p4", "tab_id": "w2G:t2", "agent": "claude", "label": "dev.builder", "terminal_title_stripped": "dev-builder@dotfiles"},
+      {"pane_id": "w2G:p5", "tab_id": "w2G:t2", "agent": "claude", "label": "host.applier", "terminal_title_stripped": "host-applier@dotfiles"},
+      {"pane_id": "w2G:p3", "tab_id": "w2G:t2", "agent": "claude", "label": "host.inspector", "terminal_title_stripped": "host-inspector@dotfiles"},
+      {"pane_id": "w2G:p6", "tab_id": "w2G:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@dotfiles"},
+      {"pane_id": "w2G:p7", "tab_id": "w2G:t2", "agent": "claude", "label": "dev.builder2", "terminal_title_stripped": "dev-builder2@dotfiles"}
+    ]}},
+    "w10": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w10:p2", "tab_id": "w10:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@flashy"},
+      {"pane_id": "w10:p5", "tab_id": "w10:t2", "_comment": "plain shell, no agent, no title"}
+    ]}},
+    "w2J": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2J:p2", "tab_id": "w2J:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@flashy"},
+      {"pane_id": "w2J:p4", "tab_id": "w2J:t2", "agent": "claude", "label": "dev.builder", "terminal_title_stripped": "dev-builder@flashy"},
+      {"pane_id": "w2J:p5", "tab_id": "w2J:t2", "_comment": "plain shell, no agent, no title"}
+    ]}},
+    "w25": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w25:p2", "tab_id": "w25:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@kb"},
+      {"pane_id": "w25:p3", "tab_id": "w25:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@kb"}
+    ]}},
+    "w2D": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2D:p2", "tab_id": "w2D:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@kb"},
+      {"pane_id": "w2D:p4", "tab_id": "w2D:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@kb"},
+      {"pane_id": "w2D:p3", "tab_id": "w2D:t2", "agent": "claude", "label": "dev.builder", "terminal_title_stripped": "dev-builder@kb"}
+    ]}},
+    "w28": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w28:p2", "tab_id": "w28:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@sales"},
+      {"pane_id": "w28:p4", "tab_id": "w28:t2", "agent": "claude", "label": "dev.crm", "terminal_title_stripped": "dev-crm@sales"},
+      {"pane_id": "w28:p3", "tab_id": "w28:t2", "agent": "claude", "label": "advisory.atria", "terminal_title_stripped": "advisory-atria@sales"},
+      {"pane_id": "w28:p5", "tab_id": "w28:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@sales"}
+    ]}},
+    "w2F": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2F:p2", "tab_id": "w2F:t2", "agent": "claude", "label": "dev.lead", "terminal_title_stripped": "dev-lead@sales"},
+      {"pane_id": "w2F:p4", "tab_id": "w2F:t2", "agent": "claude", "label": "dev.crm", "terminal_title_stripped": "dev-crm@sales"},
+      {"pane_id": "w2F:p5", "tab_id": "w2F:t2", "agent": "claude", "label": "advisory.atria", "terminal_title_stripped": "advisory-atria@sales"},
+      {"pane_id": "w2F:p3", "tab_id": "w2F:t2", "agent": "claude", "label": "dev.researcher", "terminal_title_stripped": "dev-researcher@sales"},
+      {"pane_id": "w2F:p6", "tab_id": "w2F:t2", "agent": "claude", "label": "comms.communicator", "terminal_title_stripped": "comms-communicator@sales"},
+      {"pane_id": "w2F:p7", "tab_id": "w2F:t2", "_comment": "plain shell, no agent, no title"}
+    ]}},
+    "w2H": {"result": {"type": "pane_list", "panes": [
+      {"pane_id": "w2H:p2", "tab_id": "w2H:t2", "agent": "claude", "label": "lead", "terminal_title_stripped": "lead@other-team"},
+      {"pane_id": "w2H:p4", "tab_id": "w2H:t2", "agent": "claude", "label": "dev", "terminal_title_stripped": "dev@other-team"},
+      {"pane_id": "w2H:p3", "tab_id": "w2H:t2", "agent": "claude", "label": "researcher", "terminal_title_stripped": "researcher@other-team"},
+      {"pane_id": "w2H:p5", "tab_id": "w2H:t2", "agent": "claude", "label": "presenter", "terminal_title_stripped": "presenter@other-team"}
+    ]}}
+  }
+}
