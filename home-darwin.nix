@@ -4,7 +4,10 @@
 {
   imports = [
     ./vim.nix
+    ./security/secreport.nix
+
     ./emacs/hm.nix
+    ./openrig/rigfit/default.nix
   ];
 
   home.stateVersion = "23.05";
@@ -592,9 +595,6 @@
     config = {
       theme = "base16";
     };
-  };
-  services.syncthing = {
-    enable = true;
   };
   home.activation.openrigHomeMode = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
     if [ -d "$HOME/.openrig" ] && [ ! -L "$HOME/.openrig" ]; then
