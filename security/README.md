@@ -50,6 +50,15 @@ A row goes out on the first run (the baseline) and whenever any of that changes.
 
 High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
 
+The first scan's triage (2026-12-26) found 18 of 122 keys were false positives, mostly vulnix matching an NVD product name that belongs to something else (a Jenkins plugin called git, a Ruby gem called zlib). So the scan now does four more things:
+
+- **Evidence.** Each nix finding shows the installed version and which of grype, OSV and vulnix matched, e.g. `(cvss 7.5, version 2.55.0, grype+vulnix)`.
+- **`cve-ignore.toml`.** It lists findings known not to apply here, each with a reason, an evidence link, the date it was added and an expiry date, plus an optional `until_version`. Matching findings are hidden and counted. An entry stops hiding once it expires, or once the installed version reaches `until_version`; the report and the row then list it for review. A broken file is reported like a scanner error.
+- **Unconfirmed.** A nix finding that only vulnix matched goes into the report's Unconfirmed section, not the findings or the row. If grype or OSV later agree, it counts as new.
+- **Grouping.** The Homebrew and nix copies of one advisory (`openssl@3` and `openssl`) show as one line, `brew+nix openssl@3/openssl CVE-…`. It's new only if neither copy was in the last scan.
+
+The row says how many new findings there are and how many it shows, e.g. `(122 findings, first 50 shown)`. Only confirmed findings are remembered between scans, so a finding a lapsed ignore entry brings back counts as new.
+
 ## The local report (VID-864)
 
 Every owner job (daily, weekly, KnockKnock) keeps its result as `runs/<job>-latest.txt` and, when the result changed, the one before as `runs/<job>-previous.txt`. It then rewrites `report/index.html` in the state folder (folder 700, file 600). The page has one section per check: the host settings, the ChatGPT/Skydive/Computer Use watch, listening ports, weekly vulnerabilities, mSCP and KnockKnock. Each section shows the last run, what changed since the run before, the latest result, and `file://` links to the raw output. mSCP comes from the root job's folder, which the owner can read; the root job doesn't write the page itself, so the next daily run picks a new mSCP result up.
