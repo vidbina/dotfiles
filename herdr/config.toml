@@ -4,6 +4,12 @@ onboarding = false
 name = "catppuccin"
 auto_switch = false
 
+# New tabs, panes and workspaces start in $HOME instead of following the focused
+# pane, which in a rig seat sits in that rig's checkout (VID-853). An explicit
+# --cwd from the CLI or socket API still wins.
+[terminal]
+new_cwd = "home"
+
 [ui]
 # The Ghostty window title. {terminal_title} is the focused pane's title, which
 # tmux sets to its session name; OpenRig names each seat's session after its
