@@ -57,8 +57,10 @@ jobs:
               - 'Makefile'
               - '.github/workflows/**'
               # Untangled nix modules (CONTRIBUTING.md, "What belongs in
-              # README.org"): the runner's module lives here, not in an .org.
+              # README.org"): the runner's and the local hardening's modules
+              # live here, not in an .org.
               - 'ci/**'
+              - 'local-hardening/**'
 
       - name: Decide whether this run checks the config
         id: mode

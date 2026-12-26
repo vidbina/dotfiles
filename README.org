@@ -154,7 +154,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security ci/github-runner
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigwake security ci/github-runner local-hardening
 
 .PHONY: test
 test:
@@ -1639,6 +1639,9 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
       # CI runner for vidbina/dotfiles (VID-855), see
       # ci/github-runner/README.md.
       ./ci/github-runner
+      # Keeps other local accounts away from OpenRig and Codex (VID-857), see
+      # local-hardening/README.md.
+      ./local-hardening
       # Scheduled security checks (VID-859), see "Security watch" below.
       ./security-watch.nix
     ];
@@ -1652,6 +1655,19 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
   }
 ]
 #+end_src
+
+*** Local account hardening
+
+Other accounts on this Mac could reach things only the owner should
+([[https://linear.app/asabina/issue/VID-857][VID-857]]): the OpenRig daemon on
+=127.0.0.1:7433= answers any local caller, and Codex Computer Use leaves a
+world-connectable socket in =/tmp=. The module that closes what a switch can
+close (a pf rule on the daemon port, Codex Computer Use off, the CUAService
+folder at 700 and a watch on the SecurityAgent plugin folder) lives in
+[[file:local-hardening/README.md][local-hardening]] as plain files: a nix
+module, Python scripts and their tests. The OpenRig tokens, the compaction
+folder and =~/.openrig='s mode are in the [[*rigwake][rigwake]] and
+[[*OpenRig home permissions][OpenRig home permissions]] sections.
 
 *** Self-hosted GitHub Actions runner
 
@@ -6447,207 +6463,22 @@ Its last step is =rigawake release= (below), so a nap lets the Mac sleep. That s
 
 **** rigwake
 
-=rigwake= undoes =rignap=. It reads =~/.openrig/rignap-state.json=, starts the daemon if it isn't running, restores the recorded rigs (the kernel through =rig up kernel --existing= if the daemon didn't bring it back), opens their viewers, and removes the state file once every recorded rig is running. Without a state file and with the daemon down, it falls back to =rig start --last=.
+=rigwake= undoes =rignap=: it starts the daemon with a clean environment and the bearer tokens, restores the rigs =rignap= recorded and opens their viewers. =rigwake --daemon-only= starts only the daemon. The script, its tests and its module live in [[file:openrig/rigwake/README.md][openrig/rigwake]]; this only imports the module.
 
-The daemon starts with a clean environment (=env -i=), so it doesn't inherit whatever terminal, devshell or seat =rigwake= runs from ([[https://linear.app/asabina/issue/VID-741][VID-741]]). It keeps =HOME=, =USER=, =LOGNAME=, =SHELL=, =TMPDIR= and =LANG=, and gets a =PATH= of the user and system profiles plus =/opt/homebrew/bin=: =rig= and =tmux= are in the user profile, and =herdr= and =claude= in Homebrew. =RIGWAKE_PATH= overrides that =PATH=, which is only meant for testing against a stub =rig=.
+#+begin_src nix :noweb-ref home-darwin-imports
+./openrig/rigwake/default.nix
+#+end_src
 
-Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With everything already up it changes nothing: it starts nothing and opens no viewers.
+**** OpenRig home permissions
 
-#+begin_src nix :noweb-ref home-darwin-packages
-(writeShellApplication {
-  name = "rigwake";
-  runtimeInputs = [ jq coreutils ];
-  text = let
-    cleanPath = lib.concatStringsSep ":" [
-      "/etc/profiles/per-user/${config.home.username}/bin"
-      "${config.home.homeDirectory}/.nix-profile/bin"
-      "/run/current-system/sw/bin"
-      "/nix/var/nix/profiles/default/bin"
-      "/opt/homebrew/bin"
-      "/usr/bin"
-      "/bin"
-      "/usr/sbin"
-      "/sbin"
-    ];
-  in ''
-    state_file="$HOME/.openrig/rignap-state.json"
-    clean_path="''${RIGWAKE_PATH:-${cleanPath}}"
-    assume_yes=0
+=~/.openrig= holds the daemon's token, its database, the seats' transcripts and, from VID-857 on, the compaction packets. It was created 755, so any local account could list it and read whatever inside wasn't locked down on its own. Each switch puts it back to 700 ([[https://linear.app/asabina/issue/VID-857][VID-857]]). It does nothing when the folder doesn't exist yet or is a symlink, and changes no file inside: the daemon keeps its own modes on what it writes.
 
-    for arg in "$@"; do
-      case "$arg" in
-        --yes|-y) assume_yes=1 ;;
-        -h|--help)
-          echo "usage: rigwake [--yes]"
-          echo "Start the daemon and restore the rigs rignap put to sleep."
-          exit 0
-          ;;
-        *) echo "rigwake: unknown argument: $arg" >&2; exit 2 ;;
-      esac
-    done
-
-    if [ -n "''${OPENRIG_NODE_ID:-}" ]; then
-      echo "rigwake: this is an OpenRig seat; run rigwake from a plain terminal." >&2
-      exit 1
-    fi
-
-    daemon_up() {
-      local status
-      status=$(rig daemon status 2>/dev/null || true)
-      [[ "$status" == "Daemon running on port"* ]]
-    }
-
-    running=()
-    refresh_running() {
-      local ps_json
-      running=()
-      ps_json=$(rig ps --json)
-      mapfile -t running < <(jq -r '.[] | select(.status == "running") | .name' <<<"$ps_json")
-    }
-
-    is_running() {
-      local r
-      for r in "''${running[@]}"; do
-        if [ "$r" = "$1" ]; then return 0; fi
-      done
-      return 1
-    }
-
-    have_state=0
-    recorded=()
-    if [ -f "$state_file" ]; then
-      have_state=1
-      mapfile -t recorded < <(jq -r '.rigs[]' "$state_file")
-    fi
-
-    daemon_was_up=0
-    if daemon_up; then
-      daemon_was_up=1
-      refresh_running
-    fi
-
-    if [ "$have_state" -eq 0 ] && [ "$daemon_was_up" -eq 1 ]; then
-      echo "The daemon is running and no nap is recorded in $state_file: nothing to do."
-      exit 0
-    fi
-
-    to_start=()
-    kernel_recorded=0
-    for r in "''${recorded[@]}"; do
-      if [ "$r" = "kernel" ]; then
-        kernel_recorded=1
-      elif ! is_running "$r"; then
-        to_start+=("$r")
-      fi
-    done
-    kernel_needed=0
-    if { [ "$kernel_recorded" -eq 1 ] || [ "$have_state" -eq 0 ]; } && ! is_running kernel; then
-      kernel_needed=1
-    fi
-
-    if [ "$daemon_was_up" -eq 1 ] && [ "''${#to_start[@]}" -eq 0 ] && [ "$kernel_needed" -eq 0 ]; then
-      echo "Everything recorded is already running: ''${recorded[*]}"
-      rm -f "$state_file"
-      echo "Removed $state_file."
-      exit 0
-    fi
-
-    echo "rigwake will:"
-    if [ "$daemon_was_up" -eq 1 ]; then
-      echo "  - leave the daemon as it is (already running)"
-    else
-      echo "  - start the daemon with a clean environment and wait for the kernel"
-    fi
-    if [ "$have_state" -eq 0 ]; then
-      echo "  - restore the rigs that were last running (rig start --last): no state file at $state_file"
-    elif [ "''${#to_start[@]}" -gt 0 ]; then
-      echo "  - restore: ''${to_start[*]} (rig start --rigs)"
-    fi
-    echo "  - bring the kernel back with rig up kernel --existing if it isn't up by then"
-    echo "  - open viewers (rig terminal open --all, and the kernel in a window)"
-
-    if [ "$assume_yes" -ne 1 ]; then
-      printf 'Go ahead? [y/N] '
-      read -r answer || answer=""
-      case "$answer" in
-        y|Y|yes|YES) ;;
-        *) echo "Nothing started."; exit 1 ;;
-      esac
-    fi
-
-    if [ "$daemon_was_up" -eq 0 ]; then
-      rig_bin=""
-      IFS=: read -r -a path_dirs <<<"$clean_path"
-      for d in "''${path_dirs[@]}"; do
-        if [ -x "$d/rig" ]; then rig_bin="$d/rig"; break; fi
-      done
-      if [ -z "$rig_bin" ]; then
-        echo "rigwake: no rig found on $clean_path" >&2
-        exit 1
-      fi
-      echo "Starting the daemon ($rig_bin)..."
-      if ! env -i \
-          HOME="$HOME" \
-          USER="''${USER:-$(id -un)}" \
-          LOGNAME="''${LOGNAME:-$(id -un)}" \
-          SHELL="''${SHELL:-/bin/zsh}" \
-          TMPDIR="''${TMPDIR:-/tmp}" \
-          LANG="''${LANG:-en_US.UTF-8}" \
-          PATH="$clean_path" \
-          "$rig_bin" daemon start --wait-for-kernel; then
-        echo "rigwake: rig daemon start reported a problem; checking whether it came up." >&2
-      fi
-      if ! daemon_up; then
-        echo "rigwake: the daemon isn't running. Check rig daemon logs." >&2
-        exit 1
-      fi
-    fi
-
-    refresh_running
-    if [ "$have_state" -eq 0 ]; then
-      echo "No state file: restoring the rigs that were last running (rig start --last)."
-      rig start --last || echo "rigwake: rig start --last reported a problem." >&2
-    else
-      to_start=()
-      for r in "''${recorded[@]}"; do
-        if [ "$r" != "kernel" ] && ! is_running "$r"; then to_start+=("$r"); fi
-      done
-      if [ "''${#to_start[@]}" -gt 0 ]; then
-        echo "Restoring: ''${to_start[*]}"
-        rig start --rigs "''${to_start[@]}" || echo "rigwake: rig start reported a problem." >&2
-      fi
-    fi
-
-    refresh_running
-    if { [ "$kernel_recorded" -eq 1 ] || [ "$have_state" -eq 0 ]; } && ! is_running kernel; then
-      echo "The kernel isn't up yet: rig up kernel --existing"
-      rig up kernel --existing || echo "rigwake: rig up kernel reported a problem." >&2
-    fi
-
-    echo "Opening viewers..."
-    rig terminal open --all || echo "rigwake: rig terminal open --all reported a problem." >&2
-    rig terminal open saved:kernel --window || echo "rigwake: opening the kernel view reported a problem." >&2
-
-    refresh_running
-    if [ "$have_state" -eq 0 ]; then
-      echo
-      echo "Running: ''${running[*]}"
-      exit 0
-    fi
-    missing=()
-    for r in "''${recorded[@]}"; do
-      if ! is_running "$r"; then missing+=("$r"); fi
-    done
-    echo
-    if [ "''${#missing[@]}" -eq 0 ]; then
-      rm -f "$state_file"
-      echo "Awake: ''${recorded[*]}. Removed $state_file."
-    else
-      echo "Still down: ''${missing[*]}. Keeping $state_file; run rigwake again once they're fixed." >&2
-      exit 1
-    fi
-  '';
-})
+#+begin_src nix :noweb-ref home-darwin
+home.activation.openrigHomeMode = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+  if [ -d "$HOME/.openrig" ] && [ ! -L "$HOME/.openrig" ]; then
+    run /bin/chmod 700 "$HOME/.openrig"
+  fi
+'';
 #+end_src
 
 **** rigawake

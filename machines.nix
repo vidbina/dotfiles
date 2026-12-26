@@ -15,6 +15,9 @@
       # CI runner for vidbina/dotfiles (VID-855), see
       # ci/github-runner/README.md.
       ./ci/github-runner
+      # Keeps other local accounts away from OpenRig and Codex (VID-857), see
+      # local-hardening/README.md.
+      ./local-hardening
       # Scheduled security checks (VID-859), see "Security watch" below.
       ./security-watch.nix
     ];
