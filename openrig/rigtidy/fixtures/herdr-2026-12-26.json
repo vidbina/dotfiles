@@ -1,0 +1,480 @@
+{
+ "pane_lists": {
+  "w10": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w10:p2",
+      "terminal_title_stripped": "seat-1@flashy"
+     },
+     {
+      "pane_id": "w10:p5"
+     }
+    ]
+   }
+  },
+  "w1T": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w1T:p2",
+      "terminal_title_stripped": "seat-1@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1T:p4",
+      "terminal_title_stripped": "seat-2@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1T:p3",
+      "terminal_title_stripped": "seat-3@admin"
+     },
+     {
+      "pane_id": "w1T:p6",
+      "terminal_title_stripped": "seat-2@admin"
+     }
+    ]
+   }
+  },
+  "w1X": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w1X:p2",
+      "terminal_title_stripped": "seat-1@asabina-de"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1X:p3",
+      "terminal_title_stripped": "seat-2@asabina-de"
+     }
+    ]
+   }
+  },
+  "w1Z": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w1Z:p2",
+      "terminal_title_stripped": "dev-lead@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1Z:p4",
+      "terminal_title_stripped": "dev-builder@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1Z:p5",
+      "terminal_title_stripped": "host-applier@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1Z:p3",
+      "terminal_title_stripped": "host-inspector@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w1Z:p6",
+      "terminal_title_stripped": "dev-researcher@dotfiles"
+     },
+     {
+      "pane_id": "w1Z:p8"
+     }
+    ]
+   }
+  },
+  "w25": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w25:p2",
+      "terminal_title_stripped": "seat-1@kb"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w25:p3",
+      "terminal_title_stripped": "seat-2@kb"
+     }
+    ]
+   }
+  },
+  "w26": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w26:p2",
+      "terminal_title_stripped": "seat-1@kernel"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w26:p4",
+      "terminal_title_stripped": "seat-2@kernel"
+     },
+     {
+      "pane_id": "w26:p5",
+      "terminal_title_stripped": "seat-3@kernel"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w26:p3",
+      "terminal_title_stripped": "seat-4@kernel"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w26:p6",
+      "terminal_title_stripped": "seat-5@kernel"
+     },
+     {
+      "pane_id": "w26:p9",
+      "terminal_title_stripped": "hand-run session - shell"
+     }
+    ]
+   }
+  },
+  "w28": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w28:p2",
+      "terminal_title_stripped": "seat-1@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w28:p4",
+      "terminal_title_stripped": "seat-2@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w28:p3",
+      "terminal_title_stripped": "seat-3@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w28:p5",
+      "terminal_title_stripped": "seat-4@sales"
+     }
+    ]
+   }
+  },
+  "w2B": {
+   "result": {
+    "panes": [
+     {
+      "pane_id": "w2B:p4",
+      "terminal_title_stripped": "seat-1@other-team"
+     },
+     {
+      "pane_id": "w2B:pA"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2B:p5",
+      "terminal_title_stripped": "hand-run session - claude"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2B:p6",
+      "terminal_title_stripped": "hand-run session - claude"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2B:p7",
+      "terminal_title_stripped": "hand-run session - claude"
+     },
+     {
+      "pane_id": "w2B:p9"
+     }
+    ]
+   }
+  },
+  "w2D": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2D:p2",
+      "terminal_title_stripped": "seat-1@kb"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2D:p4",
+      "terminal_title_stripped": "seat-2@kb"
+     }
+    ]
+   }
+  },
+  "w2E": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2E:p2",
+      "terminal_title_stripped": "seat-1@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2E:p4",
+      "terminal_title_stripped": "seat-2@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2E:p5",
+      "terminal_title_stripped": "seat-3@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2E:p3",
+      "terminal_title_stripped": "seat-4@admin"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2E:p6",
+      "terminal_title_stripped": "seat-5@admin"
+     },
+     {
+      "pane_id": "w2E:p7"
+     }
+    ]
+   }
+  },
+  "w2F": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2F:p2",
+      "terminal_title_stripped": "seat-1@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2F:p4",
+      "terminal_title_stripped": "seat-2@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2F:p5",
+      "terminal_title_stripped": "seat-3@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2F:p3",
+      "terminal_title_stripped": "seat-4@sales"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2F:p6",
+      "terminal_title_stripped": "seat-5@sales"
+     },
+     {
+      "pane_id": "w2F:p7"
+     }
+    ]
+   }
+  },
+  "w2G": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p2",
+      "terminal_title_stripped": "dev-lead@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p4",
+      "terminal_title_stripped": "dev-builder@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p5",
+      "terminal_title_stripped": "host-applier@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p3",
+      "terminal_title_stripped": "host-inspector@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p6",
+      "terminal_title_stripped": "dev-researcher@dotfiles"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2G:p7",
+      "terminal_title_stripped": "dev-builder2@dotfiles"
+     },
+     {
+      "agent": "grok",
+      "pane_id": "w2G:p9",
+      "terminal_title_stripped": "hand-run session - grok"
+     },
+     {
+      "pane_id": "w2G:pA"
+     }
+    ]
+   }
+  },
+  "w2H": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2H:p2",
+      "terminal_title_stripped": "seat-1@other-team-9001"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2H:p4",
+      "terminal_title_stripped": "seat-2@other-team-9001"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2H:p3",
+      "terminal_title_stripped": "seat-3@other-team-9001"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2H:p5",
+      "terminal_title_stripped": "seat-4@other-team-9001"
+     }
+    ]
+   }
+  },
+  "w2J": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2J:p2",
+      "terminal_title_stripped": "seat-1@flashy"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2J:p4",
+      "terminal_title_stripped": "seat-2@flashy"
+     },
+     {
+      "pane_id": "w2J:p5"
+     }
+    ]
+   }
+  },
+  "w2K": {
+   "result": {
+    "panes": [
+     {
+      "agent": "claude",
+      "pane_id": "w2K:p2",
+      "terminal_title_stripped": "seat-1@asabina-de"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2K:p4",
+      "terminal_title_stripped": "seat-2@asabina-de"
+     },
+     {
+      "agent": "codex",
+      "pane_id": "w2K:p3",
+      "terminal_title_stripped": "seat-3@asabina-de"
+     },
+     {
+      "agent": "claude",
+      "pane_id": "w2K:p5",
+      "terminal_title_stripped": "seat-4@asabina-de"
+     }
+    ]
+   }
+  }
+ },
+ "workspace_list": {
+  "result": {
+   "workspaces": [
+    {
+     "label": "kernel",
+     "pane_count": 6,
+     "workspace_id": "w26"
+    },
+    {
+     "label": "admin",
+     "pane_count": 4,
+     "workspace_id": "w1T"
+    },
+    {
+     "label": "dotfiles",
+     "pane_count": 6,
+     "workspace_id": "w1Z"
+    },
+    {
+     "label": "asabina-de",
+     "pane_count": 2,
+     "workspace_id": "w1X"
+    },
+    {
+     "label": "flashy",
+     "pane_count": 2,
+     "workspace_id": "w10"
+    },
+    {
+     "label": "kb",
+     "pane_count": 2,
+     "workspace_id": "w25"
+    },
+    {
+     "label": "sales",
+     "pane_count": 4,
+     "workspace_id": "w28"
+    },
+    {
+     "label": "other-team",
+     "pane_count": 6,
+     "workspace_id": "w2B"
+    },
+    {
+     "label": "kb (2)",
+     "pane_count": 2,
+     "workspace_id": "w2D"
+    },
+    {
+     "label": "admin (2)",
+     "pane_count": 6,
+     "workspace_id": "w2E"
+    },
+    {
+     "label": "sales (2)",
+     "pane_count": 6,
+     "workspace_id": "w2F"
+    },
+    {
+     "label": "dotfiles (2)",
+     "pane_count": 8,
+     "workspace_id": "w2G"
+    },
+    {
+     "label": "other-team-9001",
+     "pane_count": 4,
+     "workspace_id": "w2H"
+    },
+    {
+     "label": "flashy (2)",
+     "pane_count": 3,
+     "workspace_id": "w2J"
+    },
+    {
+     "label": "asabina-de (2)",
+     "pane_count": 4,
+     "workspace_id": "w2K"
+    }
+   ]
+  }
+ }
+}
