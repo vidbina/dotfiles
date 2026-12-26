@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
-"""rigtidy: clean up duplicate herdr spaces after a rigwake / restore.
+"""rigtidy: keep one herdr space per rig, holding every seat.
 
-What it does (dry run by default; pass --apply to act):
-  1. Group agent spaces by the rig in their seat titles (seat@rig). Labels
-     never group: "team" and "team-0834" hold different rigs, so they never
-     meet. A space whose seats name no rig, or more than one, joins no group.
-  2. Within a rig the newest space wins: the highest workspace id, with the
-     seat superset as the tiebreak when ids can't be compared. Every older
-     space of that rig is stale, unless it shows a seat the newest lacks;
-     that one is left open and reported.
-  3. A space with no agents is judged by its label: "old x", "x (n)", or a
-     label like a live agent space's, makes it stale.
-  4. Close a stale space only if every pane in it is an agent view. A plain
-     shell (a pane with no agent) lives only in its own space, so closing the
-     space would end it; such a space is flagged instead and left open.
-  5. Rename "name (2)" style spaces to "name" once no other space holds that
-     name. A flagged space keeps its name, so its twin keeps the "(2)".
+After a rigwake, a restore or a seat relaunch, herdr can show one rig in two
+spaces ("x" and "x (2)"). rigtidy folds them back into one. It is a dry run
+by default; pass --apply to act.
 
-It first lists every space with its rig, when that rig was created (the time
-in its ULID, from `rig ps --json --include-archived`; "unknown" when no rig
-matches) and whether the rig is live or archived.
+  1. A seat is a pane running an agent whose title is a seat address
+     (seat@rig, e.g. dev-lead@dotfiles). Every other pane is an *extra*: a
+     plain shell, or an agent started by hand (a Grok or Claude session with
+     its own title). Extras never decide which rig a space belongs to.
+  2. Spaces group by the rig of their seats, never by label: "team" and
+     "team-9001" hold different rigs. A space whose seats name more than one
+     rig joins no group and is reported.
+  3. Within a rig, the space showing the most of its seats is kept; on a tie
+     the newest (highest workspace id). Every other space of that rig is
+     folded into the kept one:
+       - a seat the kept space lacks is moved there, so no seat loses its
+         only view;
+       - every extra is moved there too, in its own tab, so no shell or
+         hand-run session is ever ended;
+       - then the emptied space is closed. Its remaining panes are only
+         duplicate views of seats the kept space already shows (tmux attach
+         clients), and closing them leaves the seats running.
+     If a move fails, that space is left open and the reason printed.
+  4. A space with no seats is judged by its label ("old x", "x (n)", or the
+     name of a live space). Empty, it closes; holding a shell, it stays open
+     and is reported, since there is no rig space to move the shell into.
+  5. "x (n)" is renamed to "x" once no other space holds "x".
+
+Every run lists each space with its rig, when that rig was created (from
+`rig ps --json --include-archived`) and the plan, then one line per action
+or refusal with its reason. Running it again on a tidy layout prints
+"Nothing to tidy."
 
 Usage:
   rigtidy                  # show what it would do
@@ -27,9 +39,7 @@ Usage:
   rigtidy --apply          # do it
 
 Inside an OpenRig seat (OPENRIG_NODE_ID set) only the dry run is allowed:
-closing spaces can end the views other seats and the owner rely on.
-Closing a space whose panes are tmux attach clients only detaches views; the
-OpenRig seats keep running in tmux.
+closing spaces changes the views other seats and the owner rely on.
 """
 import argparse
 import datetime
@@ -40,13 +50,21 @@ import subprocess
 import sys
 
 DUP_SUFFIX = re.compile(r"^(?P<base>.+?) \(\d+\)$")
+SEAT = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
 CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 WS_ID = re.compile(r"^w([0-9A-HJKMNP-TV-Z]+)$")
 
 
+class HerdrError(Exception):
+    pass
+
+
 def herdr(*args):
-    out = subprocess.run(["herdr", *args], capture_output=True, text=True, check=True).stdout
-    return json.loads(out)["result"]
+    proc = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip().splitlines()
+        raise HerdrError(msg[-1] if msg else f"exit {proc.returncode}")
+    return json.loads(proc.stdout)["result"]
 
 
 def crockford(text):
@@ -60,10 +78,9 @@ def crockford(text):
 def id_order(ws_id):
     """A herdr workspace id as a number, or None if it has another shape.
 
-    herdr documents ids as opaque. Observed on 2026-12-23: "w" plus a
-    Crockford base-32 counter that only goes up (w1Z is followed by w21, w2H
-    by w2J, skipping I), and every "x (2)" a rigwake made has a higher id
-    than its original. So a higher id is a newer space.
+    herdr documents ids as opaque. Observed since 2026-12-23: "w" plus a
+    Crockford base-32 counter that only goes up (w1Z is followed by w21),
+    and every "x (2)" has a higher id than its original.
     """
     m = WS_ID.match(ws_id)
     return crockford(m.group(1)) if m else None
@@ -71,21 +88,17 @@ def id_order(ws_id):
 
 def ulid_time(rig_id):
     """The creation time in a ULID (first 10 characters), or None."""
+    if len(rig_id) < 10:
+        return None
     try:
         ms = crockford(rig_id[:10].upper())
     except ValueError:
-        return None
-    if len(rig_id) < 10:
         return None
     return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc)
 
 
 def rig_table():
-    """{rig name: (created, "live" | "archived")}, or None without rig ps.
-
-    A name can have several rig ids (archived runs and the live one). The live
-    one wins; otherwise the newest archived one.
-    """
+    """{rig name: (created, "live" | "archived")}, or None without rig ps."""
     try:
         out = subprocess.run(
             ["rig", "ps", "--json", "--include-archived"],
@@ -115,96 +128,129 @@ def base_name(label):
     return m.group("base") if m else label
 
 
-def is_old(ws):
-    return ws["label"].startswith("old ")
+def seat_of(pane):
+    """The seat address a pane shows, or None for an extra."""
+    title = (pane.get("terminal_title_stripped") or "").strip()
+    return title if pane.get("agent") and SEAT.match(title) else None
 
 
-def panes_of(ws_id):
-    """(agent seats, plain shell count) for a space.
+class Space:
+    def __init__(self, ws, panes):
+        self.ws = ws
+        self.id = ws["workspace_id"]
+        self.label = ws["label"]
+        self.seat_panes = {}   # seat -> pane id (first pane showing it)
+        self.extras = []       # pane ids of shells and hand-run agents
+        for p in panes:
+            seat = seat_of(p)
+            if seat:
+                self.seat_panes.setdefault(seat, p["pane_id"])
+            else:
+                self.extras.append(p["pane_id"])
+        self.pane_count = len(panes)
 
-    Seats are the titles (OpenRig seat addresses, e.g. dev-lead@dotfiles) of
-    panes running an agent. Any other pane is a plain shell: it has no
-    identity another space could show, so it counts as unshared.
+    @property
+    def seats(self):
+        return set(self.seat_panes)
+
+    def rigs(self):
+        return {s.rsplit("@", 1)[1] for s in self.seats}
+
+    def name(self):
+        return f"{self.label} ({self.id})"
+
+
+def pick_keeper(members):
+    """The space to keep among one rig's spaces, or None if unclear.
+
+    Most seats wins; on a tie, the highest workspace id. If an id can't be
+    read, only a space whose seats are a strict superset of every other's
+    can win.
     """
-    panes = herdr("pane", "list", "--workspace", ws_id)["panes"]
-    seats = {p.get("terminal_title_stripped") or p["pane_id"] for p in panes if p.get("agent")}
-    shells = sum(1 for p in panes if not p.get("agent"))
-    return seats, shells
-
-
-def rig_of(seats):
-    """The one rig a space's seats belong to, or None (no seats, a seat with
-    no "@rig", or seats from more than one rig)."""
-    if not seats or not all("@" in s for s in seats):
-        return None
-    rigs = {s.rsplit("@", 1)[1] for s in seats}
-    return rigs.pop() if len(rigs) == 1 else None
-
-
-def newest(members):
-    """The newest (ws, seats) of one rig's spaces, or None if unclear.
-
-    Highest workspace id wins. When an id can't be read, fall back to a space
-    whose seats are a strict superset of every other's.
-    """
-    orders = [id_order(ws["workspace_id"]) for ws, _ in members]
-    if None not in orders:
-        return max(members, key=lambda m: id_order(m[0]["workspace_id"]))
+    if all(id_order(s.id) is not None for s in members):
+        return max(members, key=lambda s: (len(s.seats), id_order(s.id)))
     for cand in members:
-        if all(seats < cand[1] for ws, seats in members if ws is not cand[0]):
+        if all(s.seats < cand.seats for s in members if s is not cand):
             return cand
     return None
 
 
-def plan(info):
-    """(stale {workspace_id: why}, notes [line]) for the spaces in info."""
-    stale, notes = {}, []
+def plan(spaces):
+    """Work out the tidy. Returns a dict of lists, in the order they run."""
+    out = {"moves": [], "closes": [], "renames": [], "refused": [], "notes": []}
     groups = {}
-    for ws, seats, _ in info:
-        rig = rig_of(seats)
-        if rig:
-            groups.setdefault(rig, []).append((ws, seats))
+    for s in spaces:
+        rigs = s.rigs()
+        if len(rigs) == 1:
+            groups.setdefault(rigs.pop(), []).append(s)
+        elif len(rigs) > 1:
+            out["notes"].append(
+                f"Left alone: {s.name()} shows seats of several rigs ({', '.join(sorted(rigs))}), "
+                "so it belongs to none."
+            )
+    keepers = {}
     for rig, members in groups.items():
         if len(members) < 2:
+            keepers[rig] = members[0]
             continue
-        winner = newest(members)
-        if winner is None:
-            spaces = ", ".join(f"{ws['label']} ({ws['workspace_id']})" for ws, _ in members)
-            notes.append(f"Unsure: rig {rig} shows in {spaces}; can't tell which is newest, so all stay.")
+        keeper = pick_keeper(members)
+        if keeper is None:
+            names = ", ".join(s.name() for s in members)
+            out["notes"].append(f"Unsure: rig {rig} shows in {names}; can't tell which to keep, so all stay.")
             continue
-        top, top_seats = winner
-        for ws, seats in members:
-            if ws is top:
+        keepers[rig] = keeper
+        shown = set(keeper.seats)
+        for s in members:
+            if s is keeper:
                 continue
-            missing = sorted(seats - top_seats)
-            if missing:
-                notes.append(
-                    f"Left open: {ws['label']} ({ws['workspace_id']}, an older view of rig {rig}): "
-                    f"it shows {', '.join(missing)}, which the newest, {top['label']} "
-                    f"({top['workspace_id']}), lacks."
-                )
-            else:
-                stale[ws["workspace_id"]] = (
-                    f"an older view of rig {rig}; the newest is {top['label']} ({top['workspace_id']})"
-                )
-    live = {base_name(ws["label"]) for ws, seats, _ in info if seats}
-    for ws, seats, _ in info:
-        label = ws["label"]
-        if not seats and (is_old(ws) or DUP_SUFFIX.match(label) or base_name(label) in live):
-            stale[ws["workspace_id"]] = "no agents"
-    return stale, notes
+            moves = []
+            for seat in sorted(s.seats - shown):
+                moves.append((s.seat_panes[seat], f"seat {seat}, which {keeper.name()} lacks"))
+                shown.add(seat)
+            for pane in s.extras:
+                moves.append((pane, "not a seat view: a shell or a hand-run session"))
+            for pane, why in moves:
+                out["moves"].append((s, pane, keeper, why))
+            dup = len(s.seats) - sum(1 for _, why in moves if why.startswith("seat "))
+            out["closes"].append((s, f"another view of rig {rig}; {dup} duplicate seat view(s) close, "
+                                     f"the seats keep running; kept: {keeper.name()}"))
+    live = {base_name(s.label) for s in spaces if s.seats}
+    for s in spaces:
+        if s.seats:
+            continue
+        stale = s.label.startswith("old ") or DUP_SUFFIX.match(s.label) or base_name(s.label) in live
+        if not stale:
+            continue
+        if s.pane_count == 0:
+            out["closes"].append((s, "no panes, and its name marks it stale"))
+        else:
+            n = s.pane_count
+            out["refused"].append(
+                f"Left open: {s.name()}: its name marks it stale, but it holds {n} "
+                f"{'pane' if n == 1 else 'panes'} with no seat (a shell, most likely) and no rig space "
+                "to move them to. Close it yourself if nothing in it is needed."
+            )
+    closing = {s.id for s, _ in out["closes"]}
+    taken = {s.label for s in spaces if s.id not in closing}
+    for s in spaces:
+        if s.id in closing:
+            continue
+        m = DUP_SUFFIX.match(s.label)
+        if m and m.group("base") not in taken:
+            out["renames"].append((s, m.group("base")))
+            taken.discard(s.label)
+            taken.add(m.group("base"))
+    out["keepers"] = keepers
+    return out
 
 
-def print_table(info, rigs, verdicts, sort_created):
+def print_table(spaces, rigs, verdicts, sort_created):
     rows = []
-    for ws, seats, _ in info:
-        rig = rig_of(seats)
-        created, state = (rigs or {}).get(rig, (None, None)) if rig else (None, None)
-        rows.append((
-            ws["workspace_id"], ws["label"],
-            rig or ("-" if not seats else "?"),
-            created, state or "-", verdicts.get(ws["workspace_id"], "keep"),
-        ))
+    for s in spaces:
+        r = s.rigs()
+        rig = r.pop() if len(r) == 1 else ("-" if not r else "several")
+        created, state = (rigs or {}).get(rig, (None, None))
+        rows.append((s.id, s.label, rig, created, state or "-", verdicts.get(s.id, "keep")))
     if sort_created:
         epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
         rows.sort(key=lambda r: (r[3] is not None, r[3] or epoch), reverse=True)
@@ -222,76 +268,90 @@ def print_table(info, rigs, verdicts, sort_created):
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="rigtidy", description="Clean up duplicate herdr spaces.")
-    parser.add_argument("--apply", action="store_true", help="close and rename instead of only showing")
+    parser = argparse.ArgumentParser(prog="rigtidy", description="Keep one herdr space per rig.")
+    parser.add_argument("--apply", action="store_true", help="move, close and rename instead of only showing")
     parser.add_argument("--sort", choices=["herdr", "created"], default="herdr",
                         help="list order: herdr's own (default) or newest rig first")
     args = parser.parse_args()
-    APPLY = args.apply
+    apply = args.apply
 
-    if APPLY and os.environ.get("OPENRIG_NODE_ID"):
-        print("rigtidy: --apply is refused inside an OpenRig seat; run it from a plain terminal.", file=sys.stderr)
+    if apply and os.environ.get("OPENRIG_NODE_ID"):
+        print("rigtidy: --apply is refused inside an OpenRig seat (OPENRIG_NODE_ID is set); "
+              "run it from your own terminal.", file=sys.stderr)
         print("A dry run (rigtidy without --apply) is fine here.", file=sys.stderr)
         sys.exit(1)
 
-    spaces = herdr("workspace", "list")["workspaces"]
-    info = []
-    for ws in spaces:
-        seats, shells = panes_of(ws["workspace_id"])
-        info.append((ws, seats, shells))
+    try:
+        workspaces = herdr("workspace", "list")["workspaces"]
+        spaces = [Space(ws, herdr("pane", "list", "--workspace", ws["workspace_id"])["panes"])
+                  for ws in workspaces]
+    except (HerdrError, OSError, ValueError, KeyError) as e:
+        print(f"rigtidy: couldn't read herdr's spaces: {e}", file=sys.stderr)
+        sys.exit(1)
 
-    stale, notes = plan(info)
-    to_close, flagged = [], []
-    for ws, seats, shells in info:
-        why = stale.get(ws["workspace_id"])
-        if why is None:
+    p = plan(spaces)
+    verdicts = {s.id: "close" for s, _ in p["closes"]}
+    verdicts.update({s.id: f'rename to "{new}"' for s, new in p["renames"]})
+    for s, _, keeper, _ in p["moves"]:
+        verdicts.setdefault(keeper.id, "keep (receives panes)")
+    print_table(spaces, rig_table(), verdicts, args.sort == "created")
+
+    failed = set()   # spaces whose panes couldn't all be moved: never closed
+    did = refused = 0
+
+    def act(line, *call):
+        nonlocal did
+        if not apply:
+            print(f"Would {line}")
+            return True
+        try:
+            herdr(*call)
+        except (HerdrError, OSError, ValueError) as e:
+            print(f"Refused {line}: herdr said: {e}")
+            return False
+        print(f"Did {line}")
+        did += 1
+        return True
+
+    for s, pane, keeper, why in p["moves"]:
+        if s.id in failed:
             continue
-        if shells:
-            flagged.append((ws, why, shells))
+        ok = act(f"move: pane {pane} from {s.name()} to {keeper.name()}, new tab ({why})",
+                 "pane", "move", pane, "--workspace", keeper.id, "--new-tab", "--no-focus")
+        if not ok:
+            failed.add(s.id)
+    closed = set()
+    for s, why in p["closes"]:
+        if s.id in failed:
+            print(f"Left open: {s.name()}: a pane in it couldn't be moved, so closing it could end that pane.")
+            refused += 1
+            continue
+        if act(f"close: {s.name()}, {s.pane_count} panes ({why})", "workspace", "close", s.id):
+            closed.add(s.id)
         else:
-            to_close.append((ws, why))
-
-    closing_ids = {ws["workspace_id"] for ws, _ in to_close}
-    remaining_labels = {ws["label"] for ws, _, _ in info if ws["workspace_id"] not in closing_ids}
-
-    to_rename = []
-    for ws, _, _ in info:
-        if ws["workspace_id"] in closing_ids:
+            refused += 1
+    for s, new in p["renames"]:
+        # A rename whose name another space still holds would collide.
+        clash = [o for o, _ in p["closes"] if o.label == new and o.id not in closed and apply]
+        if clash:
+            print(f'Left as is: {s.name()}: "{new}" is still taken by {clash[0].name()}, which stayed open.')
+            refused += 1
             continue
-        label = ws["label"]
-        m = DUP_SUFFIX.match(label)
-        if m and m.group("base") not in remaining_labels:
-            to_rename.append((ws, m.group("base")))
-            remaining_labels.discard(label)
-            remaining_labels.add(m.group("base"))
-
-    verdicts = {ws["workspace_id"]: "close" for ws, _ in to_close}
-    verdicts.update({ws["workspace_id"]: "left open (shell)" for ws, _, _ in flagged})
-    verdicts.update({ws["workspace_id"]: f"rename to {new}" for ws, new in to_rename})
-    print_table(info, rig_table(), verdicts, args.sort == "created")
-
-    verb = "Closing" if APPLY else "Would close"
-    for ws, why in to_close:
-        print(f"{verb}: {ws['label']} ({ws['workspace_id']}, {ws['pane_count']} panes, {why})")
-        if APPLY:
-            herdr("workspace", "close", ws["workspace_id"])
-    verb = "Renaming" if APPLY else "Would rename"
-    for ws, new in to_rename:
-        print(f"{verb}: {ws['label']} -> {new} ({ws['workspace_id']})")
-        if APPLY:
-            herdr("workspace", "rename", ws["workspace_id"], new)
-    for ws, why, shells in flagged:
-        noun = "plain shell" if shells == 1 else "plain shells"
-        print(
-            f"Left open: {ws['label']} ({ws['workspace_id']}, {why}): it holds {shells} {noun} "
-            "that closing would end. Close the shell yourself, then run rigtidy again."
-        )
-    for line in notes:
+        act(f'rename: {s.name()} to "{new}"', "workspace", "rename", s.id, new)
+    for line in p["refused"] + p["notes"]:
         print(line)
-    if not to_close and not to_rename and not flagged and not notes:
+    refused += len(p["refused"]) + len(p["notes"])
+
+    acts = len(p["moves"]) + len(p["closes"]) + len(p["renames"])
+    if not acts and not refused:
         print("Nothing to tidy.")
-    elif not APPLY and (to_close or to_rename):
-        print("\nDry run. Run with --apply to do this.")
+    elif not apply:
+        print(f"\nDry run: {len(p['moves'])} moves, {len(p['closes'])} closes, "
+              f"{len(p['renames'])} renames, {refused} left alone. Run with --apply to do this.")
+    else:
+        print(f"\nDone: {did} actions, {refused} left alone.")
+        if refused:
+            sys.exit(2)
 
 
 if __name__ == "__main__":
