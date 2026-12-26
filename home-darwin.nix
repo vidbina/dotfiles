@@ -4,6 +4,8 @@
 {
   imports = [
     ./vim.nix
+    ./security/secreport.nix
+
     ./emacs/hm.nix
     ./openrig/rigfit/default.nix
   ];

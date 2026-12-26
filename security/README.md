@@ -11,8 +11,10 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | `weekly.py` | owner agent `security-watch-weekly`, Mondays 11:00 | `brew vulns`, `vulnxscan`, `osv-scanner`; a row for new high/critical findings |
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | KnockKnock export and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
-| `common.py` | the scripts above | state folder, atomic file writes, the queue row |
+| `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
+| `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
+| `secreport.nix` | `home-darwin.nix` (from `README.org`) | puts `secreport` on PATH |
 
 State and reports go to `~/.local/state/security-watch` (mode 700). The root jobs write to `/Library/Logs/security-watch`.
 
@@ -33,6 +35,7 @@ make test                                     # every folder in TEST_DIRS; CI's 
   2. Codex Computer Use stays off: no `SkyComputerUseService` process, and no `/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock` (checked by name; nothing connects to it);
   3. `/Library/Security/SecurityAgentPlugins` holds no OpenAI, Sky or CUA bundle;
   4. the `ChatGPT.app` version, read from its `Info.plist`, so a version change explains a new finding.
+- **Host settings** (VID-859), read-only: the app firewall is on (`socketfilterfw --getglobalstate`), stealth mode is on (`--getstealthmode`), the screen asks for a password immediately (`sysadminctl -screenLock status`), and the four `com.apple.SoftwareUpdate` keys nix-darwin sets are still true. An answer the script can't parse is reported as `unknown`, not FAIL.
 - **Monthly summaries**, one line each from the mSCP and KnockKnock jobs.
 
 A row goes out on the first run (the baseline) and whenever any of that changes. A failing check that stays failing isn't sent again. If the row can't be created, the old state is kept and the next run tries again.
@@ -46,6 +49,12 @@ A row goes out on the first run (the baseline) and whenever any of that changes.
 | `osv-scanner` | npm globals (Homebrew's and mise's `latest` node) and pip globals (each pip's `freeze`) | OSV covers both ecosystems |
 
 High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
+
+## The local report (VID-864)
+
+Every owner job (daily, weekly, KnockKnock) keeps its result as `runs/<job>-latest.txt` and, when the result changed, the one before as `runs/<job>-previous.txt`. It then rewrites `report/index.html` in the state folder (folder 700, file 600). The page has one section per check: the host settings, the ChatGPT/Skydive/Computer Use watch, listening ports, weekly vulnerabilities, mSCP and KnockKnock. Each section shows the last run, what changed since the run before, the latest result, and `file://` links to the raw output. mSCP comes from the root job's folder, which the owner can read; the root job doesn't write the page itself, so the next daily run picks a new mSCP result up.
+
+`secreport` rewrites the page and opens it with `open`; `secreport --no-open` only rewrites it and prints the path. The page has a content policy of `default-src 'none'` (inline style only), no script, and no remote URL, so it fetches nothing. Nothing runs a server or opens a port. A failure to write the page is printed and never fails the check itself.
 
 ## mSCP and KnockKnock
 

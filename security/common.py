@@ -76,6 +76,28 @@ def write_file(path: Path, text: str, mode: int) -> None:
         raise
 
 
+def runs_dir(state: Path) -> Path:
+    """Where each job keeps its latest and previous result, for the report."""
+    return state / "runs"
+
+
+def record_run(state: Path, job: str, lines: list[str]) -> None:
+    """Keep this run's result as <job>-latest.txt (mode 600).
+
+    When the result differs from the last one, the last one becomes
+    <job>-previous.txt first, so the report can show what changed. The latest
+    file is rewritten on every run, so its modification time is the last run.
+    """
+    runs = runs_dir(state)
+    runs.mkdir(parents=True, exist_ok=True)
+    runs.chmod(0o700)
+    latest = runs / f"{job}-latest.txt"
+    old = read_lines(latest)
+    if old is not None and old != lines:
+        write_file(runs / f"{job}-previous.txt", lines_text(old), 0o600)
+    write_file(latest, lines_text(lines), 0o600)
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """Run a command and capture its text output. A missing tool is exit 127."""
     try:

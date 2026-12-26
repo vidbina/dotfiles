@@ -19,6 +19,21 @@ Chrome 3 me 20u IPv4 0x3 0t0 TCP *:51234 (LISTEN)
 """
 UDP = "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n"
 
+FIREWALL_STUB = """
+if args[0] == "--getglobalstate":
+    print("Firewall is disabled. (State = 0)" if (fix / "firewall-off").exists() else "Firewall is enabled. (State = 1)")
+elif args[0] == "--getstealthmode":
+    print("Firewall stealth mode is off" if (fix / "stealth-off").exists() else "Firewall stealth mode is on")
+else:
+    print(f"The application {args[-1]} is " + ("permitted" if (fix / "unblocked").exists() else "blocked"))
+"""
+# sysadminctl writes its answer to stderr.
+SYSADMINCTL_STUB = """
+delay = (fix / "lock-delay").read_text() if (fix / "lock-delay").exists() else "immediate"
+print(f"2026-12-25 sysadminctl[1:2] screenLock delay is {delay}", file=sys.stderr)
+"""
+UPDATES_ON = {key: True for key in daily.AUTO_UPDATE_KEYS}
+
 
 class Checks(unittest.TestCase):
     def test_root_listener_file(self):
@@ -44,6 +59,29 @@ class Checks(unittest.TestCase):
             daily.plugins_check(["OpenAIAuth.bundle", "Disk.bundle", "cuaLogin.bundle"]),
             "check security-agent-plugins: FAIL (OpenAIAuth.bundle cuaLogin.bundle)",
         )
+
+    def test_global_firewall_and_stealth(self):
+        self.assertEqual(daily.firewall_global_check("Firewall is enabled. (State = 1)"), "check firewall: ok")
+        self.assertEqual(daily.firewall_global_check("Firewall is enabled. (State = 2)"), "check firewall: ok")
+        self.assertEqual(daily.firewall_global_check("Firewall is disabled. (State = 0)"), "check firewall: FAIL (off)")
+        self.assertIn("unknown", daily.firewall_global_check(""))
+        self.assertEqual(daily.stealth_check("Firewall stealth mode is on"), "check firewall-stealth: ok")
+        self.assertEqual(daily.stealth_check("Stealth mode enabled"), "check firewall-stealth: ok")
+        self.assertEqual(daily.stealth_check("Firewall stealth mode is off"), "check firewall-stealth: FAIL (off)")
+
+    def test_screen_lock(self):
+        self.assertEqual(daily.screen_lock_check("sysadminctl[1] screenLock delay is immediate"), "check screen-lock: ok")
+        self.assertEqual(daily.screen_lock_check("screenLock delay is 5 seconds"), "check screen-lock: FAIL (delay 5 seconds)")
+        self.assertEqual(daily.screen_lock_check("screenLock is off"), "check screen-lock: FAIL (off)")
+        self.assertEqual(daily.screen_lock_check("Error: no permission"), "check screen-lock: unknown (Error: no permission)")
+
+    def test_auto_update(self):
+        self.assertEqual(daily.auto_update_check(dict(UPDATES_ON)), "check auto-update: ok")
+        self.assertEqual(
+            daily.auto_update_check({**UPDATES_ON, "AutomaticDownload": False, "ConfigDataInstall": 1}),
+            "check auto-update: FAIL (AutomaticDownload ConfigDataInstall not on)",
+        )
+        self.assertIn("unreadable", daily.auto_update_check(None))
 
     def test_chatgpt_version(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,7 +141,9 @@ class DailyRun(unittest.TestCase):
             "SECURITY_WATCH_STATE": str(root / "state"),
             "SECURITY_WATCH_MONTHLY": str(root / "monthly"),
             "LSOF": write_stub(bin_dir, "lsof", "print((fix / ('tcp' if '-iTCP' in args else 'udp')).read_text(), end='')"),
-            "SOCKETFILTERFW": write_stub(bin_dir, "socketfilterfw", "print(f'The application {args[-1]} is ' + ('permitted' if (fix / 'unblocked').exists() else 'blocked'))"),
+            "SOCKETFILTERFW": write_stub(bin_dir, "socketfilterfw", FIREWALL_STUB),
+            "SYSADMINCTL": write_stub(bin_dir, "sysadminctl", SYSADMINCTL_STUB),
+            "SOFTWAREUPDATE_PLIST": str(root / "SoftwareUpdate.plist"),
             "PGREP": write_stub(bin_dir, "pgrep", "sys.exit(0 if (fix / 'cua-running').exists() else 1)"),
             "RIG": write_stub(bin_dir, "rig", RIG_STUB),
             "CHATGPT_APP": str(root / "app"),
@@ -112,6 +152,10 @@ class DailyRun(unittest.TestCase):
             "PLUGINS_DIR": str(root / "plugins"),
         }
         self.state = root / "state"
+        self.set_updates(UPDATES_ON)
+
+    def set_updates(self, prefs):
+        (self.root / "SoftwareUpdate.plist").write_bytes(plistlib.dumps(prefs))
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -148,6 +192,8 @@ class DailyRun(unittest.TestCase):
         self.assertIn("check root-listeners: ok", state)
         self.assertIn(f"check firewall-skydive {self.root}/absent/Skydive: n/a (absent)", state)
         self.assertIn("info chatgpt-version: 1.0", state)
+        for check in ("firewall", "firewall-stealth", "screen-lock", "auto-update"):
+            self.assertIn(f"check {check}: ok", state)
 
         self.run_daily()
         self.assert_silent(1)
@@ -165,6 +211,10 @@ class DailyRun(unittest.TestCase):
     def test_each_check_that_turns_bad_sends_a_row(self):
         self.run_daily()
         cases = [
+            ("firewall", lambda: (self.fix / "firewall-off").write_text(""), "check firewall: FAIL (off)"),
+            ("stealth", lambda: (self.fix / "stealth-off").write_text(""), "check firewall-stealth: FAIL (off)"),
+            ("screen lock", lambda: (self.fix / "lock-delay").write_text("5 seconds"), "check screen-lock: FAIL (delay 5 seconds)"),
+            ("auto-update", lambda: self.set_updates({**UPDATES_ON, "CriticalUpdateInstall": False}), "check auto-update: FAIL (CriticalUpdateInstall not on)"),
             ("unblocked", lambda: (self.fix / "unblocked").write_text(""), f"check firewall-skydive {self.skydive}: FAIL"),
             ("socket", lambda: (self.root / "cua.sock").write_text(""), "check computer-use-socket: FAIL"),
             ("process", lambda: (self.fix / "cua-running").write_text(""), "check computer-use-process: FAIL"),
@@ -209,6 +259,22 @@ class DailyRun(unittest.TestCase):
         self.run_daily(root_job=False)
         self.assert_new_row(1, "check root-listeners: FAIL (root listener file missing")
         self.assertIn("tcp ControlCenter all 7000", (self.state / "state.txt").read_text())
+
+    def test_every_run_records_its_result_and_refreshes_the_report(self):
+        self.run_daily()
+        latest = self.state / "runs/daily-latest.txt"
+        self.assertEqual(latest.read_text(), (self.state / "state.txt").read_text())
+        self.assertFalse((self.state / "runs/daily-previous.txt").exists())
+        report = self.state / "report/index.html"
+        self.assertEqual(mode_of(report), 0o600)
+        self.assertEqual(mode_of(report.parent), 0o700)
+
+        (self.fix / "stealth-off").write_text("")
+        (self.fix / "rig-fails").write_text("")
+        self.run_daily()  # the row fails, but the report still shows this run
+        self.assertIn("check firewall-stealth: ok", (self.state / "runs/daily-previous.txt").read_text())
+        self.assertIn("check firewall-stealth: FAIL (off)", latest.read_text())
+        self.assertIn("+ check firewall-stealth: FAIL (off)", report.read_text())
 
     def test_listener_copy_for_the_weekly_scan_is_private(self):
         self.run_daily()

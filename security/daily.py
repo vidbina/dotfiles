@@ -16,6 +16,7 @@ from pathlib import Path
 
 import common
 import listeners
+import secreport
 
 # The root job runs daily; a list older than this means it has stopped.
 ROOT_LIST_MAX_AGE_SECONDS = 26 * 3600
@@ -61,6 +62,65 @@ def plugins_check(names: list[str]) -> str:
     if found:
         return f"check security-agent-plugins: FAIL ({' '.join(found)})"
     return "check security-agent-plugins: ok"
+
+
+def on_off(output: str) -> bool | None:
+    """True for an 'enabled'/'on' answer, False for 'disabled'/'off', else None."""
+    text = output.lower()
+    if "disabled" in text or re.search(r"\boff\b", text) or "state = 0" in text:
+        return False
+    if "enabled" in text or re.search(r"\bon\b", text):
+        return True
+    return None
+
+
+def firewall_global_check(output: str) -> str:
+    state = on_off(output)
+    if state is None:
+        return f"check firewall: unknown ({output.strip() or 'no output'})"
+    return "check firewall: ok" if state else "check firewall: FAIL (off)"
+
+
+def stealth_check(output: str) -> str:
+    state = on_off(output)
+    if state is None:
+        return f"check firewall-stealth: unknown ({output.strip() or 'no output'})"
+    return "check firewall-stealth: ok" if state else "check firewall-stealth: FAIL (off)"
+
+
+def screen_lock_check(output: str) -> str:
+    """sysadminctl -screenLock status: the owner wants a password immediately."""
+    text = output.strip()
+    if "immediate" in text:
+        return "check screen-lock: ok"
+    if re.search(r"screenLock is off", text):
+        return "check screen-lock: FAIL (off)"
+    delay = re.search(r"screenLock delay is (.+)", text)
+    if delay:
+        return f"check screen-lock: FAIL (delay {delay.group(1).strip()})"
+    return f"check screen-lock: unknown ({text or 'no output'})"
+
+
+AUTO_UPDATE_KEYS = ("AutomaticCheckEnabled", "AutomaticDownload", "CriticalUpdateInstall", "ConfigDataInstall")
+
+
+def auto_update_check(prefs: dict | None) -> str:
+    """The SoftwareUpdate keys nix-darwin sets (VID-859) are all still on."""
+    if prefs is None:
+        return "check auto-update: FAIL (SoftwareUpdate preferences unreadable)"
+    off = [key for key in AUTO_UPDATE_KEYS if prefs.get(key) is not True]
+    if off:
+        return f"check auto-update: FAIL ({' '.join(off)} not on)"
+    return "check auto-update: ok"
+
+
+def read_plist(path: Path) -> dict | None:
+    try:
+        with path.open("rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, plistlib.InvalidFileException, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def chatgpt_version(info_plist: Path) -> str:
@@ -148,8 +208,21 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
         "CUA_SOCK", "/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock"
     )
     plugins_dir = Path(env.get("PLUGINS_DIR", "/Library/Security/SecurityAgentPlugins"))
+    sysadminctl = env.get("SYSADMINCTL", "/usr/sbin/sysadminctl")
+    update_prefs = Path(env.get("SOFTWAREUPDATE_PLIST", "/Library/Preferences/com.apple.SoftwareUpdate.plist"))
 
-    checks = []
+    def output_of(cmd):
+        result = common.run(cmd)
+        return result.stdout + result.stderr
+
+    # 0. The host settings from VID-859 still hold: firewall on, stealth mode
+    #    on, a password right after the screen locks, automatic security updates.
+    checks = [
+        firewall_global_check(output_of([firewall, "--getglobalstate"])),
+        stealth_check(output_of([firewall, "--getstealthmode"])),
+        screen_lock_check(output_of([sysadminctl, "-screenLock", "status"])),
+        auto_update_check(read_plist(update_prefs)),
+    ]
     # 1. The app firewall still blocks incoming connections for every Skydive copy.
     for binary in common.split_paths(bins):
         exists = os.path.exists(binary)
@@ -192,19 +265,23 @@ def main(env) -> int:
         f"check root-listeners: {root_check}",
         *gather_checks(env, state, monthly),
     ]
+    common.record_run(state, "daily", new_state)
     old_state = common.read_lines(state / "state.txt")
     report = compose_report(old_state, new_state, common.short_hostname())
 
     if report is None:
         common.write_file(state / "last-run", common.utc_now() + "\n", 0o600)
+        secreport.regenerate(env)
         return 0
     # Save the new state only once the row went out, so a failed delivery is
     # retried on the next run.
     if not common.notify(*report, env):
         print("security-watch: notify failed; state not saved, will retry next run", file=sys.stderr)
+        secreport.regenerate(env)
         return 1
     common.write_file(state / "state.txt", common.lines_text(new_state), 0o600)
     common.write_file(state / "last-run", common.utc_now() + "\n", 0o600)
+    secreport.regenerate(env)
     return 0
 
 

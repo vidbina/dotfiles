@@ -56,11 +56,15 @@ class Run(unittest.TestCase):
         self.assertRegex(self.summary(), r"items=2 added=1 removed=1 ")
         diff = next((self.state / "reports").glob("knockknock-*.diff")).read_text()
         self.assertEqual(diff, "+ Extensions\t/x.appex\n- Login Items\tRectangle\n")
+        self.assertIn("Login Items Rectangle", (self.state / "runs/knockknock-previous.txt").read_text())
+        self.assertIn("Extensions /x.appex", (self.state / "runs/knockknock-latest.txt").read_text())
+        self.assertTrue((self.state / "report/index.html").is_file())
 
     def test_not_installed(self):
         self.env["KNOCKKNOCK"] = str(self.root / "nope")
         self.assertEqual(kk.main(self.env), 1)
         self.assertIn("FAILED (not installed)", self.summary())
+        self.assertEqual((self.state / "runs/knockknock-latest.txt").read_text(), "FAILED (KnockKnock not installed)\n")
 
     def test_no_json_without_full_disk_access(self):
         (self.root / "fix/scan.json").write_text("")
