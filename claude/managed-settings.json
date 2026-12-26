@@ -1,0 +1,51 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(~/Code/vidbina/vidbina.github.io/.github/scripts/**)",
+      "Edit(~/Code/vidbina/vidbina.github.io/Makefile)",
+      "Edit(~/.claude/settings.json)",
+      "Edit(~/Code/vidbina/dotfiles/claude/settings.json)"
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "failIfUnavailable": true,
+    "allowUnsandboxedCommands": false,
+    "autoAllowBashIfSandboxed": false,
+    "excludedCommands": [
+      "git fetch",
+      "git fetch *",
+      "git pull",
+      "git pull *",
+      "git push",
+      "git push *",
+      "make preview",
+      "op whoami",
+      "op read *"
+    ],
+    "filesystem": {
+      "allowWrite": [
+        "~/.cache/nix"
+      ]
+    },
+    "network": {
+      "allowManagedDomainsOnly": true,
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "*.githubusercontent.com",
+        "cache.nixos.org",
+        "channels.nixos.org",
+        "registry.npmjs.org",
+        "pypi.org",
+        "files.pythonhosted.org"
+      ],
+      "allowLocalBinding": true,
+      "allowUnixSockets": [
+        "/nix/var/nix/daemon-socket/socket",
+        "~/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+      ]
+    }
+  }
+}
