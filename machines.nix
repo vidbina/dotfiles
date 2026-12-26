@@ -12,9 +12,9 @@
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
-      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
-      # Actions runner" below.
-      ./github-runner.nix
+      # CI runner for vidbina/dotfiles (VID-855), see
+      # ci/github-runner/README.md.
+      ./ci/github-runner
       # Scheduled security checks (VID-859), see "Security watch" below.
       ./security-watch.nix
     ];

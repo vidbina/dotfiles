@@ -154,7 +154,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security ci/github-runner
 
 .PHONY: test
 test:
@@ -1636,9 +1636,9 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
-      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
-      # Actions runner" below.
-      ./github-runner.nix
+      # CI runner for vidbina/dotfiles (VID-855), see
+      # ci/github-runner/README.md.
+      ./ci/github-runner
       # Scheduled security checks (VID-859), see "Security watch" below.
       ./security-watch.nix
     ];
@@ -1655,123 +1655,11 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
 
 *** Self-hosted GitHub Actions runner
 
-GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
-=validate= check then gets cancelled before it runs. berlin26-m5pro therefore
-carries a self-hosted runner for this repo, and it is the default (VID-855).
-While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
-pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
-fork PR, and every run while the variable is unset use hosted macOS instead;
-see AGENTS.md "CI workflows and branch protection".
-
-The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
-queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
-sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
-for a runner.
-
-The runner comes from nix-darwin's =services.github-runners= module:
-
-- It is registered to vidbina/dotfiles only, with the extra label
-  =self-hosted-macos= on top of the default =self-hosted=, =macOS= and =ARM64=.
-- It runs as the dedicated =_github-runner= user and group, which nix-darwin
-  creates (uid/gid 533) because =user= and =group= are left =null=. PR code can
-  reach that user's files, the shared nix store and the network. It cannot
-  reach the owner's home, keys, tokens or checkouts.
-- It is not ephemeral, so state persists between jobs. The work directory
-  (=/private/var/lib/github-runners/_work/dotfiles=) is only wiped when the
-  service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
-  keeps its registration. Everything =_github-runner= can write is what one job
-  can leave behind for the next.
-- It only picks up jobs while berlin26-m5pro is awake, one at a time.
-
-The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
-is outside every checkout, in the runner user's home. Only the owner writes it,
-it is never committed, and no agent seat reads or prints it. A registration
-token is valid for an hour but is needed only for the first registration;
-after that the runner keeps its own credentials in its state directory. A
-config change that triggers re-registration (=url=, labels, =name=) needs a
-fresh token in the same file.
-
-**** Owner steps, in order
-
-1. *Require approval for every fork PR. This is a precondition: if it isn't
-   set, do not register the runner.* This repo is public and user-owned, so
-   there are no runner groups. A fork PR runs its own edited workflow, so it
-   can remove the same-repo guard and target the =self-hosted-macos= label
-   directly. Approval of fork-PR workflows is the only gate:
-
-   #+begin_src sh :tangle no
-   gh api -X PUT repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
-   gh api repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval
-   #+end_src
-
-   The second command must print ="approval_policy":"all_external_contributors"=.
-2. Switch (=make nix-darwin-switch=). This creates =_github-runner= and the
-   runner's directories, so the token can't be written before this step.
-   Until step 3 the runner's launchd daemon fails to read the missing token
-   file and exits. Because the module sets =KeepAlive.Crashed = false=,
-   launchd restarts it after every non-crash exit, at most once every 30
-   seconds (=ThrottleInterval=). Each retry logs a missing-file error to
-   =/var/log/github-runners/dotfiles/launchd-stderr.log=. It registers nothing
-   and is harmless, and it stops once the token exists. Do step 3 right after
-   the switch.
-3. Write the registration token from your own shell, never from an agent
-   session. The file must be readable by =_github-runner= only:
-
-   #+begin_src sh :tangle no
-   gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
-     | sudo sh -c 'umask 077; tr -d "\n" > /var/lib/github-runners/dotfiles.token'
-   sudo chown _github-runner:_github-runner /var/lib/github-runners/dotfiles.token
-   #+end_src
-
-   launchd watches the token file, so the runner registers itself once the file
-   exists.
-4. Confirm the runner shows as Idle. Don't go on until it does:
-
-   #+begin_src sh :tangle no
-   gh api repos/vidbina/dotfiles/actions/runners --jq '.runners[] | "\(.name): \(.status) busy=\(.busy)"'
-   #+end_src
-
-   It should print the runner as =online busy=false= (Settings → Actions →
-   Runners shows it as Idle).
-5. Create the label that sends one PR's =validate= back to hosted macOS:
-
-   #+begin_src sh :tangle no
-   gh label create run-hosted --repo vidbina/dotfiles --color 5319e7 --description "Run validate on GitHub-hosted macOS instead of the local runner (VID-855)"
-   #+end_src
-6. Turn the local runner on. Until this step, every run stays on hosted macOS:
-
-   #+begin_src sh :tangle no
-   gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
-   #+end_src
-
-Kill switch: =gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles= sends
-every run back to hosted macOS, with no switch or merge needed.
-
-#+begin_src nix :tangle github-runner.nix
-# Tangled from README.org
-# Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# The default for validate while the repo variable LOCAL_RUNNER is "on"; the
-# run-hosted PR label falls back to hosted macOS. Fork-PR approval for all
-# outside contributors is a precondition (README.org, "Owner steps").
-{ ... }:
-
-{
-  services.github-runners.dotfiles = {
-    enable = true;
-    url = "https://github.com/vidbina/dotfiles";
-    extraLabels = [ "self-hosted-macos" ];
-
-    # Written by the owner only, outside every checkout. Never committed, and
-    # never read by an agent seat. A string, so it is not copied to the store.
-    tokenFile = "/var/lib/github-runners/dotfiles.token";
-
-    # null for both: nix-darwin creates and manages the dedicated
-    # _github-runner user and group, so jobs never run as the owner.
-    user = null;
-    group = null;
-  };
-}
-#+end_src
+berlin26-m5pro carries a self-hosted GitHub Actions runner for this repo
+(VID-855). It is repo tooling, not system config, so it lives in its own
+folder, [[file:ci/github-runner/README.md][ci/github-runner]]: the nix-darwin module, the Python job hooks, their
+tests, and the owner steps for registering it. =machines.nix= above imports
+the module.
 
 ** nix-darwin
 :PROPERTIES:
