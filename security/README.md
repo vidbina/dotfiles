@@ -1,0 +1,62 @@
+# Security watch scripts (VID-859)
+
+Scheduled, read-only checks that tell the owner when this Mac's exposure changes. The launchd jobs that run these scripts, the host settings and the casks are system config, so they live in `README.org` (section "Security watch"), tangled to `security-watch.nix`. This folder holds the scripts, their tests and the mSCP build.
+
+Nothing here fixes anything. Every script reads, writes a report and, only when something changed, hands the owner a queue row to `operator-agent@kernel` (source `security-watch@dotfiles`, tags `security,vid-859`).
+
+| File | Run by | What it does |
+|---|---|---|
+| `listeners.py` | root daemon `security-watch-listeners`, daily 09:45 and at load | lists every account's listening sockets into `/Library/Logs/security-watch/listeners.txt` (mode 644) |
+| `daily.py` | owner agent `security-watch-daily`, daily 10:00 | listener diff, ChatGPT/Skydive checks, monthly summaries; a row on change |
+| `weekly.py` | owner agent `security-watch-weekly`, Mondays 11:00 | `brew vulns`, `vulnxscan`, `osv-scanner`; a row for new high/critical findings |
+| `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | KnockKnock export and a one-line summary |
+| `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
+| `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
+| `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
+| `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
+| `secreport.nix` | `home-darwin.nix` (from `README.org`) | puts `secreport` on PATH |
+
+State and reports go to `~/.local/state/security-watch` (mode 700). The root jobs write to `/Library/Logs/security-watch`.
+
+## Tests
+
+Each script has a `test_<name>.py` beside it (unittest, standard library only). The tests run the scripts against stub tools and a fake `rig` in a temp folder: they read nothing real and create no queue rows.
+
+```sh
+python3 -m unittest discover -s security -v   # this folder
+make test                                     # every folder in TEST_DIRS; CI's hook-tests job runs this
+```
+
+## What the daily check looks at
+
+- **Listeners.** One line per protocol, program, bind scope (`loopback`, `all`, or `addr` for one interface address) and port, from `lsof` for TCP listeners and UDP sockets. Ports from 49152 up count as `eph`, so a WebRTC client picking new ports every session isn't a change. The list comes from the root job, so root daemons and service accounts such as `_github-runner` are in view; the owner's own `lsof` only sees the owner's processes. If the root file is missing, the daily job falls back to the owner's `lsof` and reports a FAIL. A root file older than 26 hours is a FAIL too.
+- **The owner's ChatGPT choices** (VID-858). The `chatgpt` cask updates itself outside darwin-rebuild (`auto_updates`, and `onActivation.upgrade = false`), so an update could undo them silently:
+  1. the app firewall still blocks incoming connections for both Skydive copies (`~/.codex/skydive` and the one inside `ChatGPT.app`), via `socketfilterfw --getappblocked`;
+  2. Codex Computer Use stays off: no `SkyComputerUseService` process, and no `/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock` (checked by name; nothing connects to it);
+  3. `/Library/Security/SecurityAgentPlugins` holds no OpenAI, Sky or CUA bundle;
+  4. the `ChatGPT.app` version, read from its `Info.plist`, so a version change explains a new finding.
+- **Host settings** (VID-859), read-only: the app firewall is on (`socketfilterfw --getglobalstate`), stealth mode is on (`--getstealthmode`), the screen asks for a password immediately (`sysadminctl -screenLock status`), and the four `com.apple.SoftwareUpdate` keys nix-darwin sets are still true. An answer the script can't parse is reported as `unknown`, not FAIL.
+- **Monthly summaries**, one line each from the mSCP and KnockKnock jobs.
+
+A row goes out on the first run (the baseline) and whenever any of that changes. A failing check that stays failing isn't sent again. If the row can't be created, the old state is kept and the next run tries again.
+
+## The weekly scan
+
+| Scanner | Covers | Why this one |
+|---|---|---|
+| `brew vulns` (built into Homebrew) | Homebrew formulae, not casks | the only scanner that knows Homebrew's patches |
+| `vulnxscan` (sbomnix) | the nix system closure | runs vulnix, grype and OSV in one pass and gives a CVSS score per finding, which the high/critical rule needs. Tried on this Mac and works on darwin; vulnix alone works too but has no severity to filter on |
+| `osv-scanner` | npm globals (Homebrew's and mise's `latest` node) and pip globals (each pip's `freeze`) | OSV covers both ecosystems |
+
+High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
+
+## The local report (VID-864)
+
+Every owner job (daily, weekly, KnockKnock) keeps its result as `runs/<job>-latest.txt` and, when the result changed, the one before as `runs/<job>-previous.txt`. It then rewrites `report/index.html` in the state folder (folder 700, file 600). The page has one section per check: the host settings, the ChatGPT/Skydive/Computer Use watch, listening ports, weekly vulnerabilities, mSCP and KnockKnock. Each section shows the last run, what changed since the run before, the latest result, and `file://` links to the raw output. mSCP comes from the root job's folder, which the owner can read; the root job doesn't write the page itself, so the next daily run picks a new mSCP result up.
+
+`secreport` rewrites the page and opens it with `open`; `secreport --no-open` only rewrites it and prints the path. The page has a content policy of `default-src 'none'` (inline style only), no script, and no remote URL, so it fetches nothing. Nothing runs a server or opens a port. A failure to write the page is printed and never fails the check itself.
+
+## mSCP and KnockKnock
+
+- **mSCP** ([NIST macOS Security Compliance Project](https://github.com/usnistgov/macos_security)): `mscp.nix` generates the `cis_lvl1` compliance script at build time from the `tahoe` (macOS 26) branch, pinned to a commit. A root daemon runs it monthly with `--check --quiet=1` and `--non_compliant`. `mscp_monthly.py` takes no arguments and never runs `--fix` or `--cfc`; `test_mscp_monthly.py` checks both. The script also records results in `/Library/Preferences/org.cis_lvl1.audit.plist` and `/Library/Logs/cis_lvl1_baseline.log`, as mSCP always does. Read the fails and encode the ones worth fixing in `README.org`; don't remediate with mSCP.
+- **KnockKnock** ([Objective-See](https://objective-see.org/products/knockknock.html), Homebrew cask): `KnockKnock -whosthere -skipVT` monthly. It needs Full Disk Access to see everything; without it the summary says `FAILED`. VirusTotal lookups are off. BlockBlock isn't included: nix-darwin rewrites its launch daemons on every switch, so it would alert on each one.

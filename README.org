@@ -154,7 +154,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy ci/github-runner
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security ci/github-runner
 
 .PHONY: test
 test:
@@ -1639,6 +1639,8 @@ Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= 
       # CI runner for vidbina/dotfiles (VID-855), see
       # ci/github-runner/README.md.
       ./ci/github-runner
+      # Scheduled security checks (VID-859), see "Security watch" below.
+      ./security-watch.nix
     ];
   }
   {
@@ -2015,6 +2017,208 @@ activationScripts.applications.text = lib.mkForce ''
           " 1>/dev/null
       done
 '';
+#+end_src
+
+*** Security watch
+:PROPERTIES:
+:CUSTOM_ID: security-watch
+:END:
+
+Scheduled, read-only checks that tell the owner when this Mac's exposure
+changes, plus a few host settings that close what the checks would otherwise
+keep finding ([[https://linear.app/asabina/issue/VID-859][VID-859]]). The tool choice is in VID-859 T1; the Skydive
+findings that drive the firewall settings are in [[https://linear.app/asabina/issue/VID-858][VID-858]].
+
+Nothing here fixes anything on its own. Every job reads, writes a report and,
+only when something changed, hands the owner a queue row to
+=operator-agent@kernel= (source =security-watch@dotfiles=, tag =security=).
+
+| Job | Schedule | Runs as | What it does | Reports to |
+|-----+----------+---------+--------------+------------|
+| =security-watch-listeners= | daily 09:45, and at load | root | =lsof= of every account's listeners, nothing else | =/Library/Logs/security-watch/listeners.txt= (mode 644), read by the daily job |
+| =security-watch-daily= | daily 10:00 | owner | listener diff, ChatGPT/Skydive checks, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
+| =security-watch-weekly= | Mondays 11:00 | owner | =brew vulns=, =vulnxscan= on =/run/current-system=, =osv-scanner= on npm and pip globals | =reports/weekly-<date>.md=; a row only for new high/critical findings |
+| =security-watch-knockknock= | 1st of the month 12:00 | owner | KnockKnock export of everything that starts on its own | =reports/knockknock-<date>.txt=; the daily job reports the summary |
+| =security-watch-mscp= | 1st of the month 09:30 | root | mSCP CIS Level 1 compliance script, =--check= only | =/Library/Logs/security-watch/mscp-<yyyy-mm>.txt=; the daily job reports the summary |
+
+launchd runs a calendar job that was missed while the Mac slept once it wakes.
+
+The scripts are Python files in [[file:security/][security/]], each with unit tests beside it
+(=make test= runs them). [[file:security/README.md][security/README.md]] says what each check looks at,
+why these scanners, and how the rows are decided. This section keeps only what
+changes the system: the jobs below, the host settings and the two casks.
+
+**** Local report
+
+Each owner job also rewrites one static page with the latest run of every
+check and what changed since the run before
+([[https://linear.app/asabina/issue/VID-864][VID-864]]): =~/.local/state/security-watch/report/index.html= (folder 700,
+file 600). =secreport= rewrites it and opens it in the browser with =file://=.
+No server, no port, and the page loads nothing from anywhere. The command's
+module lives in [[file:security/secreport.nix][security/secreport.nix]]; this only imports it.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./security/secreport.nix
+#+end_src
+
+**** LuLu
+
+[[https://objective-see.org/products/lulu.html][LuLu]] (Homebrew cask) is an outbound firewall per app. Run it in *passive
+mode*, which allows and logs connections without prompting, so nothing waits on
+an alert while agents work unattended. Switch to alerting mode only while at the
+desk and tightening rules.
+
+**** Host settings
+
+- *App firewall* on, with stealth mode, and =allowSignedApp = false=.
+  Skydive is signed by OpenAI, so with the default the firewall would let its
+  LAN and IPv6 ports through without asking. With =false=, macOS asks once;
+  answer *Deny* (VID-858: its media goes out through outbound connections, so
+  nothing should break). =allowSigned= (Apple's own software) keeps its default.
+- *Screen lock*: ask for the password immediately (delay 0) once the screen
+  saver starts or the display sleeps. Recent macOS may ignore these
+  =com.apple.screensaver= keys in favour of Lock Screen settings; the monthly
+  mSCP check reports whether it holds.
+- *Automatic security updates*: check, download, and install security
+  responses and system data files automatically. Full macOS upgrades are not
+  installed automatically, since they restart the Mac.
+
+**** Owner steps, after the switch
+
+1. *Skydive Deny.* When macOS asks whether Skydive may accept incoming
+   connections, answer *Deny*. If it doesn't ask, set it in System Settings →
+   Network → Firewall → Options. Test: a Skydive voice session still connects.
+2. *LuLu.* Open LuLu once, approve its system extension and network filter in
+   System Settings, then pick passive mode (allow, don't create rules) in its
+   settings.
+3. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
+   Disk Access → add =/Applications/KnockKnock.app=.
+4. *Confirm a row arrives.* The first daily run sends a baseline row to
+   =operator-agent@kernel=. To run it now instead of at 10:00:
+
+   #+begin_src sh :tangle no
+   launchctl kickstart gui/$(id -u)/org.nixos.security-watch-daily
+   #+end_src
+
+**** Undo
+
+- One job: remove its block from =security-watch.nix= below and switch.
+- Everything: remove =./security-watch.nix= from =machines.nix=, the
+  =networking.applicationFirewall= and settings blocks and the two casks
+  below, then switch. The =security/= folder can then be deleted. Turning the firewall off afterwards is
+  =sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off=,
+  since nix-darwin leaves a removed setting where it was.
+- Reports and state: =~/.local/state/security-watch= and
+  =/Library/Logs/security-watch=.
+
+**** Settings and casks
+
+#+begin_src nix :noweb-ref nix-darwin
+# App firewall (VID-859, VID-858): on, stealth, and ask before letting a signed
+# app accept incoming connections, so Skydive's ports can be denied.
+networking.applicationFirewall = {
+  enable = true;
+  enableStealthMode = true;
+  allowSignedApp = false;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref darwin-system
+# Screen lock (VID-859): ask for the password immediately.
+defaults.screensaver = {
+  askForPassword = true;
+  askForPasswordDelay = 0;
+};
+# Automatic security updates (VID-859): security responses and system data
+# files install on their own; full macOS upgrades don't.
+defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate" = {
+  AutomaticCheckEnabled = true;
+  AutomaticDownload = true;
+  CriticalUpdateInstall = true;
+  ConfigDataInstall = true;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"knockknock"
+"lulu"
+#+end_src
+
+**** Module
+
+#+begin_src nix :tangle security-watch.nix
+# Tangled from README.org
+# Scheduled, read-only security checks (VID-859). See "Security watch"; the
+# scripts, their tests and the mSCP build live in security/.
+{ pkgs, username, ... }:
+
+let
+  mscp = pkgs.callPackage ./security/mscp.nix { };
+  # The whole folder, so each script can import common.py beside it.
+  scripts = ./security;
+  python = "${pkgs.python3}/bin/python3";
+  home = "/Users/${username}";
+  logs = "${home}/Library/Logs/security-watch.log";
+  # vulnxscan shells out to nix-store; the rest use absolute paths.
+  path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  env = {
+    PATH = path;
+    RIG = "/etc/profiles/per-user/${username}/bin/rig";
+  };
+  userJob = script: when: extraEnv: {
+    serviceConfig = {
+      ProgramArguments = [ python "${scripts}/${script}" ];
+      EnvironmentVariables = env // extraEnv;
+      StartCalendarInterval = [ when ];
+      ProcessType = "Background";
+      StandardOutPath = logs;
+      StandardErrorPath = logs;
+    };
+  };
+in
+{
+  launchd.user.agents.security-watch-daily =
+    userJob "daily.py" { Hour = 10; Minute = 0; } { };
+
+  # Root, so the list includes every account's listeners (root daemons,
+  # _github-runner), not just the owner's. Only lsof runs as root; the file it
+  # writes is world-readable and read by the owner's daily job. It also runs
+  # at load, so the file exists right after a switch.
+  launchd.daemons.security-watch-listeners.serviceConfig = {
+    ProgramArguments = [
+      python
+      "${scripts}/listeners.py"
+      "/Library/Logs/security-watch/listeners.txt"
+    ];
+    EnvironmentVariables.PATH = path;
+    StartCalendarInterval = [ { Hour = 9; Minute = 45; } ];
+    RunAtLoad = true;
+    StandardOutPath = "/var/log/security-watch-listeners.log";
+    StandardErrorPath = "/var/log/security-watch-listeners.log";
+  };
+
+  launchd.user.agents.security-watch-weekly =
+    userJob "weekly.py" { Weekday = 1; Hour = 11; Minute = 0; } {
+      VULNXSCAN = "${pkgs.sbomnix}/bin/vulnxscan";
+      OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
+    };
+
+  launchd.user.agents.security-watch-knockknock =
+    userJob "knockknock_monthly.py" { Day = 1; Hour = 12; Minute = 0; } { };
+
+  # Root, because the compliance checks read system state the owner can't.
+  # --check only; the wrapper refuses arguments.
+  launchd.daemons.security-watch-mscp.serviceConfig = {
+    ProgramArguments = [ python "${scripts}/mscp_monthly.py" ];
+    EnvironmentVariables = {
+      PATH = path;
+      MSCP_COMPLIANCE = "${mscp}/bin/cis_lvl1_compliance.sh";
+    };
+    StartCalendarInterval = [ { Day = 1; Hour = 9; Minute = 30; } ];
+    StandardOutPath = "/var/log/security-watch-mscp.log";
+    StandardErrorPath = "/var/log/security-watch-mscp.log";
+  };
+}
 #+end_src
 
 *** Setup homebrew
@@ -3687,156 +3891,6 @@ The [[https://github.com/moretension/duti/][duti]] utility allows us to set defa
 #+begin_src nix :noweb-ref homebrew-brews :noweb yes
 "duti"
 #+end_src
-
-*** Syncthing
-
-Navigate to [[http://localhost:8384/][Syncthing portal]] to configure your setup. As per [2022-05-05 Thu 12:08], the syncthing service in home-manager is only declarative to the extend of turning it on and providing extra CLI options to start the service with.
-
-Consult the [[https://docs.syncthing.net/intro/getting-started.html][Getting Started]] guide to learn how to set it up "imperatively" (i.e.: setting up peers and generating their IDs and copying the needed information over to the other syncthing peers to establish connections) through the portal.
-
-**** Syncthing Daemon on Darwin
-
-#+begin_src nix :noweb-ref home-darwin
-services.syncthing = {
-  enable = true;
-};
-#+end_src
-
-***** DONE Issue: Syncthing not automatically started on macOS
-:LOGBOOK:
-- State "DONE"       from "TODO"       [2024-12-23 Mon 10:28] \\
-  Checking on <2024-12-21 Sat>, I noticed that syncthings is running on tokyo23 (ARM) so we're good here.
-:END:
-
-[2024-02-07 Wed] On macOS, the syncthing service isn't running which was confirmed by running:
-
-#+begin_src bash
-launchctl list org.nix-community.home.syncthing
-#+end_src
-
-where the output is
-
-#+begin_src text
-{
-	"LimitLoadToSessionType" = "Aqua";
-	"Label" = "org.nix-community.home.syncthing";
-	"OnDemand" = true;
-	"LastExitStatus" = 19968;
-	"Program" = "/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing";
-	"ProgramArguments" = (
-		"/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing";
-		"-no-browser";
-		"-no-restart";
-		"-logflags=0";
-	);
-};
-#+end_src
-
-which seems at odds with the nix definition for syncthing
-
-#+begin_src nix
-launchd.agents.syncthing = {
-  enable = true;
-  config = {
-    ProgramArguments = syncthingArgs;
-    KeepAlive = {
-      Crashed = true;
-      SuccessfulExit = false;
-    };
-    ProcessType = "Background";
-  };
-};
-#+end_src
-
-as =KeepAlive= is defined in the nix config, but missing in the observed launch output, furthermore =OnDemand= isn't mentioned at all in the nix config. 🤷🏿
-
-#+begin_quote
-[!NOTE]
-It seems that the [[https://github.com/nix-community/home-manager/blob/f99eace7c167b8a6a0871849493b1c613d0f1b80/modules/launchd/launchd.nix#L167][OnDemand]] option is a pre macOS 10.5 key which has been superceded by KeepAlive.
-#+end_quote
-
-Just to confirm, Syncthing really isn't running, I have checked the process list for a corresponding entry:
-
-#+begin_src bash
-ps aux | grep syncthing
-#+end_src
-
-Trying to start syncthing through
-
-#+begin_src bash
-launchctl start org.nix-community.home.syncthing
-#+end_src
-
-yields status 134 (SIGABRT) and 139 (SIGSEGV). Retrying with =sudo= fails with status 3.
-
-Attempts to kickstart with
-
-#+begin_src bash
-launchctl kickstart gui/501/org.nix-community.home.syncthing
-#+end_src
-
-also fail with =139: Service cannot presently execute= but of course I don't have any freaking logs.
-
-#+begin_quote
-😕 I just ran the =launchctl list= and =ps= commands on my personal MacBook and found that syncthing is running as a daemon there. Perhaps I need a system restart. I recall that starting/stopping logic with launchd is quite different in terms of UX to systemd and likely the start/stop commands just don't do the same thing.
-#+end_quote
-
-As a fallback, just start =syncthing= through a terminal with the temporary added benefit of having a log/trace of Syncthing's actions. This needs further exploration.
-
-A deeper dive, leads me through https://www.launchd.info/ which outlines where the different files for job definitions are stored. For me ~/Library/LaunchAgents/org.nix-community.home.syncthing.plist seems to match the definition in the home-manager codebase, unlike the output I was seeing from =launchctl list= earlier.
-
-#+begin_src xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>KeepAlive</key>
-	<dict>
-		<key>Crashed</key>
-		<true/>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>Label</key>
-	<string>org.nix-community.home.syncthing</string>
-	<key>ProcessType</key>
-	<string>Background</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing</string>
-		<string>-no-browser</string>
-		<string>-no-restart</string>
-		<string>-logflags=0</string>
-	</array>
-</dict>
-</plist>
-#+end_src
-
-Perhaps the new job definition has simply not been loaded, which would be a failing of the =darwin-rebuild switch= run we did earlier. So, for next time, I should remember to try the following:
-
-#+begin_src bash
-sudo launchctl load ~/Library/LaunchAgents/org.nix-community.home.syncthing.plist
-sudo launchctl enable gui/501/org.nix-community.home.syncthing
-#+end_src
-
-but for now, I just try a restart and see what happens. 🤞🏿
-
-**** COMMENT Syncthing Service on Linux
-
-#+begin_src nix :noweb-ref home-linux-services
-services.syncthing = {
-  enable = true;
-  tray = { enable = true; };
-};
-#+end_src
-
-**** TODO Set ignore file for Syncthing or move some sensitive stuff out of synced folders
-
-Especially for things link mail indices and Org-roam databases, I may need to do this.
-
-- https://docs.syncthing.net/users/ignoring.html
-- https://github.com/org-roam/org-roam/issues/977
-- https://github.com/org-roam/org-roam/issues/550
 
 ** COMMENT E-mail
 
@@ -7159,6 +7213,14 @@ if __name__ == "__main__":
     exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
   '';
 })
+#+end_src
+
+**** rigfit
+
+=rigfit= re-fits the calling seat's tmux window to its client: run =! rigfit= inside a seat that stays cramped after zooming it in herdr ([[https://linear.app/asabina/issue/VID-863][VID-863]]). It's temporary, until OpenRig stops pinning each seat's window to =window-size manual=. The script, its tests and its module live in [[file:openrig/rigfit/]]; this only imports the module.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./openrig/rigfit/default.nix
 #+end_src
 
 *** mise and rustup

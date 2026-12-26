@@ -1097,6 +1097,25 @@ class ScheduledFires(unittest.TestCase):
         path = self.transcript(fire_tail())
         self.assertTrue(worklog.fired_by_schedule(path, "/worklog  sync\n", self.NOW))
 
+    def test_a_fire_whose_prompt_was_logged_first_is_scheduled(self):
+        # 12-25 12:37 Berlin: Claude Code logged the fire's prompt record 108 ms
+        # after the fire record, before the hook read the transcript, so the
+        # newest user record was the fire's own prompt (turnOrigin "scheduled").
+        path = self.transcript(fire_tail() + [fire_prompt_record(at="2026-12-22T08:37:00.752Z")])
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_logged_scheduled_prompt_already_answered_is_not(self):
+        # Once the fire's turn has a reply, the next prompt is someone else's.
+        reply = json.dumps({"type": "assistant", "timestamp": "2026-12-22T08:37:01.500Z", "cwd": ADMIN, "message": {"content": []}})
+        path = self.transcript(fire_tail() + [fire_prompt_record(), reply])
+        soon = datetime(2026, 12, 22, 8, 37, 2, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", soon))
+
+    def test_a_stale_logged_scheduled_prompt_is_not(self):
+        path = self.transcript(fire_tail() + [fire_prompt_record()])
+        later = datetime(2026, 12, 22, 8, 37, 10, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", later))
+
     def test_no_transcript_is_not_a_fire(self):
         for path in ("", "/no/such/transcript.jsonl", None):
             with self.subTest(path):
@@ -1107,16 +1126,20 @@ class ScheduledFires(unittest.TestCase):
             Path(home, ".claude").mkdir()
             Path(project, ".worklog-project").write_text("admin\n")
             now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            reply = json.dumps({"type": "assistant", "timestamp": now, "cwd": ADMIN, "message": {"content": []}})
             fired = self.transcript(fire_tail(at=now))
-            typed = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now)])
-            for path in (fired, typed):
+            # The hook lost the race: the fire's prompt record is already logged.
+            raced = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now)])
+            # The fire's turn was answered; this prompt is the owner's.
+            typed = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now), reply])
+            for path in (fired, raced, typed):
                 stdin = json.dumps({"session_id": "s1", "transcript_path": path, "cwd": project,
                                     "hook_event_name": "UserPromptSubmit", "prompt": "/worklog sync"})
                 result = EntryPoint().run_hook("heartbeat", stdin, home)
                 self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
             with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
                 rows = conn.execute("SELECT origin FROM heartbeats ORDER BY rowid").fetchall()
-            self.assertEqual(rows, [("agent",), ("human",)])
+            self.assertEqual(rows, [("agent",), ("agent",), ("human",)])
 
 
 if __name__ == "__main__":
