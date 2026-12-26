@@ -98,6 +98,11 @@ def record_run(state: Path, job: str, lines: list[str]) -> None:
     write_file(latest, lines_text(lines), 0o600)
 
 
+def is_blocked(firewall_output: str) -> bool:
+    """socketfilterfw --getappblocked says the app's incoming connections are blocked."""
+    return "is blocked" in firewall_output and "not blocked" not in firewall_output
+
+
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
     """Run a command and capture its text output. A missing tool is exit 127."""
     try:

@@ -2187,6 +2187,11 @@ desk and tightening rules.
   LAN and IPv6 ports through without asking. With =false=, macOS asks once;
   answer *Deny* (VID-858: its media goes out through outbound connections, so
   nothing should break). =allowSigned= (Apple's own software) keeps its default.
+- *Skydive blocked at every switch.* Activation adds both Skydive copies to the
+  app firewall and blocks their incoming connections
+  (=security/skydive_block.py=), skipping a copy that's missing or already
+  blocked. A ChatGPT update between switches can undo it; the daily check
+  reports that, and the next switch blocks it again.
 - *Screen lock*: ask for the password immediately (delay 0) once the screen
   saver starts or the display sleeps. Recent macOS may ignore these
   =com.apple.screensaver= keys in favour of Lock Screen settings; the monthly
@@ -2197,8 +2202,9 @@ desk and tightening rules.
 
 **** Owner steps, after the switch
 
-1. *Skydive Deny.* When macOS asks whether Skydive may accept incoming
-   connections, answer *Deny*. If it doesn't ask, set it in System Settings →
+1. *Skydive Deny, only if needed.* The switch blocks Skydive itself. If
+   macOS still asks whether Skydive may accept incoming connections, answer
+   *Deny*; if the daily check reports it unblocked, set it in System Settings →
    Network → Firewall → Options. Test: a Skydive voice session still connects.
 2. *LuLu.* Open LuLu once, approve its system extension and network filter in
    System Settings, then pick passive mode (allow, don't create rules) in its
@@ -2262,7 +2268,7 @@ defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate"
 # Tangled from README.org
 # Scheduled, read-only security checks (VID-859). See "Security watch"; the
 # scripts, their tests and the mSCP build live in security/.
-{ pkgs, username, ... }:
+{ lib, pkgs, username, ... }:
 
 let
   mscp = pkgs.callPackage ./security/mscp.nix { };
@@ -2270,6 +2276,11 @@ let
   scripts = ./security;
   python = "${pkgs.python3}/bin/python3";
   home = "/Users/${username}";
+  # Both Skydive copies (VID-858): blocked at every switch, checked daily.
+  skydiveBins = [
+    "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
+    "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
+  ];
   logs = "${home}/Library/Logs/security-watch.log";
   # vulnxscan shells out to nix-store; the rest use absolute paths.
   path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -2290,7 +2301,17 @@ let
 in
 {
   launchd.user.agents.security-watch-daily =
-    userJob "daily.py" { Hour = 10; Minute = 0; } { };
+    userJob "daily.py" { Hour = 10; Minute = 0; } {
+      SKYDIVE_BINS = lib.concatStringsSep ":" skydiveBins;
+    };
+
+  # nix-darwin's firewall options have no per-app block, so activation blocks
+  # incoming connections for each Skydive copy that exists. Already blocked or
+  # missing copies are left alone, and nothing here can fail the switch.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    echo "blocking incoming connections for Skydive..." >&2
+    ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+  '';
 
   # Root, so the list includes every account's listeners (root daemons,
   # _github-runner), not just the owner's. Only lsof runs as root; the file it
