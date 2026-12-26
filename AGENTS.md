@@ -6,6 +6,15 @@ Before making any contributions, read and follow [`CONTRIBUTING.md`](CONTRIBUTIN
 
 This repo uses literate config — `README.org` is the system config. Editing it IS the system change, expressed declaratively and version-controlled. The user runs `darwin-rebuild switch` (or `make switch`) to apply, as part of their normal workflow.
 
+### Two owner rules for new work (VID-862)
+
+Details in [`CONTRIBUTING.md`](CONTRIBUTING.md) ("What belongs in README.org", "Scripts: Python with tests").
+
+1. **`README.org` holds system config only.** That means nix-darwin, launchd, pf and the firewall, and system defaults. Repo tooling (CI, the runner), per-user tools and app settings each get their own folder (`ci/`, `security/`, `local-hardening/`, …) with a `.nix` module, Python scripts and tests, imported from the flake. A launchd job or firewall rule stays system config, but the script it runs is a file in the concern's folder, never an inline body.
+2. **Scripts are Python 3 with unit tests.** Use the standard library where possible, keep the logic in pure functions behind a thin `main()`, and put `test_<name>.py` (unittest) beside the script. Nix points at the file or wraps it (`writers.writePython3Bin`); no inlined shell. Run the tests with `make test` (folders listed in `TEST_DIRS`); CI's `hook-tests` job runs the same target.
+
+Both rules apply to new or changed code. Don't rewrite existing shell or move existing sections unless the change is already touching them.
+
 ### Tangled files
 
 Some files in this repo are **tangled** (auto-generated) from `README.org`. These files are identified by a `# Tangled from README.org` comment on line 1 — this is a repo convention (see `CONTRIBUTING.md`).
@@ -234,9 +243,9 @@ Some operations have no MCP equivalent and still require `Bash`:
 The repo uses **three workflow files**:
 
 - `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches; otherwise it runs on `ubuntu-latest` with its steps skipped, so doc-only PRs never wait for a macOS runner (VID-723). `validate` is never skipped at the job level: GitHub shows a skipped job's name expression unevaluated, so the required name would never report
-  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for every push to a branch of this repo, and a same-repo PR takes its `validate` check from that push run on its head commit (VID-855; README.org "Self-hosted GitHub Actions runner"). `pull_request` runs never use the runner: fork PRs and every run while the variable is unset use GitHub-hosted `macos-latest`.
+  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for every push to a branch of this repo, and a same-repo PR takes its `validate` check from that push run on its head commit (VID-855; [`ci/github-runner/README.md`](ci/github-runner/README.md)). `pull_request` runs never use the runner: fork PRs and every run while the variable is unset use GitHub-hosted `macos-latest`.
   - Only one run per commit is named `validate`; the other run's job is renamed (`validate (local runner, on push)` or `validate (hosted, on the PR)`) and checks nothing on `ubuntu-latest`. Don't read the renamed job as the required check.
-  - The runner refuses every job that isn't a `push` to vidbina/dotfiles by `vidbina` (a pre-job hook), and it is blocked from loopback. Third-party PRs never run there. `LOCAL_RUNNER` stays off until the Touch ID approval (VID-855 stage 2) lands.
+  - The runner refuses every job that isn't a `push` to vidbina/dotfiles by `vidbina` (a pre-job hook), and it is blocked from loopback. Third-party PRs never run there. Every local job also needs the owner's Touch ID on the Mac: the hook only accepts a Secure Enclave signature from the key pinned in `ci/github-runner/approval-key.pem`. Agents never run `github-runner-approval-broker init`, never stop or replace the `github-runner-approval` LaunchAgent, and never change the pinned key; the key is the owner's. `LOCAL_RUNNER` stays off until the key is pinned and the file sandbox lands.
   - The runner only works while berlin26-m5pro is awake. When a PR's `validate` sits queued because the Mac is asleep or off, tell the owner. The fallback is the owner's kill switch, `gh variable delete LOCAL_RUNNER`, followed by a new push to the PR. Agents don't set or delete the variable.
   - A manual `gh workflow run` (workflow_dispatch) does **not** satisfy the required check, so don't use it for this.
 - `.github/workflows/agent-scripts.yml` — runs on `agents/**`, `.github/workflows/**` changes (path-filtered)

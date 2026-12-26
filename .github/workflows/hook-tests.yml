@@ -4,8 +4,10 @@ name: Hook Tests
 # Code hooks in claude/hooks (VID-799, VID-798) and the switch helpers in
 # scripts (VID-806), rigawake against a stub osascript (VID-842) and rigtidy against a
 # fake herdr (VID-841). Each script has a test_*.py beside it, so the runner's
-# own python3 is enough: no installs, done in seconds. Add a folder to TEST_DIRS
-# to cover it; a listed folder without tests is skipped.
+# own python3 is enough: no installs, done in seconds. The folder list is
+# TEST_DIRS in the Makefile (from README.org), and this job runs `make test`,
+# so the local command and CI run the same tests (VID-862). A listed folder
+# without tests is skipped.
 #
 # No paths filter: the job runs on every PR and push to main, so it always
 # reports and can be made a required status check without leaving PRs stuck.
@@ -22,21 +24,8 @@ concurrency:
 jobs:
   hook-tests:
     runs-on: ubuntu-latest
-    env:
-      TEST_DIRS: claude/hooks scripts openrig/rigawake openrig/rigtidy
     steps:
       - uses: actions/checkout@v4
 
       - name: Run tests
-        run: |
-          status=0
-          for dir in $TEST_DIRS; do
-            if ! ls "$dir"/test_*.py >/dev/null 2>&1; then
-              echo "No tests in $dir; skipped."
-              continue
-            fi
-            echo "::group::$dir"
-            python3 -m unittest discover -s "$dir" -p 'test_*.py' -v || status=1
-            echo "::endgroup::"
-          done
-          exit "$status"
+        run: make test

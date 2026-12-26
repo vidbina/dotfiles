@@ -12,12 +12,12 @@
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
-      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
-      # Actions runner" below.
-      ./github-runner.nix
+      # CI runner for vidbina/dotfiles (VID-855), see
+      # ci/github-runner/README.md.
+      ./ci/github-runner
       # Keeps other local accounts away from OpenRig and Codex (VID-857), see
-      # "Local account hardening" below.
-      ./local-hardening.nix
+      # local-hardening/README.md.
+      ./local-hardening
     ];
   }
   {

@@ -1,7 +1,6 @@
-# Tangled from README.org
 # Keeps other local accounts away from OpenRig and Codex (VID-857): pf on the
 # daemon port, Codex Computer Use off, the CUAService socket folder at 700,
-# and a watch on the SecurityAgent plugin folder.
+# and a watch on the SecurityAgent plugin folder. See README.md here.
 { config, pkgs, ... }:
 
 let
@@ -10,17 +9,14 @@ let
   pfAnchor = "com.apple/dotfiles-openrig";
   pfRulesFile = "/etc/pf.anchors/dotfiles-openrig";
 
-  # Store copies: root-owned and read-only.
-  lockCuaserviceDir = pkgs.writeScript "lock-cuaservice-dir.sh"
-    (builtins.readFile ./local-hardening/lock-cuaservice-dir.sh);
-  watchSecurityPlugins = pkgs.writeScript "watch-security-plugins.sh"
-    (builtins.readFile ./local-hardening/watch-security-plugins.sh);
+  # python3 by its store path (-I: no PYTHON* variables, no script dir or cwd
+  # on sys.path), running a store copy of the script: root-owned, read-only.
+  python = "${pkgs.python3}/bin/python3";
 in
 {
   # Only the owner connects to the OpenRig daemon on loopback. The main
   # /etc/pf.conf evaluates every anchor under com.apple/*.
-  environment.etc."pf.anchors/dotfiles-openrig".text =
-    builtins.readFile ./local-hardening/pf-openrig.conf;
+  environment.etc."pf.anchors/dotfiles-openrig".source = ./pf-openrig.conf;
 
   launchd.daemons.pf-dotfiles-openrig = {
     script = ''
@@ -48,16 +44,20 @@ in
   # chmod 700 on the CUAService folder at login and whenever /private/tmp or
   # the folder changes. Never connects to the socket.
   launchd.user.agents.lock-cuaservice-dir.serviceConfig = {
-    ProgramArguments = [ "${lockCuaserviceDir}" ];
+    ProgramArguments = [ python "-I" "${./lock_cuaservice_dir.py}" ];
     RunAtLoad = true;
     WatchPaths = [ "/private/tmp" "/private/tmp/com.openai.sky.CUAService" ];
   };
 
   # One queue row to operator-agent@kernel per new SecurityAgent plugin.
   launchd.user.agents.watch-security-plugins.serviceConfig = {
-    ProgramArguments = [ "${watchSecurityPlugins}" ];
+    ProgramArguments = [
+      python
+      "-I"
+      "${./watch_security_plugins.py}"
+      "--rig=/etc/profiles/per-user/${owner}/bin/rig"
+    ];
     RunAtLoad = true;
     WatchPaths = [ "/Library/Security/SecurityAgentPlugins" ];
-    EnvironmentVariables.RIG = "/etc/profiles/per-user/${owner}/bin/rig";
   };
 }
