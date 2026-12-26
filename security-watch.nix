@@ -1,7 +1,7 @@
 # Tangled from README.org
 # Scheduled, read-only security checks (VID-859). See "Security watch"; the
 # scripts, their tests and the mSCP build live in security/.
-{ pkgs, username, ... }:
+{ lib, pkgs, username, ... }:
 
 let
   mscp = pkgs.callPackage ./security/mscp.nix { };
@@ -9,6 +9,11 @@ let
   scripts = ./security;
   python = "${pkgs.python3}/bin/python3";
   home = "/Users/${username}";
+  # Both Skydive copies (VID-858): blocked at every switch, checked daily.
+  skydiveBins = [
+    "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
+    "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
+  ];
   logs = "${home}/Library/Logs/security-watch.log";
   # vulnxscan shells out to nix-store; the rest use absolute paths.
   path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -29,7 +34,17 @@ let
 in
 {
   launchd.user.agents.security-watch-daily =
-    userJob "daily.py" { Hour = 10; Minute = 0; } { };
+    userJob "daily.py" { Hour = 10; Minute = 0; } {
+      SKYDIVE_BINS = lib.concatStringsSep ":" skydiveBins;
+    };
+
+  # nix-darwin's firewall options have no per-app block, so activation blocks
+  # incoming connections for each Skydive copy that exists. Already blocked or
+  # missing copies are left alone, and nothing here can fail the switch.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    echo "blocking incoming connections for Skydive..." >&2
+    ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+  '';
 
   # Root, so the list includes every account's listeners (root daemons,
   # _github-runner), not just the owner's. Only lsof runs as root; the file it

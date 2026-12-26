@@ -39,7 +39,7 @@ def firewall_check(binary: str, exists: bool, firewall_output: str) -> str:
     """The app firewall still blocks incoming connections for one Skydive copy."""
     if not exists:
         return f"check firewall-skydive {binary}: n/a (absent)"
-    if "is blocked" in firewall_output and "not blocked" not in firewall_output:
+    if common.is_blocked(firewall_output):
         return f"check firewall-skydive {binary}: ok"
     return f"check firewall-skydive {binary}: FAIL (incoming not blocked)"
 
