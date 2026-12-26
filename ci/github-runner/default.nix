@@ -1,46 +1,45 @@
-# Tangled from README.org
 # Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
-# Runs validate for pushes to this repo while the repo variable LOCAL_RUNNER is
-# "on"; pull_request runs stay on hosted macOS. Only the owner's own pushes get
-# past the pre-job hook, every job needs the owner's Touch ID on the Mac, and a
-# pf rule keeps jobs off loopback. Fork-PR approval for all outside
-# contributors is a precondition (README.org, "Owner steps").
+# See README.md in this folder. Runs validate for pushes to this repo while
+# the repo variable LOCAL_RUNNER is "on"; pull_request runs stay on hosted
+# macOS. Only the owner's own pushes get past the pre-job hook, every job
+# needs the owner's Touch ID on the Mac, the runner runs inside a file
+# sandbox, and a pf rule keeps jobs off loopback. Fork-PR approval for all
+# outside contributors is a precondition (README.md, "Owner steps").
 { config, pkgs, lib, username, ... }:
 
 let
   # The file sandbox around the runner service, and the jobs' own temp dir.
-  sandboxProfile = ./github-runner/sandbox.sb;
+  sandboxProfile = ./sandbox.sb;
   runnerTmp = "/private/var/lib/github-runners/tmp";
   runnerService = "github-runner-dotfiles";
 
-  approvalBroker = pkgs.callPackage ./github-runner/approval-broker.nix { };
+  approvalBroker = pkgs.callPackage ./approval-broker.nix { };
   approvalDir = "/private/var/lib/github-runner-approval";
   approvalSocket = "${approvalDir}/broker.sock";
 
   # The owner's public key, pinned here so that changing it takes a merged PR
   # and a switch. Until the file exists, the hook refuses every job.
-  approvalKeyFile = ./github-runner/approval-key.pem;
+  approvalKeyFile = ./approval-key.pem;
   approvalKey =
     if builtins.pathExists approvalKeyFile then "${approvalKeyFile}" else "";
 
-  # Store copies: root-owned and read-only, so a job can't edit them. The
-  # runner only runs hook files whose names end in .sh. The pre-job wrapper
-  # fixes the approval tooling and the wait, so a job can't redirect them.
-  jobStartedScript = pkgs.writeText "github-runner-job-started-body.sh"
-    (builtins.readFile ./github-runner/job-started.sh);
-  jobStarted = pkgs.writeScript "github-runner-job-started.sh" ''
-    #!${pkgs.bash}/bin/bash
-    export APPROVAL_CLIENT=${lib.getExe approvalBroker}
-    export APPROVAL_SOCKET=${approvalSocket}
-    export APPROVAL_PUBKEY=${lib.escapeShellArg approvalKey}
-    export APPROVAL_WAIT=300
-    export OPENSSL=${pkgs.openssl}/bin/openssl
-    export TIMEOUT=${pkgs.coreutils}/bin/timeout
-    export JQ=${pkgs.jq}/bin/jq
-    exec ${pkgs.bash}/bin/bash -e ${jobStartedScript}
+  # The runner only runs hook files whose names end in .sh, and runs them
+  # with bash. Each wrapper is one line that calls python3 by its store path
+  # (-I: no PYTHON* variables, no script dir or cwd on sys.path), so a job
+  # can't shadow the interpreter or the module. The approval settings are
+  # arguments fixed here, so a job can't redirect them. Store copies are
+  # root-owned and read-only, so a job can't edit them either.
+  python = "${pkgs.python3}/bin/python3";
+  hook = name: script: args: pkgs.writeScript "github-runner-${name}.sh" ''
+    exec ${python} -I ${script} ${lib.escapeShellArgs args}
   '';
-  jobCompleted = pkgs.writeScript "github-runner-job-completed.sh"
-    (builtins.readFile ./github-runner/job-completed.sh);
+  jobStarted = hook "job-started" ./job_started.py [
+    "--socket=${approvalSocket}"
+    "--pubkey=${approvalKey}"
+    "--openssl=${pkgs.openssl}/bin/openssl"
+    "--wait=300"
+  ];
+  jobCompleted = hook "job-completed" ./job_completed.py [ ];
 
   pfAnchor = "com.apple/dotfiles-github-runner";
   pfRulesFile = "/etc/pf.anchors/dotfiles-github-runner";
@@ -60,9 +59,9 @@ in
     user = null;
     group = null;
 
-    # The pre-job hook refuses everything but the owner's pushes; a non-zero
-    # exit stops the job before any step runs. The post-job hook empties the
-    # job's workspace and temp directory.
+    # The pre-job hook refuses everything but the owner's pushes and then
+    # waits for Touch ID; a non-zero exit stops the job before any step runs.
+    # The post-job hook empties the job's workspace and temp directories.
     extraEnvironment = {
       ACTIONS_RUNNER_HOOK_JOB_STARTED = "${jobStarted}";
       ACTIONS_RUNNER_HOOK_JOB_COMPLETED = "${jobCompleted}";

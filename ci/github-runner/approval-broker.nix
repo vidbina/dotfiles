@@ -1,5 +1,6 @@
-# Tangled from README.org
-# The Touch ID approval broker for the self-hosted runner (VID-855).
+# The Touch ID approval broker for the self-hosted runner (VID-855). Kept in
+# its own file so the owner can build it before the switch to create the key
+# (README.md, owner steps).
 { stdenv, swift }:
 
 stdenv.mkDerivation {

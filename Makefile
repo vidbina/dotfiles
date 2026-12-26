@@ -51,22 +51,31 @@ validate:
 	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
 	@echo "✅ Validation complete"
 
+# Unit tests for the repo's Python scripts (VID-862). Each folder keeps its
+# scripts with a test_*.py beside them; add a new folder here and CI's
+# hook-tests job, which runs this target, picks it up. Standard-library
+# unittest only, so a plain python3 is enough: no nix shell, no installs.
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy ci/github-runner
+
+.PHONY: test
+test:
+	@status=0; \
+	for dir in $(TEST_DIRS); do \
+		if ! ls "$$dir"/test_*.py >/dev/null 2>&1; then \
+			echo "No tests in $$dir; skipped."; \
+			continue; \
+		fi; \
+		echo "🧪 $$dir"; \
+		python3 -m unittest discover -s "$$dir" -p 'test_*.py' -v || status=1; \
+	done; \
+	exit $$status
+
 # Verify literate config integrity: tangle org sources, confirm parity
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
 .PHONY: check-config
-check-config: tangle verify-parity test-runner-guard validate
+check-config: tangle verify-parity validate
 	@echo "✅ All checks passed"
-
-# Red-case tests for the self-hosted runner (VID-855): the pre-job guard with
-# faked job environments, and the file sandbox with stand-in paths (macOS
-# only). No live run.
-.PHONY: test-runner-guard
-test-runner-guard:
-	@echo "🛡️  Testing the runner guard..."
-	@bash github-runner/test-job-started.sh
-	@echo "🛡️  Testing the runner sandbox..."
-	@bash github-runner/test-sandbox.sh
 
 # Build nix-darwin configuration (thorough but slower)
 # Actually builds packages - catches compilation errors that validate misses
@@ -136,6 +145,7 @@ help:
 	@echo "  make verify-parity     - Verify tangled outputs match committed files"
 	@echo "  make validate          - Validate Nix configuration without building"
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
+	@echo "  make test              - Run the unit tests of the repo's Python scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"

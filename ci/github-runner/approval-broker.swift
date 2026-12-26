@@ -1,5 +1,7 @@
-// Tangled from README.org
 // Touch ID approval broker for the self-hosted runner (VID-855).
+//
+// Stays Swift: the Secure Enclave key and the LocalAuthentication prompt need
+// CryptoKit and LocalAuthentication, which Python can't reach without pyobjc.
 //
 // Runs as the owner in their login (Aqua) session, as a LaunchAgent. The
 // runner's pre-job hook sends it the job's facts; it shows them in a Touch ID
@@ -11,7 +13,10 @@
 //   github-runner-approval-broker init             create the key, print its public key
 //   github-runner-approval-broker pubkey           print the public key again
 //   github-runner-approval-broker serve <socket>   the LaunchAgent: answer the hook
-//   github-runner-approval-broker request <socket> the hook's client: stdin in, reply out
+//   github-runner-approval-broker request <socket> a manual client: stdin in, reply out
+//
+// The pre-job hook (job_started.py) speaks the same protocol itself: send the
+// message, shut down the write side, read the reply up to EOF.
 import CryptoKit
 import Foundation
 import LocalAuthentication

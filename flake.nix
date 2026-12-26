@@ -83,8 +83,9 @@
       {
         checks.pre-commit-check = pre-commit-check;
         devShells.default = pkgs.mkShell {
-          # jq and openssl: github-runner/test-job-started.sh (VID-855)
-          packages = [ pkgs.emacs pkgs.gitleaks pkgs.cargo pkgs.rustc pkgs.python3 pkgs.uv pkgs.jq pkgs.openssl ];
+          # openssl: ci/github-runner/test_job_started.py signs and verifies
+          # with a software P-256 key (VID-855)
+          packages = [ pkgs.emacs pkgs.gitleaks pkgs.cargo pkgs.rustc pkgs.python3 pkgs.uv pkgs.openssl ];
           inherit (pre-commit-check) shellHook;
           buildInputs = pre-commit-check.enabledPackages;
         };

@@ -1,4 +1,3 @@
-;; Tangled from README.org
 ;; sandbox-exec profile for the self-hosted runner (VID-855, VID-857). It
 ;; wraps the runner service, so every hook and job inherits it. Parameters:
 ;;   HOME_ROOT  /Users
