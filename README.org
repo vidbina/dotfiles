@@ -3570,6 +3570,19 @@ ghidra-bin
 graphviz
 #+end_src
 
+**** Vectorising: potrace and vtracer
+
+The Unistory illustrator seats (VID-865) sketch with image generation, then
+turn the sketches into vectors. [[https://potrace.sourceforge.net/][potrace]] traces
+a monochrome bitmap into smooth curves (SVG, PDF, EPS), which suits line art.
+[[https://github.com/visioncortex/vtracer][vtracer]] traces colour raster images
+into layered SVG.
+
+#+begin_src nix :noweb-ref nix-darwin-packages-common
+potrace
+vtracer
+#+end_src
+
 *** Shell
 
 **** Linters for shell scripts
