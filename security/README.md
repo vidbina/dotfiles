@@ -11,6 +11,7 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | `weekly.py` | owner agent `security-watch-weekly`, Mondays 11:00 | `brew vulns`, `vulnxscan`, `osv-scanner`; a row for new high/critical findings |
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | KnockKnock export and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
+| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds each Skydive copy to the app firewall and blocks its incoming connections; skips a copy that's missing or already blocked, and never fails the switch |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |

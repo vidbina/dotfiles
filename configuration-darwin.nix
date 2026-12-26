@@ -185,7 +185,9 @@ with lib;
       };
     };
 
-    # Screen lock (VID-859): ask for the password immediately.
+    # Screen lock (VID-859): ask for the password immediately. This macOS ignores
+    # these keys (owner step 3 sets it); kept so the intent is on record and older
+    # macOS that still reads them gets it.
     defaults.screensaver = {
       askForPassword = true;
       askForPasswordDelay = 0;
