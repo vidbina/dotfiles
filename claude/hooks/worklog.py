@@ -201,8 +201,11 @@ def fired_by_schedule(transcript_path: Optional[str], prompt: str, now: datetime
 
     That is: the transcript's newest user or fire record is a fire not yet
     followed by its prompt, for this prompt and within FIRE_WINDOW of now (or
-    for any prompt within FIRE_FRESH). Any doubt (no transcript, unreadable,
-    no fire) answers False, so the prompt's own text decides.
+    for any prompt within FIRE_FRESH). Claude Code sometimes logs the fire's
+    prompt (turnOrigin "scheduled") before the hook reads the transcript; that
+    record counts as the fire too while it is within FIRE_FRESH of now and
+    nothing has answered it yet. Any doubt (no transcript, unreadable, no
+    fire) answers False, so the prompt's own text decides.
     """
     if not transcript_path:
         return False
@@ -210,8 +213,9 @@ def fired_by_schedule(transcript_path: Optional[str], prompt: str, now: datetime
         lines = _transcript_tail(transcript_path)
     except OSError:
         return False
+    answered = False
     for line in reversed(lines):
-        if '"user"' not in line and FIRE_SUBTYPE not in line:
+        if '"user"' not in line and '"assistant"' not in line and FIRE_SUBTYPE not in line:
             continue
         try:
             record = json.loads(line)
@@ -219,7 +223,17 @@ def fired_by_schedule(transcript_path: Optional[str], prompt: str, now: datetime
             continue
         if not isinstance(record, dict):
             continue
+        if record.get("type") == "assistant":
+            answered = True
+            continue
         if record.get("type") == "user":
+            # The fire's own prompt, logged before the hook ran: still the fire.
+            if record.get("turnOrigin") == "scheduled" and not answered:
+                try:
+                    logged = datetime.fromisoformat(str(record.get("timestamp")).replace("Z", "+00:00"))
+                    return abs(now - logged) <= FIRE_FRESH
+                except (TypeError, ValueError):
+                    return False
             return False  # the last fire already has its prompt, or there is none
         if record.get("type") != "system" or record.get("subtype") != FIRE_SUBTYPE:
             continue

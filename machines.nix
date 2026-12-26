@@ -15,6 +15,8 @@
       # CI runner for vidbina/dotfiles (VID-855), see
       # ci/github-runner/README.md.
       ./ci/github-runner
+      # Scheduled security checks (VID-859), see "Security watch" below.
+      ./security-watch.nix
     ];
   }
   {

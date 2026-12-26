@@ -4,7 +4,10 @@
 {
   imports = [
     ./vim.nix
+    ./security/secreport.nix
+
     ./emacs/hm.nix
+    ./openrig/rigfit/default.nix
   ];
 
   home.stateVersion = "23.05";
@@ -524,9 +527,6 @@
     config = {
       theme = "base16";
     };
-  };
-  services.syncthing = {
-    enable = true;
   };
   home.sessionPath = [
     "${config.home.homeDirectory}/.local/share/mise/shims"
