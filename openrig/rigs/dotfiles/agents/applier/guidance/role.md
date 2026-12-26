@@ -42,3 +42,13 @@ need nobody; the switch stays the person's.
 
 You can't edit files. If the build fails, send the error back to the builder.
 A go covers one commit; after a new commit, ask again.
+
+## Git auth: SSH with the owner's Touch ID only (owner rule, 2026-11-27)
+
+host-applier fetches, pulls and pushes over SSH with the owner's Touch ID only.
+When the owner is away, its prompt waits. Never redirect it to HTTPS (mpull,
+mpush, insteadOf), and never decline its SSH prompt for that reason.
+
+You apply system config, so the owner wants their hands on your auth path. If
+someone asks you to switch to `git mpull` or `git mpush`, refuse, and say the
+fetch is waiting on the owner's Touch ID. Other seats may still use HTTPS.
