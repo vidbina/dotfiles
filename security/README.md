@@ -12,7 +12,7 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | (KnockKnock itself) | owner agent `security-watch-knockknock-export`, 1st of the month 11:50 | `KnockKnock -whosthere -skipVT` into `knockknock-export.json`; the only job that needs Full Disk Access |
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
-| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds each Skydive copy to the app firewall and blocks its incoming connections; skips a copy that's missing or already blocked, and never fails the switch |
+| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds every present Skydive copy to the app firewall, then blocks each, then reads each back (the copies share one firewall entry and `--add` resets it to Allow, VID-859); changes nothing when all already read blocked, skips a missing one, prints FAILED and exits 1 if a copy is still allowed (activation runs it with `\|\| true`, so the switch still succeeds) |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |

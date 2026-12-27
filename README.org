@@ -2225,11 +2225,15 @@ desk and tightening rules.
   LAN and IPv6 ports through without asking. With =false=, macOS asks once;
   answer *Deny* (VID-858: its media goes out through outbound connections, so
   nothing should break). =allowSigned= (Apple's own software) keeps its default.
-- *Skydive blocked at every switch.* Activation adds both Skydive copies to the
-  app firewall and blocks their incoming connections
-  (=security/skydive_block.py=), skipping a copy that's missing or already
-  blocked. A ChatGPT update between switches can undo it; the daily check
-  reports that, and the next switch blocks it again.
+- *Skydive blocked at every switch.* Activation blocks incoming connections
+  for both Skydive copies (=security/skydive_block.py=). The firewall keeps
+  the two as one entry, since they share a code signature, and adding a copy
+  resets that entry to Allow (VID-859). So it adds every present copy first,
+  then blocks each, then reads each back; it changes nothing when every copy
+  already reads blocked, and skips a missing one. A copy still allowed prints
+  =FAILED= in the switch output; the switch itself still succeeds. A ChatGPT
+  update between switches can undo the block; the daily check reports that,
+  and the next switch blocks it again.
 - *Screen lock*: ask for the password immediately once the screen saver
   starts or the display sleeps. This macOS ignores the
   =com.apple.screensaver= keys below: they are written, but
