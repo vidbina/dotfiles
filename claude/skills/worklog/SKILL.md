@@ -153,14 +153,18 @@ CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);
 
 ### UserPromptSubmit hook (collect mode)
 
-`settings.json` runs `python3 <dotfiles>/claude/hooks/worklog.py heartbeat`, which reads the hook's JSON payload from stdin and appends one row with the time, project, folder (`cwd`), the folder's branch (`git branch --show-current`) and the prompt's `origin`.
+`settings.json` runs `python3 <dotfiles>/claude/hooks/worklog.py heartbeat`, which reads the hook's JSON payload from stdin and appends one row with the time, project, folder (`cwd`), the folder's branch (`git branch --show-current`) and the prompt's `origin`. Since VID-832 the row also stores:
+
+- the payload's `session_id`, `transcript_path` and `prompt_id`;
+- `origin_set`, which says who set `origin`: `hook`, or `backfill` for `worklog.py backfill`;
+- the OpenRig `seat`, from `OPENRIG_SESSION_NAME`, or `""` outside a rig.
 
 **Prompts nobody typed are recorded as `origin = 'agent'`.** The hook fires on every prompt a session receives. These count as agents':
 - Claude Code's background-task notifications (`<task-notification>…`);
 - OpenRig deliveries: peer messages and queue wakes (a `From: seat@rig` / `To: seat@rig` envelope), the daemon's own notices (`From: daemon@kernel`), watchdog or scheduler nudges and digests (`[OpenRig …`), seat identity context (`OpenRig-generated identity context …`), bare queue wakes (`Queue handoff: qitem-…`) and restore notices (`N held messages were kept for this seat…`). OpenRig types most of these as a paste, so the hook also accepts them inside a leading `<pasted_content>` wrapper, optionally after `Recovered queue notification:` or `Urgent (marked by …):` lines (VID-828);
 - scheduled-task fires (`/loop`, CronCreate, ScheduleWakeup), such as time-tracker's `/loop 3h /worklog sync`. The payload looks just like a typed prompt, so the hook reads the end of the session transcript (`transcript_path`) instead: Claude Code logs a `scheduled_task_fire` system record before it runs the hook, so if the newest user or fire record there is a fire for this prompt (within 30 minutes, or for any prompt within 5 seconds), the prompt is the fire's (VID-828). A `/worklog sync` the owner types by hand comes after the fire's own prompt record, so it stays `human`.
 
-Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them. The prompt text itself is never stored.
+Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them, and slash commands typed by hand. The prompt text itself is never stored.
 
 `claude/hooks/test_worklog.py` covers the hook; CI runs it in the `hook-tests` job.
 
