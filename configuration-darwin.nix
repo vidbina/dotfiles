@@ -346,6 +346,30 @@ with lib;
   ];
 
   environment.pathsToLink = [ "/share/myspell" "/share/hunspell" "/share/openrig" ];
+  launchd.user.agents.rigawake-auto = {
+    serviceConfig = {
+      ProgramArguments = [
+        "/etc/profiles/per-user/${username}/bin/rigawake"
+        "auto"
+      ];
+      # rig lives in the user profile; osascript and pmset in /usr/bin.
+      EnvironmentVariables = {
+        PATH = lib.concatStringsSep ":" [
+          "/etc/profiles/per-user/${username}/bin"
+          "/run/current-system/sw/bin"
+          "/usr/bin"
+          "/bin"
+          "/usr/sbin"
+          "/sbin"
+        ];
+      };
+      StartInterval = 300;
+      RunAtLoad = true;
+      ProcessType = "Background";
+      StandardOutPath = "/Users/${username}/Library/Logs/rigawake-auto.log";
+      StandardErrorPath = "/Users/${username}/Library/Logs/rigawake-auto.log";
+    };
+  };
   launchd.user.agents.ollama = {
     serviceConfig = {
       ProgramArguments = [

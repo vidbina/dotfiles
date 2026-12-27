@@ -449,9 +449,18 @@ in
         fi
       '';
     })
-    (writeShellApplication {
+    (let
+      # rigawake auto (below): python3 by its store path, -I so no PYTHON*
+      # variable, script folder or working directory changes what it imports.
+      rigawake-auto = writeShellApplication {
+        name = "rigawake-auto";
+        text = ''
+          exec ${python3}/bin/python3 -I ${./openrig/rigawake/rigawake_auto.py} "$@"
+        '';
+      };
+    in writeShellApplication {
       name = "rigawake";
-      runtimeInputs = [ jq coreutils ];
+      runtimeInputs = [ jq coreutils rigawake-auto ];
       text = builtins.readFile ./openrig/rigawake/rigawake.sh;
     })
     (writeShellApplication {
