@@ -63,7 +63,7 @@ The project code must be a single non-whitespace token before the colon — no s
 - `dotfiles: devenv upgrade`
 - `ivos: junction tooling`
 - `yo: frame routing`
-- `pb: techdd report`
+- `acme: audit report`
 - `flashy: ci pipeline`
 
 ### Project detection
@@ -79,7 +79,7 @@ For repos under an org folder (e.g. `Code/asabina-de/yo-convo-bot`), the first s
 | `ivos-trades` | ivos |
 | `flashy-flutter-app` | flashy |
 | `dotfiles` | dotfiles |
-| `philipps-byrne` | pb |
+| `acme-portal` | acme |
 
 **Fallback:** If the directory doesn't match any known pattern, use the full directory basename lowercased as the project code.
 
@@ -222,8 +222,8 @@ python3 ~/Code/vidbina/dotfiles/claude/hooks/worklog.py plan
      "needs_review": false, "heartbeats": 3, "agent_absorbed": 0, "sources": {"claude-code": 3},
      "first_ts": "2026-12-21T15:41:00", "last_ts": "2026-12-21T15:49:00"}
   ],
-  "skipped": {"pb": {"no_folder": 4}},
-  "latest_ts": {"dotfiles": "2026-12-21T15:14:00", "pb": "2026-12-21T16:02:11"}
+  "skipped": {"acme": {"no_folder": 4}},
+  "latest_ts": {"dotfiles": "2026-12-21T15:14:00", "acme": "2026-12-21T16:02:11"}
 }
 ```
 
@@ -358,7 +358,7 @@ After processing all projects, print a summary. When heartbeats come from multip
 Synced {N} projects:
   dotfiles: 1 entry extended (07:30–08:20) [claude-code: 8, opencode: 4]; agents: 2 new entries
   yo: 1 new entry (09:10–10:40) [opencode: 6]
-  pb: 12 heartbeats skipped (no folder); 3 blocks held for review
+  acme: 12 heartbeats skipped (no folder); 3 blocks held for review
   kb: nothing to sync
 
 Next sync: run `/worklog sync` again or set up `/loop 31m /worklog sync`
