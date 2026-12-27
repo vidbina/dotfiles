@@ -154,7 +154,7 @@ Linked worktrees live **inside the main checkout**, under its gitignored `.workt
 ```
 dotfiles/                    ← main checkout, always on main; sessions start here
 dotfiles/.worktrees/<name>/  ← branch work, created or switched to as needed
-dotfiles/.worktrees/applier/ ← host-applier's build worktree (branch `applier`); nobody else uses it
+dotfiles/.worktrees/applier/ ← host-applier's build worktree (detached at the pinned commit); nobody else uses it
 ```
 
 **Why inside, not beside:** a session started in `dotfiles/` can `cd` into `.worktrees/<name>` and the change of folder holds, because it stays inside the session's own folder. Plain `git` then matches the allow rules (no `git -C`), and direnv loads the repo's `.envrc`. Sibling folders like `../dotfiles--a` are outside the session, so `cd` resets and every git call needs `-C`.

@@ -216,11 +216,11 @@ link-dotfiles:
 	echo "🔗 $$HOME/.dotfiles -> $$checkout"
 
 # host-applier's own worktree, .worktrees/applier in the main checkout
-# (VID-872). It has its own `applier` branch, made from origin/main, because
-# main is checked out in the main checkout and git won't check one branch out
-# twice; `git mpull --ff-only origin main` keeps it current. Leaves an existing
-# worktree alone. Building and switching from it still links ~/.dotfiles to the
-# main checkout (link-dotfiles above).
+# (VID-872). It is detached (no branch): the applier checks out each pinned
+# commit with `git switch --detach <sha>`, so there is no branch to drift.
+# Starts at origin/main. Leaves an existing worktree alone. Building and
+# switching from it still links ~/.dotfiles to the main checkout
+# (link-dotfiles above).
 .PHONY: applier-worktree
 applier-worktree:
 	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir) || exit 1; \
@@ -228,8 +228,8 @@ applier-worktree:
 	if [ -e "$$main/.worktrees/applier" ]; then \
 	  echo "✅ $$main/.worktrees/applier exists; left as is"; \
 	else \
-	  git -C "$$main" worktree add -b applier "$$main/.worktrees/applier" origin/main || exit 1; \
-	  echo "🌱 $$main/.worktrees/applier on branch applier, at origin/main"; \
+	  git -C "$$main" worktree add --detach "$$main/.worktrees/applier" origin/main || exit 1; \
+	  echo "🌱 $$main/.worktrees/applier detached at origin/main"; \
 	fi
 
 # Deploy nix-darwin configuration (builds and activates)
