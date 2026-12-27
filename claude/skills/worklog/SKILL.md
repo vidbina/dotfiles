@@ -64,7 +64,7 @@ The project code must be a single non-whitespace token before the colon — no s
 - `ivos: junction tooling`
 - `yo: frame routing`
 - `acme: audit report`
-- `flashy: ci pipeline`
+- `widget: ci pipeline`
 
 ### Project detection
 
@@ -77,7 +77,7 @@ For repos under an org folder (e.g. `Code/asabina-de/yo-convo-bot`), the first s
 | `kb` | kb |
 | `yo-convo-bot` | yo |
 | `ivos-trades` | ivos |
-| `flashy-flutter-app` | flashy |
+| `widget-flutter-app` | widget |
 | `dotfiles` | dotfiles |
 | `acme-portal` | acme |
 
