@@ -55,14 +55,17 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security
+# A listed folder without tests fails the run, so a stale entry can't hide
+# (VID-874). "Where tests run" in README.org maps every script to its tests.
+TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security
 
 .PHONY: test
 test:
 	@status=0; \
 	for dir in $(TEST_DIRS); do \
 		if ! ls "$$dir"/test_*.py >/dev/null 2>&1; then \
-			echo "No tests in $$dir; skipped."; \
+			echo "❌ $$dir is in TEST_DIRS but has no test_*.py"; \
+			status=1; \
 			continue; \
 		fi; \
 		echo "🧪 $$dir"; \
