@@ -557,10 +557,13 @@ in
           wdiff = "diff --word-diff --word-diff-regex='\\w+'";
           glog = "!git log --graph --all --format='%C(auto)%h %s%d' --color=always \"$@\" | gref-dedup | less -RF #";
           ready = "!git checkout main && git pull --ff-only";
-          # Touch ID-free aliases for remote/agent sessions
+          # Touch ID-free aliases for remote/agent sessions. mpush and mpull go over
+          # HTTPS with the gh token alone: the empty credential.helper drops the
+          # inherited helpers (osxkeychain waits on a Keychain dialog nobody sees), and
+          # GIT_TERMINAL_PROMPT=0 makes a missing token fail fast instead of hanging.
           mcommit = "-c commit.gpgsign=false commit";
-          mpush = "!git -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
-          mpull = "!git -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
+          mpush = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
+          mpull = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
         };
         init = {
           defaultBranch = "main";
