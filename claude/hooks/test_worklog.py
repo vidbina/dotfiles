@@ -1063,7 +1063,7 @@ class BackfillByPromptId(unittest.TestCase):
 class FolderlessBackfill(unittest.TestCase):
     """VID-830 follow-on: rows without a folder get it back from the transcript."""
 
-    PROJECTS = {"/w/dotfiles": "dotfiles", "/w/dotfiles--b": "dotfiles", "/w/pb": "pb", "/w/other": "other"}
+    PROJECTS = {"/w/dotfiles": "dotfiles", "/w/dotfiles--b": "dotfiles", "/w/other-team": "other-team", "/w/other": "other"}
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1080,8 +1080,8 @@ class FolderlessBackfill(unittest.TestCase):
                     ("2026-12-21T07:20:00", "dotfiles", "agent", 0),  # agent stays agent, folder back
                     ("2026-12-21T07:30:00", "dotfiles", None, 0),  # two folders of the project: ambiguous
                     ("2026-12-21T07:40:00", "dotfiles", None, 0),  # only another project's prompt: unmatched
-                    ("2026-12-21T07:50:00", "pb", None, 0),  # typed reply and delivery together: ambiguous
-                    ("2026-12-21T08:00:00", "pb", None, 1),  # synced: not touched
+                    ("2026-12-21T07:50:00", "other-team", None, 0),  # typed reply and delivery together: ambiguous
+                    ("2026-12-21T08:00:00", "other-team", None, 1),  # synced: not touched
                 ],
             )
         session = tmp / "projects" / "-w"
@@ -1093,9 +1093,9 @@ class FolderlessBackfill(unittest.TestCase):
             user_record("2026-12-21T07:30:00", "/w/dotfiles", "a"),
             user_record("2026-12-21T07:30:01", "/w/dotfiles--b", "b"),
             user_record("2026-12-21T07:40:00", "/w/other", "hi"),
-            user_record("2026-12-21T07:50:00", "/w/pb", "y"),
-            queued_record("2026-12-21T07:50:01", "/w/pb", DELIVERY),
-            user_record("2026-12-21T08:00:00", "/w/pb", "x"),
+            user_record("2026-12-21T07:50:00", "/w/other-team", "y"),
+            queued_record("2026-12-21T07:50:01", "/w/other-team", DELIVERY),
+            user_record("2026-12-21T08:00:00", "/w/other-team", "x"),
         ]) + "\n")
         self.roots = [tmp / "projects"]
 
@@ -1116,7 +1116,7 @@ class FolderlessBackfill(unittest.TestCase):
             {k: v for k, v in report["per_project_day"]["dotfiles"]["2026-12-21"].items() if k.startswith("folderless")},
             {"folderless_human": 2, "folderless_agent": 1, "folderless_ambiguous": 1, "folderless_unmatched": 1},
         )
-        self.assertEqual(report["per_project_day"]["pb"]["2026-12-21"]["folderless_ambiguous"], 1)
+        self.assertEqual(report["per_project_day"]["other-team"]["2026-12-21"]["folderless_ambiguous"], 1)
 
     def test_write_fills_folder_and_origin_only_where_matched(self):
         backfill(self.db, self.roots, write=True, project_of=self.project_of)
@@ -1138,14 +1138,14 @@ class FolderlessBackfill(unittest.TestCase):
     def test_match_folder(self):
         index = worklog.project_index(
             transcript_prompts([
-                user_record("2026-12-21T07:00:00", "/w/pb", "y"),
-                user_record("2026-12-21T07:00:06", "/w/pb", DELIVERY),
+                user_record("2026-12-21T07:00:00", "/w/other-team", "y"),
+                user_record("2026-12-21T07:00:06", "/w/other-team", DELIVERY),
             ]),
             self.project_of,
         )
-        self.assertEqual(worklog.match_folder("2026-12-21T07:00:01", "pb", index), ("/w/pb", "human"))
-        self.assertEqual(worklog.match_folder("2026-12-21T07:00:05", "pb", index), ("/w/pb", "agent"))
-        self.assertEqual(worklog.match_folder("2026-12-21T07:00:03", "pb", index), (None, "unmatched"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:01", "other-team", index), ("/w/other-team", "human"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:05", "other-team", index), ("/w/other-team", "agent"))
+        self.assertEqual(worklog.match_folder("2026-12-21T07:00:03", "other-team", index), (None, "unmatched"))
         self.assertEqual(worklog.match_folder("2026-12-21T07:00:00", "dotfiles", index), (None, "unmatched"))
 
 
