@@ -104,11 +104,21 @@ def screen_lock_check(output: str) -> str:
 AUTO_UPDATE_KEYS = ("AutomaticCheckEnabled", "AutomaticDownload", "CriticalUpdateInstall", "ConfigDataInstall")
 
 
+def is_on(key: str, value) -> bool:
+    """softwareupdated's background scan rewrites the plist and can drop
+    AutomaticCheckEnabled while checking stays on (`softwareupdate --schedule`
+    says so), because on is the macOS default. So for that key only, absent
+    counts as on; an explicit 0 or false is still off."""
+    if key == "AutomaticCheckEnabled":
+        return value is None or (type(value) in (bool, int) and value == 1)
+    return value is True
+
+
 def auto_update_check(prefs: dict | None) -> str:
     """The SoftwareUpdate keys nix-darwin sets (VID-859) are all still on."""
     if prefs is None:
         return "check auto-update: FAIL (SoftwareUpdate preferences unreadable)"
-    off = [key for key in AUTO_UPDATE_KEYS if prefs.get(key) is not True]
+    off = [key for key in AUTO_UPDATE_KEYS if not is_on(key, prefs.get(key))]
     if off:
         return f"check auto-update: FAIL ({' '.join(off)} not on)"
     return "check auto-update: ok"
