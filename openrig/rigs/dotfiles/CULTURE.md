@@ -14,10 +14,11 @@ person says go.
 1. **builder** edits `README.org`, runs `make tangle` and `make verify-parity`,
    commits on a branch and opens the PR with `/pr`. It never switches the
    system.
-2. **applier** brings its checkout up to date (on the person's chat go, over
-   HTTPS, no Touch ID) and runs `darwin-rebuild build --flake .` for this
-   host. That builds `./result` without `sudo` and activates nothing.
-3. **inspector** compares `./result` with `/run/current-system`
+2. **applier** brings its own worktree, `.worktrees/applier`, up to date (on
+   the person's chat go, over HTTPS, no Touch ID) and runs
+   `darwin-rebuild build --flake .` there for this host. That builds
+   `.worktrees/applier/result` without `sudo` and activates nothing.
+3. **inspector** compares that `result` with `/run/current-system`
    (`nix store diff-closures`) and reports what a switch would add, remove or
    restart.
 4. The person reads that report and says go, or not.
