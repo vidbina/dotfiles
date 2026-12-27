@@ -1,0 +1,91 @@
+# Codex profile for desk-imagegen@press (VID-847).
+#
+# The image seat runs as the owner, so Codex loads the owner's
+# ~/.codex/config.toml with its MCP servers, plugins and web search. The rig
+# spec selects this file with `codex_config_profile: press-imagegen`, which
+# layers it on top. It keeps exactly one capability, Codex's built-in image
+# tool (image_gen), and turns off web search and every other path to the web,
+# the screen or owner data that the owner's Codex has.
+#
+# The image tool bills to the ChatGPT sign-in Codex already has on this Mac;
+# it doesn't need OPENAI_API_KEY. Gemini isn't wired here (VID-847: it waits
+# on the 1Password agent account and the vault item for the key).
+#
+# operator-agent@kernel copies this file to ~/.codex/press-imagegen.config.toml
+# after the PR merges and before `rig up`, backing up any file already there.
+# OpenRig refuses to launch the seat if the profile doesn't load.
+#
+# A new MCP server or plugin the owner adds to config.toml later is ON for this
+# seat until it is listed here too.
+
+# No web: the seat makes images from prompts other seats send it.
+web_search = "disabled"
+
+[features]
+# The one thing this seat is for. Codex saves each image under
+# $CODEX_HOME/generated_images/ (~/.codex/generated_images while this seat
+# shares the owner's Codex home); the seat copies the one it keeps into its
+# own folder.
+image_generation = true
+apps = false
+browser_use = false
+browser_use_external = false
+in_app_browser = false
+computer_use = false
+memories = false
+# No sub-agents or collaboration tools, as on the press editor (#179).
+# Codex's thread tools run in the TUI process, outside the sandbox, and can
+# reach every thread under ~/.codex, the owner's included.
+multi_agent = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[multi_agent_v2]
+disable_native_tools = true
+
+# Takes the codex_tui name so Codex's built-in thread server never starts. The
+# placeholder command never runs; a table without a transport fails to load.
+# This is only partial: the TUI may still offer list_threads and read_thread
+# through its own fallback, so the seat can still read every thread under
+# ~/.codex. Real isolation needs a separate CODEX_HOME for this seat, with its
+# own login (owner, at the Mac; open on VID-847).
+[mcp_servers.codex_tui]
+command = 'user-helper'
+enabled = false
+
+# MCP servers in the owner's config.toml, as listed in press-editor.config.toml.
+# Only servers that config.toml defines can be listed here: a table for a
+# server it lacks fails to load ("invalid transport"), and OpenRig then refuses
+# to launch the seat. Keep this list in step with the editor's.
+[mcp_servers.github]
+enabled = false
+
+[mcp_servers.posthog]
+enabled = false
+
+[mcp_servers.node_repl]
+enabled = false
+
+[mcp_servers.context7]
+enabled = false
+
+[mcp_servers.mobbin]
+enabled = false
+
+# Plugins that browse, reach the screen or owner data.
+[plugins."browser@openai-bundled"]
+enabled = false
+
+[plugins."computer-use@openai-bundled"]
+enabled = false
+
+[plugins."unified-computer-use@openai-bundled"]
+enabled = false
+
+[plugins."codex-app-tools@openai-bundled"]
+enabled = false
+
+[plugins."figma@claude-plugins-official"]
+enabled = false

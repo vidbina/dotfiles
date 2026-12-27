@@ -150,6 +150,25 @@ validate:
 	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
 	@echo "✅ Validation complete"
 
+# Unit tests for the repo's Python scripts (VID-862). Each folder keeps its
+# scripts with a test_*.py beside them; add a new folder here and CI's
+# hook-tests job, which runs this target, picks it up. Standard-library
+# unittest only, so a plain python3 is enough: no nix shell, no installs.
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security
+
+.PHONY: test
+test:
+	@status=0; \
+	for dir in $(TEST_DIRS); do \
+		if ! ls "$$dir"/test_*.py >/dev/null 2>&1; then \
+			echo "No tests in $$dir; skipped."; \
+			continue; \
+		fi; \
+		echo "🧪 $$dir"; \
+		python3 -m unittest discover -s "$$dir" -p 'test_*.py' -v || status=1; \
+	done; \
+	exit $$status
+
 # Verify literate config integrity: tangle org sources, confirm parity
 # with committed outputs, and validate the resulting Nix configuration.
 # Run before pushing. Fast path (~10s with warm cache): no build step.
@@ -172,11 +191,35 @@ trust-taps:
 	@echo "🔐 Trusting third-party Homebrew taps..."
 	@for tap in ${TRUSTED_TAPS}; do brew trust "$$tap"; done
 
+# Point ~/.dotfiles at this machine's checkout. The live config links
+# (dotfilesPath in home-darwin.nix) go through ~/.dotfiles, so the repo can be
+# cloned anywhere and no path lives in git (VID-853). Run from a linked
+# worktree, it still links the main checkout, so a worktree's branch never
+# becomes the live config. Without git metadata (an unpacked copy) it links the
+# current folder. Refuses to replace a real ~/.dotfiles folder or file.
+.PHONY: link-dotfiles
+link-dotfiles:
+	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir 2>/dev/null); \
+	if [ -z "$$common" ]; then \
+	  checkout="$(CURDIR)"; \
+	  echo "⚠️  No git metadata in $(CURDIR); linking it as the checkout"; \
+	elif [ "$$(basename "$$common")" = ".git" ]; then \
+	  checkout=$$(dirname "$$common"); \
+	else \
+	  checkout=$$(git -C "$(CURDIR)" rev-parse --show-toplevel); \
+	fi; \
+	if [ -e "$$HOME/.dotfiles" ] && [ ! -L "$$HOME/.dotfiles" ]; then \
+	  echo "❌ $$HOME/.dotfiles exists and is not a symlink; move it aside first"; \
+	  exit 1; \
+	fi; \
+	ln -sfn "$$checkout" "$$HOME/.dotfiles" || exit 1; \
+	echo "🔗 $$HOME/.dotfiles -> $$checkout"
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
 # Use after testing with nix-darwin-build
 .PHONY: nix-darwin-switch
-nix-darwin-switch: trust-taps
+nix-darwin-switch: link-dotfiles trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
 
 # Report drift between the declared model set and what ollama actually has.
@@ -225,7 +268,9 @@ help:
 	@echo "  make verify-parity     - Verify tangled outputs match committed files"
 	@echo "  make validate          - Validate Nix configuration without building"
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
+	@echo "  make test              - Run the unit tests of the repo's Python scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
+	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
@@ -382,8 +427,13 @@ Navigate to the "Full Disk Access" setting and enable access for the Terminal.
 
 #+begin_src nix :noweb yes :tangle home-darwin.nix
 # Tangled from README.org
-{ config, pkgs, lib, inputs, dotfilesPath, ... }:
+{ config, pkgs, lib, inputs, ... }:
 
+let
+  # Live config links point through ~/.dotfiles, which `make nix-darwin-switch`
+  # points at this machine's checkout, so the repo never names a path (VID-853).
+  dotfilesPath = "${config.home.homeDirectory}/.dotfiles";
+in
 {
   imports = [
     <<home-darwin-imports>>
@@ -1601,31 +1651,163 @@ tangled from this file and imported directly by =flake.nix=.
 
 Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26-m5pro= as the representative config.
 
+No machine names the checkout's location (VID-853). The repo can be cloned
+anywhere: the live config links (=mkOutOfStoreSymlink=) point at
+=~/.dotfiles/...=, and =make nix-darwin-switch= points =~/.dotfiles= at this
+machine's checkout before it switches (see the =link-dotfiles= target in the
+Makefile). The checkout's location is therefore recorded on the machine at
+switch time, never in git. =dotfilesPath= is built in =home-darwin.nix= from
+home-manager's =home.homeDirectory=. It has to be an absolute path rather than
+a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
+
 #+begin_src nix :tangle machines.nix
 # Per-machine configuration. Copy or symlink to machines.nix.
-# This is the single place to configure user and path settings.
+# This is the single place to configure per-machine user settings.
 [
   {
     name = "berlin26-m5pro";
     system = "aarch64-darwin";
     username = "vidbina";
-    dotfilesPath = "/Users/vidbina/Code/vidbina/dotfiles";
     extraModules = [
       {
         networking.hostName = "berlin26-m5pro";
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
+      # CI runner for vidbina/dotfiles (VID-855), see "Self-hosted GitHub
+      # Actions runner" below.
+      ./github-runner.nix
+      # Scheduled security checks (VID-859), see "Security watch" below.
+      ./security-watch.nix
     ];
   }
   {
     name = "tokyo23-m2";
     system = "aarch64-darwin";
     username = "vidbina";
-    dotfilesPath = "/Users/vidbina/Code/vidbina/dotfiles";
     extraModules = [ ];
   }
 ]
+#+end_src
+
+*** Self-hosted GitHub Actions runner
+
+GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
+=validate= check then gets cancelled before it runs. berlin26-m5pro therefore
+carries a self-hosted runner for this repo, and it is the default (VID-855).
+While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
+pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
+fork PR, and every run while the variable is unset use hosted macOS instead;
+see AGENTS.md "CI workflows and branch protection".
+
+The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
+queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
+sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
+for a runner.
+
+The runner comes from nix-darwin's =services.github-runners= module:
+
+- It is registered to vidbina/dotfiles only, with the extra label
+  =self-hosted-macos= on top of the default =self-hosted=, =macOS= and =ARM64=.
+- It runs as the dedicated =_github-runner= user and group, which nix-darwin
+  creates (uid/gid 533) because =user= and =group= are left =null=. PR code can
+  reach that user's files, the shared nix store and the network. It cannot
+  reach the owner's home, keys, tokens or checkouts.
+- It is not ephemeral, so state persists between jobs. The work directory
+  (=/private/var/lib/github-runners/_work/dotfiles=) is only wiped when the
+  service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
+  keeps its registration. Everything =_github-runner= can write is what one job
+  can leave behind for the next.
+- It only picks up jobs while berlin26-m5pro is awake, one at a time.
+
+The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
+is outside every checkout, in the runner user's home. Only the owner writes it,
+it is never committed, and no agent seat reads or prints it. A registration
+token is valid for an hour but is needed only for the first registration;
+after that the runner keeps its own credentials in its state directory. A
+config change that triggers re-registration (=url=, labels, =name=) needs a
+fresh token in the same file.
+
+**** Owner steps, in order
+
+1. *Require approval for every fork PR. This is a precondition: if it isn't
+   set, do not register the runner.* This repo is public and user-owned, so
+   there are no runner groups. A fork PR runs its own edited workflow, so it
+   can remove the same-repo guard and target the =self-hosted-macos= label
+   directly. Approval of fork-PR workflows is the only gate:
+
+   #+begin_src sh :tangle no
+   gh api -X PUT repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors
+   gh api repos/vidbina/dotfiles/actions/permissions/fork-pr-contributor-approval
+   #+end_src
+
+   The second command must print ="approval_policy":"all_external_contributors"=.
+2. Switch (=make nix-darwin-switch=). This creates =_github-runner= and the
+   runner's directories, so the token can't be written before this step.
+   Until step 3 the runner's launchd daemon fails to read the missing token
+   file and exits. Because the module sets =KeepAlive.Crashed = false=,
+   launchd restarts it after every non-crash exit, at most once every 30
+   seconds (=ThrottleInterval=). Each retry logs a missing-file error to
+   =/var/log/github-runners/dotfiles/launchd-stderr.log=. It registers nothing
+   and is harmless, and it stops once the token exists. Do step 3 right after
+   the switch.
+3. Write the registration token from your own shell, never from an agent
+   session. The file must be readable by =_github-runner= only:
+
+   #+begin_src sh :tangle no
+   gh api -X POST repos/vidbina/dotfiles/actions/runners/registration-token --jq .token \
+     | sudo sh -c 'umask 077; tr -d "\n" > /var/lib/github-runners/dotfiles.token'
+   sudo chown _github-runner:_github-runner /var/lib/github-runners/dotfiles.token
+   #+end_src
+
+   launchd watches the token file, so the runner registers itself once the file
+   exists.
+4. Confirm the runner shows as Idle. Don't go on until it does:
+
+   #+begin_src sh :tangle no
+   gh api repos/vidbina/dotfiles/actions/runners --jq '.runners[] | "\(.name): \(.status) busy=\(.busy)"'
+   #+end_src
+
+   It should print the runner as =online busy=false= (Settings → Actions →
+   Runners shows it as Idle).
+5. Create the label that sends one PR's =validate= back to hosted macOS:
+
+   #+begin_src sh :tangle no
+   gh label create run-hosted --repo vidbina/dotfiles --color 5319e7 --description "Run validate on GitHub-hosted macOS instead of the local runner (VID-855)"
+   #+end_src
+6. Turn the local runner on. Until this step, every run stays on hosted macOS:
+
+   #+begin_src sh :tangle no
+   gh variable set LOCAL_RUNNER --repo vidbina/dotfiles --body on
+   #+end_src
+
+Kill switch: =gh variable delete LOCAL_RUNNER --repo vidbina/dotfiles= sends
+every run back to hosted macOS, with no switch or merge needed.
+
+#+begin_src nix :tangle github-runner.nix
+# Tangled from README.org
+# Self-hosted GitHub Actions runner for vidbina/dotfiles CI (VID-855).
+# The default for validate while the repo variable LOCAL_RUNNER is "on"; the
+# run-hosted PR label falls back to hosted macOS. Fork-PR approval for all
+# outside contributors is a precondition (README.org, "Owner steps").
+{ ... }:
+
+{
+  services.github-runners.dotfiles = {
+    enable = true;
+    url = "https://github.com/vidbina/dotfiles";
+    extraLabels = [ "self-hosted-macos" ];
+
+    # Written by the owner only, outside every checkout. Never committed, and
+    # never read by an agent seat. A string, so it is not copied to the store.
+    tokenFile = "/var/lib/github-runners/dotfiles.token";
+
+    # null for both: nix-darwin creates and manages the dedicated
+    # _github-runner user and group, so jobs never run as the owner.
+    user = null;
+    group = null;
+  };
+}
 #+end_src
 
 ** nix-darwin
@@ -1986,6 +2168,241 @@ activationScripts.applications.text = lib.mkForce ''
 '';
 #+end_src
 
+*** Security watch
+:PROPERTIES:
+:CUSTOM_ID: security-watch
+:END:
+
+Scheduled, read-only checks that tell the owner when this Mac's exposure
+changes, plus a few host settings that close what the checks would otherwise
+keep finding ([[https://linear.app/asabina/issue/VID-859][VID-859]]). The tool choice is in VID-859 T1; the Skydive
+findings that drive the firewall settings are in [[https://linear.app/asabina/issue/VID-858][VID-858]].
+
+Nothing here fixes anything on its own. Every job reads, writes a report and,
+only when something changed, hands the owner a queue row to
+=operator-agent@kernel= (source =security-watch@dotfiles=, tag =security=).
+
+| Job | Schedule | Runs as | What it does | Reports to |
+|-----+----------+---------+--------------+------------|
+| =security-watch-listeners= | daily 09:45, and at load | root | =lsof= of every account's listeners, nothing else | =/Library/Logs/security-watch/listeners.txt= (mode 644), read by the daily job |
+| =security-watch-daily= | daily 10:00 | owner | listener diff, ChatGPT/Skydive checks, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
+| =security-watch-weekly= | Mondays 11:00 | owner | =brew vulns=, =vulnxscan= on =/run/current-system=, =osv-scanner= on npm and pip globals | =reports/weekly-<date>.md=; a row only for new high/critical findings |
+| =security-watch-knockknock= | 1st of the month 12:00 | owner | KnockKnock export of everything that starts on its own | =reports/knockknock-<date>.txt=; the daily job reports the summary |
+| =security-watch-mscp= | 1st of the month 09:30 | root | mSCP CIS Level 1 compliance script, =--check= only | =/Library/Logs/security-watch/mscp-<yyyy-mm>.txt=; the daily job reports the summary |
+
+launchd runs a calendar job that was missed while the Mac slept once it wakes.
+
+The scripts are Python files in [[file:security/][security/]], each with unit tests beside it
+(=make test= runs them). [[file:security/README.md][security/README.md]] says what each check looks at,
+why these scanners, and how the rows are decided. This section keeps only what
+changes the system: the jobs below, the host settings and the two casks.
+
+**** Local report
+
+Each owner job also rewrites one static page with the latest run of every
+check and what changed since the run before
+([[https://linear.app/asabina/issue/VID-864][VID-864]]): =~/.local/state/security-watch/report/index.html= (folder 700,
+file 600). =secreport= rewrites it and opens it in the browser with =file://=.
+No server, no port, and the page loads nothing from anywhere. The command's
+module lives in [[file:security/secreport.nix][security/secreport.nix]]; this only imports it.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./security/secreport.nix
+#+end_src
+
+**** LuLu
+
+[[https://objective-see.org/products/lulu.html][LuLu]] (Homebrew cask) is an outbound firewall per app. Run it in *passive
+mode*, which allows and logs connections without prompting, so nothing waits on
+an alert while agents work unattended. Switch to alerting mode only while at the
+desk and tightening rules.
+
+**** Host settings
+
+- *App firewall* on, with stealth mode, and =allowSignedApp = false=.
+  Skydive is signed by OpenAI, so with the default the firewall would let its
+  LAN and IPv6 ports through without asking. With =false=, macOS asks once;
+  answer *Deny* (VID-858: its media goes out through outbound connections, so
+  nothing should break). =allowSigned= (Apple's own software) keeps its default.
+- *Skydive blocked at every switch.* Activation adds both Skydive copies to the
+  app firewall and blocks their incoming connections
+  (=security/skydive_block.py=), skipping a copy that's missing or already
+  blocked. A ChatGPT update between switches can undo it; the daily check
+  reports that, and the next switch blocks it again.
+- *Screen lock*: ask for the password immediately once the screen saver
+  starts or the display sleeps. This macOS ignores the
+  =com.apple.screensaver= keys below: they are written, but
+  =sysadminctl -screenLock status= still reported a 300 s delay (VID-859,
+  checked by host-inspector). The owner sets it once in System Settings (owner
+  step 3), and the daily check reports if it drifts. Activation can't set it:
+  =sysadminctl -screenLock= needs the owner's password.
+- *Automatic security updates*: check, download, and install security
+  responses and system data files automatically. Full macOS upgrades are not
+  installed automatically, since they restart the Mac.
+
+**** Owner steps, after the switch
+
+1. *Skydive Deny, only if needed.* The switch blocks Skydive itself. If
+   macOS still asks whether Skydive may accept incoming connections, answer
+   *Deny*; if the daily check reports it unblocked, set it in System Settings →
+   Network → Firewall → Options. Test: a Skydive voice session still connects.
+2. *LuLu.* Open LuLu once, approve its system extension and network filter in
+   System Settings, then pick passive mode (allow, don't create rules) in its
+   settings. This stays a manual step: LuLu keeps its settings in
+   =/Library/Objective-See/LuLu/preferences.plist=, not in a =defaults= domain
+   that =system.defaults= can write. Its system extension reads that file once
+   at startup and rewrites it from memory, so a switch-time edit would need an
+   extension restart and would be undone by the next change in LuLu's window.
+3. *Screen lock.* System Settings → Lock Screen → "Require password after
+   screen saver begins or display is turned off" → *Immediately*. Check:
+   =sysadminctl -screenLock status= says =immediate=.
+4. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
+   Disk Access → add =/Applications/KnockKnock.app=.
+5. *Confirm a row arrives.* The first daily run sends a baseline row to
+   =operator-agent@kernel=. To run it now instead of at 10:00:
+
+   #+begin_src sh :tangle no
+   launchctl kickstart gui/$(id -u)/org.nixos.security-watch-daily
+   #+end_src
+
+**** Undo
+
+- One job: remove its block from =security-watch.nix= below and switch.
+- Everything: remove =./security-watch.nix= from =machines.nix=, the
+  =networking.applicationFirewall= and settings blocks and the two casks
+  below, then switch. The =security/= folder can then be deleted. Turning the firewall off afterwards is
+  =sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off=,
+  since nix-darwin leaves a removed setting where it was.
+- Reports and state: =~/.local/state/security-watch= and
+  =/Library/Logs/security-watch=.
+
+**** Settings and casks
+
+#+begin_src nix :noweb-ref nix-darwin
+# App firewall (VID-859, VID-858): on, stealth, and ask before letting a signed
+# app accept incoming connections, so Skydive's ports can be denied.
+networking.applicationFirewall = {
+  enable = true;
+  enableStealthMode = true;
+  allowSignedApp = false;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref darwin-system
+# Screen lock (VID-859): ask for the password immediately. This macOS ignores
+# these keys (owner step 3 sets it); kept so the intent is on record and older
+# macOS that still reads them gets it.
+defaults.screensaver = {
+  askForPassword = true;
+  askForPasswordDelay = 0;
+};
+# Automatic security updates (VID-859): security responses and system data
+# files install on their own; full macOS upgrades don't.
+defaults.CustomSystemPreferences."/Library/Preferences/com.apple.SoftwareUpdate" = {
+  AutomaticCheckEnabled = true;
+  AutomaticDownload = true;
+  CriticalUpdateInstall = true;
+  ConfigDataInstall = true;
+};
+#+end_src
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"knockknock"
+"lulu"
+#+end_src
+
+**** Module
+
+#+begin_src nix :tangle security-watch.nix
+# Tangled from README.org
+# Scheduled, read-only security checks (VID-859). See "Security watch"; the
+# scripts, their tests and the mSCP build live in security/.
+{ lib, pkgs, username, ... }:
+
+let
+  mscp = pkgs.callPackage ./security/mscp.nix { };
+  # The whole folder, so each script can import common.py beside it.
+  scripts = ./security;
+  python = "${pkgs.python3}/bin/python3";
+  home = "/Users/${username}";
+  # Both Skydive copies (VID-858): blocked at every switch, checked daily.
+  skydiveBins = [
+    "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
+    "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
+  ];
+  logs = "${home}/Library/Logs/security-watch.log";
+  # vulnxscan shells out to nix-store; the rest use absolute paths.
+  path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+  env = {
+    PATH = path;
+    RIG = "/etc/profiles/per-user/${username}/bin/rig";
+  };
+  userJob = script: when: extraEnv: {
+    serviceConfig = {
+      ProgramArguments = [ python "${scripts}/${script}" ];
+      EnvironmentVariables = env // extraEnv;
+      StartCalendarInterval = [ when ];
+      ProcessType = "Background";
+      StandardOutPath = logs;
+      StandardErrorPath = logs;
+    };
+  };
+in
+{
+  launchd.user.agents.security-watch-daily =
+    userJob "daily.py" { Hour = 10; Minute = 0; } {
+      SKYDIVE_BINS = lib.concatStringsSep ":" skydiveBins;
+    };
+
+  # nix-darwin's firewall options have no per-app block, so activation blocks
+  # incoming connections for each Skydive copy that exists. Already blocked or
+  # missing copies are left alone, and nothing here can fail the switch.
+  system.activationScripts.postActivation.text = lib.mkAfter ''
+    echo "blocking incoming connections for Skydive..." >&2
+    ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+  '';
+
+  # Root, so the list includes every account's listeners (root daemons,
+  # _github-runner), not just the owner's. Only lsof runs as root; the file it
+  # writes is world-readable and read by the owner's daily job. It also runs
+  # at load, so the file exists right after a switch.
+  launchd.daemons.security-watch-listeners.serviceConfig = {
+    ProgramArguments = [
+      python
+      "${scripts}/listeners.py"
+      "/Library/Logs/security-watch/listeners.txt"
+    ];
+    EnvironmentVariables.PATH = path;
+    StartCalendarInterval = [ { Hour = 9; Minute = 45; } ];
+    RunAtLoad = true;
+    StandardOutPath = "/var/log/security-watch-listeners.log";
+    StandardErrorPath = "/var/log/security-watch-listeners.log";
+  };
+
+  launchd.user.agents.security-watch-weekly =
+    userJob "weekly.py" { Weekday = 1; Hour = 11; Minute = 0; } {
+      VULNXSCAN = "${pkgs.sbomnix}/bin/vulnxscan";
+      OSV_SCANNER = "${pkgs.osv-scanner}/bin/osv-scanner";
+    };
+
+  launchd.user.agents.security-watch-knockknock =
+    userJob "knockknock_monthly.py" { Day = 1; Hour = 12; Minute = 0; } { };
+
+  # Root, because the compliance checks read system state the owner can't.
+  # --check only; the wrapper refuses arguments.
+  launchd.daemons.security-watch-mscp.serviceConfig = {
+    ProgramArguments = [ python "${scripts}/mscp_monthly.py" ];
+    EnvironmentVariables = {
+      PATH = path;
+      MSCP_COMPLIANCE = "${mscp}/bin/cis_lvl1_compliance.sh";
+    };
+    StartCalendarInterval = [ { Day = 1; Hour = 9; Minute = 30; } ];
+    StandardOutPath = "/var/log/security-watch-mscp.log";
+    StandardErrorPath = "/var/log/security-watch-mscp.log";
+  };
+}
+#+end_src
+
 *** Setup homebrew
 
 Configure homebrew:
@@ -2076,6 +2493,25 @@ nixpkgs.config.allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [
 nixpkgs.overlays = [
   <<darwin-overlays>>
 ];
+#+end_src
+
+**** Hold back packages that don't build at the current pin
+
+Since <2026-12-26 Sat> (VID-859), =nixd= and =wezterm= come from the nixpkgs
+pin of 2026-08-19 (=afe3d8ac=, the =nixpkgs-aug2026= flake input). At the
+newer pin =nixd= 2.9.4 doesn't compile against LLVM 23 and =wezterm='s cargo
+build fails, and neither is in the binary cache. Everything else follows the
+current pin. Drop this overlay, and the =nixpkgs-aug2026= input, once =nixd=
+builds against LLVM 23 and =wezterm= builds from cargo at the current pin.
+
+#+begin_src nix :noweb-ref darwin-overlays
+(final: prev:
+  let
+    aug2026 = inputs.nixpkgs-aug2026.legacyPackages.${prev.stdenv.hostPlatform.system};
+  in
+  {
+    inherit (aug2026) nixd wezterm;
+  })
 #+end_src
 
 
@@ -3223,6 +3659,19 @@ ghidra-bin
 graphviz
 #+end_src
 
+**** Vectorising: potrace and vtracer
+
+Two command-line tools for turning bitmaps into SVG.
+[[https://potrace.sourceforge.net/][potrace]] traces
+a monochrome bitmap into smooth curves (SVG, PDF, EPS), which suits line art.
+[[https://github.com/visioncortex/vtracer][vtracer]] traces colour raster images
+into layered SVG.
+
+#+begin_src nix :noweb-ref nix-darwin-packages-common
+potrace
+vtracer
+#+end_src
+
 *** Shell
 
 **** Linters for shell scripts
@@ -3656,156 +4105,6 @@ The [[https://github.com/moretension/duti/][duti]] utility allows us to set defa
 #+begin_src nix :noweb-ref homebrew-brews :noweb yes
 "duti"
 #+end_src
-
-*** Syncthing
-
-Navigate to [[http://localhost:8384/][Syncthing portal]] to configure your setup. As per [2022-05-05 Thu 12:08], the syncthing service in home-manager is only declarative to the extend of turning it on and providing extra CLI options to start the service with.
-
-Consult the [[https://docs.syncthing.net/intro/getting-started.html][Getting Started]] guide to learn how to set it up "imperatively" (i.e.: setting up peers and generating their IDs and copying the needed information over to the other syncthing peers to establish connections) through the portal.
-
-**** Syncthing Daemon on Darwin
-
-#+begin_src nix :noweb-ref home-darwin
-services.syncthing = {
-  enable = true;
-};
-#+end_src
-
-***** DONE Issue: Syncthing not automatically started on macOS
-:LOGBOOK:
-- State "DONE"       from "TODO"       [2024-12-23 Mon 10:28] \\
-  Checking on <2024-12-21 Sat>, I noticed that syncthings is running on tokyo23 (ARM) so we're good here.
-:END:
-
-[2024-02-07 Wed] On macOS, the syncthing service isn't running which was confirmed by running:
-
-#+begin_src bash
-launchctl list org.nix-community.home.syncthing
-#+end_src
-
-where the output is
-
-#+begin_src text
-{
-	"LimitLoadToSessionType" = "Aqua";
-	"Label" = "org.nix-community.home.syncthing";
-	"OnDemand" = true;
-	"LastExitStatus" = 19968;
-	"Program" = "/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing";
-	"ProgramArguments" = (
-		"/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing";
-		"-no-browser";
-		"-no-restart";
-		"-logflags=0";
-	);
-};
-#+end_src
-
-which seems at odds with the nix definition for syncthing
-
-#+begin_src nix
-launchd.agents.syncthing = {
-  enable = true;
-  config = {
-    ProgramArguments = syncthingArgs;
-    KeepAlive = {
-      Crashed = true;
-      SuccessfulExit = false;
-    };
-    ProcessType = "Background";
-  };
-};
-#+end_src
-
-as =KeepAlive= is defined in the nix config, but missing in the observed launch output, furthermore =OnDemand= isn't mentioned at all in the nix config. 🤷🏿
-
-#+begin_quote
-[!NOTE]
-It seems that the [[https://github.com/nix-community/home-manager/blob/f99eace7c167b8a6a0871849493b1c613d0f1b80/modules/launchd/launchd.nix#L167][OnDemand]] option is a pre macOS 10.5 key which has been superceded by KeepAlive.
-#+end_quote
-
-Just to confirm, Syncthing really isn't running, I have checked the process list for a corresponding entry:
-
-#+begin_src bash
-ps aux | grep syncthing
-#+end_src
-
-Trying to start syncthing through
-
-#+begin_src bash
-launchctl start org.nix-community.home.syncthing
-#+end_src
-
-yields status 134 (SIGABRT) and 139 (SIGSEGV). Retrying with =sudo= fails with status 3.
-
-Attempts to kickstart with
-
-#+begin_src bash
-launchctl kickstart gui/501/org.nix-community.home.syncthing
-#+end_src
-
-also fail with =139: Service cannot presently execute= but of course I don't have any freaking logs.
-
-#+begin_quote
-😕 I just ran the =launchctl list= and =ps= commands on my personal MacBook and found that syncthing is running as a daemon there. Perhaps I need a system restart. I recall that starting/stopping logic with launchd is quite different in terms of UX to systemd and likely the start/stop commands just don't do the same thing.
-#+end_quote
-
-As a fallback, just start =syncthing= through a terminal with the temporary added benefit of having a log/trace of Syncthing's actions. This needs further exploration.
-
-A deeper dive, leads me through https://www.launchd.info/ which outlines where the different files for job definitions are stored. For me ~/Library/LaunchAgents/org.nix-community.home.syncthing.plist seems to match the definition in the home-manager codebase, unlike the output I was seeing from =launchctl list= earlier.
-
-#+begin_src xml
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple Computer//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>KeepAlive</key>
-	<dict>
-		<key>Crashed</key>
-		<true/>
-		<key>SuccessfulExit</key>
-		<false/>
-	</dict>
-	<key>Label</key>
-	<string>org.nix-community.home.syncthing</string>
-	<key>ProcessType</key>
-	<string>Background</string>
-	<key>ProgramArguments</key>
-	<array>
-		<string>/nix/store/rnigg5xf6n2jxda3ivscrn0yzw474dq4-syncthing-1.26.1/bin/syncthing</string>
-		<string>-no-browser</string>
-		<string>-no-restart</string>
-		<string>-logflags=0</string>
-	</array>
-</dict>
-</plist>
-#+end_src
-
-Perhaps the new job definition has simply not been loaded, which would be a failing of the =darwin-rebuild switch= run we did earlier. So, for next time, I should remember to try the following:
-
-#+begin_src bash
-sudo launchctl load ~/Library/LaunchAgents/org.nix-community.home.syncthing.plist
-sudo launchctl enable gui/501/org.nix-community.home.syncthing
-#+end_src
-
-but for now, I just try a restart and see what happens. 🤞🏿
-
-**** COMMENT Syncthing Service on Linux
-
-#+begin_src nix :noweb-ref home-linux-services
-services.syncthing = {
-  enable = true;
-  tray = { enable = true; };
-};
-#+end_src
-
-**** TODO Set ignore file for Syncthing or move some sensitive stuff out of synced folders
-
-Especially for things link mail indices and Org-roam databases, I may need to do this.
-
-- https://docs.syncthing.net/users/ignoring.html
-- https://github.com/org-roam/org-roam/issues/977
-- https://github.com/org-roam/org-roam/issues/550
 
 ** COMMENT E-mail
 
@@ -5913,7 +6212,7 @@ These symlinks are followed by the =mkOutOfStoreSymlink= chain — =~/.claude/sk
 ".claude/skills".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/skills";
 #+end_src
 
-Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via the =dotfilesPath= module argument (defined in =machines.nix= per host) sidesteps this coercion and produces a symlink that points at the real working tree. The same fix is already applied for =~/.emacs.d=; other =mkOutOfStoreSymlink= uses in this config (=ranger=, =direnvrc=, =git/ignore=, =ghostty=, =hammerspoon=) still use the broken pattern and should be migrated in a follow-up.
+Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via =dotfilesPath= (=~/.dotfiles=, bound in =home-darwin.nix=; =make nix-darwin-switch= points that link at the checkout) sidesteps this coercion and produces a symlink that resolves to the real working tree. The same fix is already applied for =~/.emacs.d=; other =mkOutOfStoreSymlink= uses in this config (=ranger=, =direnvrc=, =git/ignore=, =ghostty=, =hammerspoon=) still use the broken pattern and should be migrated in a follow-up.
 
 We also track our Claude settings file such that we can reproduce our setup relatively quickly on our next machine. Note that imperative changes, like plugins installation through the =/plugin= Claude command will trigger changes here that we will need to track in Claude.
 
@@ -5932,7 +6231,16 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
 [[file:claude/hooks/seat_guard.py]] is a global =PreToolUse= hook that decides which OpenRig seat may do what on this Mac. It reads the seat's name from =OPENRIG_SESSION_NAME=, which OpenRig sets when it launches the seat's Claude process. A tool call can't change that variable for its own session.
 
 - *Screenshots* (VID-799): =advisor-lead@kernel= gets a permission prompt for every capture, which the owner answers from their phone. Every other session is refused without a prompt, including the owner's plain sessions that aren't OpenRig seats. A hook =deny= holds in every permission mode, =bypassPermissions= included.
-- *Chimes* (VID-767): only =operator-agent@kernel= may chime. Every other seat is refused when it runs =afplay= or =say= (or an =osascript= beep or say) and when it calls the =PushNotification= tool, and is told to flag owner blocks with a queue row to =operator-agent@kernel= or in its own pane. The owner's plain sessions (no =OPENRIG_SESSION_NAME=) may still chime, since a chime there is the owner's own.
+- *One capture without a prompt* (VID-846): lead seats can't answer prompts, because the lead-refuse hook (VID-791) denies any request that would show one. So the owner allowed advisor-lead exactly one command, for captures the owner asks for in chat: =screencapture -x /Users/vidbina/.openrig/workspace/kernel/screen-capture/latest.png=. For that exact string, and only from advisor-lead, the guard makes no decision. The seat's own exact =Bash(...)= allow rule, which lives in its OpenRig rules and not in this repo, then runs it without a prompt, so the lead-refuse hook never fires. Any other flag, path, prefix or chained command still prompts, which means it is refused, and every other seat is still refused outright.
+- *Chimes* (VID-767, VID-843): =operator-agent@kernel= may chime as before. Rig leads get one sound of their own, so the owner can tell a lead waiting on them from the operator's =Hero.aiff=:
+  - A lead is a seat whose name ends in =-lead@<rig>=. OpenRig names seats =<pod>-<member>@<rig>=, so that means member id =lead=.
+  - A lead may run exactly =afplay /System/Library/Sounds/Glass.aiff= (or =/usr/bin/afplay=), and not between 22:00 and 08:00 Berlin time.
+  - Any other sound, =say=, a notification, Glass inside a longer command, or Glass at night is refused.
+  - Every other seat is refused when it runs =afplay= or =say= (or an =osascript= beep or say), including in a loop body, and when it calls the =PushNotification= tool. It's told to flag owner blocks with a queue row to its lead or in its own pane.
+  - The owner's plain sessions (no =OPENRIG_SESSION_NAME=) may still chime, since a chime there is the owner's own.
+
+  "Once per new block, never in a loop" stays a culture rule: the guard checks the command, not how often it runs.
+- *Calendar writes* (VID-850): only =time-tracker@admin= syncs the worklog to Google Calendar. Every other seat, =operator-agent@kernel= included, is refused the Google Calendar tools that create, update or delete events, under any connector prefix. Reading calendars and answering invitations stay open, and so do the owner's plain sessions. Every seat still records heartbeats locally; =worklog.py mark= refuses outside the same seat, so nothing else marks heartbeats synced.
 
 =settings.json= runs the script with =python3= by its path in the main checkout, so both go live on the same =git pull=, with no switch. It uses only Python's standard library. The matching and the decision are pure functions (seat name and tool call in; =ask=, =deny= or nothing out), kept apart from the thin entry point that reads the hook's JSON from stdin and prints the response.
 
@@ -6035,6 +6343,19 @@ It replaces Gemini CLI, which I used to install as =pkgs.gemini-cli=. Homebrew d
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 "antigravity-cli"
+#+end_src
+
+*** xAI
+**** Grok Build CLI
+
+[[https://github.com/xai-org/grok-build][Grok Build]] is xAI's coding agent for the terminal; its command is =grok= ([[https://docs.grok.com/build/overview][docs]]). It isn't the Grok Build app further up (the =grok-build-app= cask, formerly Cursor). Nor is it the npm =grok-cli= or =@vibe-kit/grok-cli= packages, or the Homebrew formula =grok=: those are other people's tools.
+
+We install the =grok-build= cask (2.0.25 on <2026-12-21 Mon>), like Claude Code and Codex. It follows the "unified" line that xAI's docs install, while nixpkgs (1.0.112) and npm (=@xai-official/grok=, 1.0.116) still carry the older line. The cask links three commands into =/opt/homebrew/bin=: =grok=, =agent= and =agent-host=. None of them clashes with another cask we declare: =grok-build-app= links =cursor= and =grok-build=. Upgrade it with =brew upgrade= (or a switch), not =grok update=.
+
+Signing in is a one-time step for the owner: =grok= opens a browser login on first run and keeps the token in =~/.grok/auth.json= (=grok login --device-auth= over SSH). =XAI_API_KEY= is used only when no session is active.
+
+#+begin_src nix :noweb-ref homebrew-casks :noweb yes
+"grok-build"
 #+end_src
 
 *** OpenAI
@@ -6202,6 +6523,8 @@ The user profile only links the =share/= folders listed in =environment.pathsToL
 
 It refuses to run inside an OpenRig seat, since taking the rigs down would end the seat running it. It asks before stopping anything; =--yes= skips the question. Running it again is safe: rigs that are already down are skipped, and the state file is merged rather than overwritten, so a second nap after a partial one doesn't forget the rigs the first one stopped.
 
+Its last step is =rigawake release= (below), so a nap lets the Mac sleep. That step also runs when the daemon was already down, and a failure there only prints a warning.
+
 =rig daemon status= exits the same way whether or not the daemon runs, so the helper reads its output: a line starting =Daemon running on port= means the daemon is up. =rig= and =herdr= come from the person's =PATH=; only =jq= is pinned.
 
 #+begin_src nix :noweb-ref home-darwin-packages
@@ -6236,8 +6559,17 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
       [[ "$status" == "Daemon running on port"* ]]
     }
 
+    # A nap is meant to let the Mac sleep: drop rigawake's hold, if any.
+    # Never fatal; rigawake leaves a session it didn't start alone.
+    release_awake() {
+      if command -v rigawake >/dev/null 2>&1; then
+        rigawake release || echo "rignap: rigawake release reported a problem; the Mac may stay awake." >&2
+      fi
+    }
+
     if ! daemon_up; then
       echo "The OpenRig daemon isn't running: everything is already asleep."
+      release_awake
       exit 0
     fi
 
@@ -6276,6 +6608,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "  - close the viewers OpenRig opened (rig terminal close --all)"
     echo "  - stop the daemon (rig daemon stop)"
+    echo "  - release rigawake's hold on Amphetamine, if it has one (rigawake release)"
     echo "Rigs to bring back with rigwake are recorded in $state_file."
 
     if [ "$assume_yes" -ne 1 ]; then
@@ -6321,6 +6654,7 @@ It refuses to run inside an OpenRig seat, since taking the rigs down would end t
     fi
     echo "rigwake will bring back: $(jq -r '.rigs | join(" ")' "$state_file")"
     echo "Run rigwake to resume."
+    release_awake
   '';
 })
 #+end_src
@@ -6528,6 +6862,648 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
     fi
   '';
 })
+#+end_src
+
+**** rigawake
+
+=rigawake= keeps the Mac awake while rig work is pending, through [[*Amphetamine][Amphetamine]]'s AppleScript commands ([[https://linear.app/asabina/issue/VID-842][VID-842]]). The kernel decides when to call it; this is the command it calls.
+
+- =rigawake status= says whether a session is active, how long it has left, and whether =rigawake= started it.
+- =rigawake hold <minutes> --reason <text>= makes sure a session runs at least that long from now.
+- =rigawake release= ends the session, but only if =rigawake= started it.
+
+Amphetamine has no command to extend a session, and =start new session= ends whatever session is running, the owner's included. So =rigawake= records each session it starts in =~/.openrig/rigawake-state.json= (=started_at=, =duration=, =reason=). A session counts as ours while Amphetamine's remaining time matches what that file predicts, within 90 seconds. Every other session is the owner's, and =rigawake= never ends or shortens it. That includes sessions with no end, Trigger sessions, and sessions tied to an app or a clock time. When the owner's session is finite but shorter than a hold, =hold= leaves it, says the hold isn't covered, and exits 0 (=owner_session = leave=, the owner's choice of 2026-12-22). A shorter session of ours is replaced with a longer one. Nothing is ever shortened.
+
+It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=.
+
+Unlike =rignap= and =rigwake=, it runs inside a seat: the kernel calls it from one. =rignap= calls =rigawake release= as its last step, so an intentional nap isn't kept awake. =rigwake= doesn't call it; the kernel holds again once there is work.
+
+The script is tangled to [[file:openrig/rigawake/rigawake.sh]], so [[file:openrig/rigawake/test_rigawake.py]] can run it against a stub =osascript= on =PATH=. CI runs that test in the =hook-tests= job. Run it locally with =python3 -m unittest discover -s openrig/rigawake -v=.
+
+#+begin_src bash :tangle openrig/rigawake/rigawake.sh
+#!/usr/bin/env bash
+# rigawake: keep the Mac awake through Amphetamine while rig work is pending
+# (VID-842). Tangled from README.org; edit it there.
+set -euo pipefail
+
+state_file="$HOME/.openrig/rigawake-state.json"
+# How far Amphetamine's remaining time may drift from what our state file
+# predicts before the session no longer counts as ours.
+tolerance=90
+
+usage() {
+  cat <<'EOF'
+usage: rigawake status
+       rigawake hold <minutes> [--reason <text>]
+       rigawake release
+
+Keep the Mac awake through Amphetamine while rig work is pending.
+
+  status   Say whether a session is active, how long it has left and
+           whether rigawake started it.
+  hold     Make sure a session runs at least <minutes> from now. A shorter
+           session of ours is replaced with a longer one; nothing is ever
+           shortened. A session someone else started is never ended: if it
+           already covers the hold nothing changes, and if it doesn't the
+           gap is reported and rigawake exits 0.
+  release  End the session if rigawake started it; leave any other alone.
+
+What rigawake starts is recorded in ~/.openrig/rigawake-state.json.
+Unlike rignap, rigawake may run inside an OpenRig seat: the kernel runs it.
+It never touches pmset or sudo.
+
+Exit codes: 0 done (including "not covered"), 2 usage, 3 Amphetamine not
+running, 4 Automation permission denied, 5 other Amphetamine error.
+EOF
+}
+
+die() { echo "rigawake: $2" >&2; exit "$1"; }
+
+# Run one AppleScript line and print its result; map the known failures.
+amph() {
+  local out err rc=0
+  err=$(mktemp)
+  out=$(osascript -e "$1" 2>"$err") || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    local msg
+    msg=$(cat "$err")
+    rm -f "$err"
+    if [[ "$msg" == *"-1743"* || "$msg" == *"Not authorized"* ]]; then
+      die 4 "macOS denied Automation access to Amphetamine. Allow it in System Settings > Privacy & Security > Automation for the app running rigawake."
+    fi
+    die 5 "Amphetamine returned an error: $msg"
+  fi
+  rm -f "$err"
+  printf '%s\n' "$out"
+}
+
+require_running() {
+  # "is running" never launches the app; "tell application" would.
+  local running
+  running=$(amph 'application "Amphetamine" is running')
+  if [ "$running" != "true" ]; then
+    die 3 "Amphetamine isn't running. Open it (it's in the App Store apps) and try again."
+  fi
+}
+
+remaining() { amph 'tell application "Amphetamine" to session time remaining'; }
+
+now() { date +%s; }
+
+# Ours when the state file predicts the remaining time within the tolerance.
+is_ours() {
+  local left="$1" started duration expected
+  [ -f "$state_file" ] || return 1
+  started=$(jq -r '.started_epoch // empty' "$state_file" 2>/dev/null || true)
+  duration=$(jq -r '.duration // empty' "$state_file" 2>/dev/null || true)
+  [[ "$started" =~ ^[0-9]+$ && "$duration" =~ ^[0-9]+$ ]] || return 1
+  [ "$left" -gt 0 ] || return 1
+  expected=$((started + duration * 60 - $(now)))
+  local diff=$((left - expected))
+  [ "${diff#-}" -le "$tolerance" ]
+}
+
+# A state file that no longer matches the session is stale: drop it.
+forget_if_stale() {
+  local left="$1"
+  if [ -f "$state_file" ] && ! is_ours "$left"; then
+    rm -f "$state_file"
+  fi
+}
+
+start_ours() {
+  local minutes="$1" reason="$2" ts
+  amph "tell application \"Amphetamine\" to start new session with options {duration:$minutes, interval:minutes, displaySleepAllowed:true}" >/dev/null
+  mkdir -p "$(dirname "$state_file")"
+  ts=$(now)
+  jq -n --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+    --argjson epoch "$ts" --argjson duration "$minutes" --arg reason "$reason" \
+    '{started_at: $at, started_epoch: $epoch, duration: $duration, reason: $reason}' >"$state_file.tmp"
+  mv "$state_file.tmp" "$state_file"
+}
+
+describe() {
+  local left="$1"
+  case "$left" in
+    -3) echo "no session" ;;
+    -2) echo "a session tied to an app or a clock time" ;;
+    -1) echo "a Trigger session" ;;
+    0) echo "a session with no end" ;;
+    *) echo "a session with ${left}s left" ;;
+  esac
+}
+
+cmd_status() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" = "-3" ]; then
+    forget_if_stale "$left"
+    echo "active: no"
+    return 0
+  fi
+  echo "active: yes"
+  if [ "$left" -gt 0 ]; then echo "seconds left: $left"; else echo "kind: $(describe "$left")"; fi
+  if is_ours "$left"; then
+    echo "owner: rigawake ($(jq -r '.reason' "$state_file"))"
+  else
+    forget_if_stale "$left"
+    echo "owner: not rigawake (left alone)"
+  fi
+}
+
+cmd_hold() {
+  local minutes="" reason=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reason) [ $# -ge 2 ] || die 2 "--reason needs a value"; reason="$2"; shift 2 ;;
+      --reason=*) reason="${1#--reason=}"; shift ;;
+      -*) die 2 "unknown option: $1" ;;
+      *) [ -z "$minutes" ] || die 2 "one duration only"; minutes="$1"; shift ;;
+    esac
+  done
+  [[ "$minutes" =~ ^[1-9][0-9]*$ ]] || die 2 "hold needs a whole number of minutes, e.g. rigawake hold 30 --reason ci"
+  [ -n "$reason" ] || reason="unspecified"
+  local want=$((minutes * 60))
+
+  require_running
+  local left
+  left=$(remaining)
+
+  if [ "$left" = "-3" ]; then
+    start_ours "$minutes" "$reason"
+    echo "Started a ${minutes}m session ($reason)."
+    return 0
+  fi
+  if [ "$left" = "0" ]; then
+    forget_if_stale "$left"
+    echo "Covered: $(describe "$left") is active; nothing changed."
+    return 0
+  fi
+  if [ "$left" -lt 0 ]; then
+    forget_if_stale "$left"
+    echo "Not covered: $(describe "$left") is active and its end is unknown. It isn't rigawake's, so it stays."
+    return 0
+  fi
+  if is_ours "$left"; then
+    if [ "$left" -ge "$want" ]; then
+      echo "Covered: our session has ${left}s left; nothing changed."
+      return 0
+    fi
+    # "start new session" ends the current one itself: no gap in between.
+    start_ours "$minutes" "$reason"
+    echo "Extended: replaced our session (${left}s left) with a ${minutes}m one ($reason)."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" -ge "$want" ]; then
+    echo "Covered: a session rigawake didn't start has ${left}s left; nothing changed."
+  else
+    echo "Not covered: a session rigawake didn't start ends in ${left}s, short of ${want}s. It stays (owner_session = leave)."
+  fi
+}
+
+cmd_release() {
+  require_running
+  local left
+  left=$(remaining)
+  if [ "$left" != "-3" ] && is_ours "$left"; then
+    amph 'tell application "Amphetamine" to end session' >/dev/null
+    rm -f "$state_file"
+    echo "Released: ended rigawake's session."
+    return 0
+  fi
+  forget_if_stale "$left"
+  if [ "$left" = "-3" ]; then
+    echo "Nothing to release: no session is active."
+  else
+    echo "Nothing to release: the active session isn't rigawake's, so it stays."
+  fi
+}
+
+case "${1:-}" in
+  status) shift; [ $# -eq 0 ] || die 2 "status takes no arguments"; cmd_status ;;
+  hold) shift; cmd_hold "$@" ;;
+  release) shift; [ $# -eq 0 ] || die 2 "release takes no arguments"; cmd_release ;;
+  -h|--help|help) usage ;;
+  "") usage >&2; exit 2 ;;
+  *) echo "rigawake: unknown command: $1" >&2; usage >&2; exit 2 ;;
+esac
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "rigawake";
+  runtimeInputs = [ jq coreutils ];
+  text = builtins.readFile ./openrig/rigawake/rigawake.sh;
+})
+#+end_src
+
+**** rigtidy
+
+=rigtidy= keeps one herdr space per rig, holding every seat, after =rigwake=, a restore or a seat relaunch ([[https://linear.app/asabina/issue/VID-841][VID-841]], [[https://linear.app/asabina/issue/VID-869][VID-869]]). It's a dry run unless given =--apply=. A seat is a pane running an agent whose title is a seat address (=dev-lead@dotfiles=); every other pane, a plain shell or an agent started by hand, is an extra. Spaces group by the rig of their seats, not by name, so =team= and =team-9001= never meet: they hold different rigs (the owner's design, 2026-12-23). Extras never decide the rig. Within a rig the space showing the most seats is kept, the newest on a tie, and every other space of that rig is folded into it: a seat only that space shows, and every extra, is moved into the kept space in a new tab (=herdr pane move --workspace … --new-tab=), and then the emptied space closes. What it closes are only duplicate views of seats the kept space shows (tmux attach clients), so no seat loses its only view and no shell or hand-run session is ended. If a move fails, that space stays open and the reason is printed. A space with no seats is judged by its label (=old x=, =x (n)=, or a live space's name): empty, it closes; holding a shell, it stays open and is reported, as there is no rig space to move the shell into. Then it renames =X (2)= to =X= once that name is free. Every action or refusal is one line with its reason, and a second run on a tidy layout prints =Nothing to tidy.= It reads herdr's JSON (=herdr workspace list=, =herdr pane list=) and acts through =herdr pane move=, =workspace close= and =rename=. =herdr= and =python3= come from =PATH= at run time, like =rig= in =rignap=.
+
+On 2026-12-26 the owner's run left six rigs in two spaces each (VID-869). kb, sales and asabina-de would have resolved; three didn't. =dotfiles (2)= held a Grok session started by hand, titled with its task rather than =seat@rig=, and the old rule needed every agent pane to be a seat, so that space had no rig and both dotfiles spaces were left alone without a word. Old =admin= and old =flashy= each held one plain shell, and the old rule refused the whole space and asked for the shell to be closed by hand, which also kept their twins' =(2)=. Its rename line, =admin (2) -> admin (w2E)=, read as a rename to =admin (w2E)=. [[file:openrig/rigtidy/fixtures/herdr-2026-12-26.json]] is that layout, scrubbed.
+
+operator-agent wrote it on 2026-12-07 as =~/.openrig/bin/herdr-tidy=, outside any repo. It moved here unchanged, then got the fix below. The name follows =rignap= and =rigwake=, so =rig<Tab>= finds all three.
+
+As first moved in, it had a gap. On 2026-12-22 five spaces had a newer =X (2)= twin that shows every agent the original shows, and it printed =Nothing to tidy.=, because it only closed an agent space that was itself marked =old= or =(n)=.
+
+[[file:openrig/rigtidy/test_rigtidy.py]] runs it against a fake =herdr= that serves a fixture and applies each move, close and rename to its copy, so a second run sees the first one's result. With the 2026-12-26 layout it must:
+- fold all six pairs into one space per rig, named without =(2)=, with every seat still shown;
+- move the old admin, dotfiles and flashy shells into the kept space, never end them;
+- see =dotfiles (2)= as rig dotfiles despite its hand-run Grok pane;
+- have nothing to do on a second run;
+- leave a space open, and its twin's name alone, when a move into the kept space fails, and report a close herdr refuses;
+- leave unrelated spaces alone, and do the same for the 2026-12-22 layout ([[file:openrig/rigtidy/fixtures/herdr-2026-12-22.json]]);
+- refuse =--apply= inside an OpenRig seat (=OPENRIG_NODE_ID= set), before touching herdr. Seats may run the dry run.
+
+"Newest" means the highest workspace id. herdr's docs call ids opaque, so this rests on what herdr does: on 2026-12-23 every id was =w= plus a Crockford base-32 counter (=w1Z= is followed by =w21=, and =w2H= by =w2J=, skipping =I=), and each =x (2)= a rigwake made had a higher id than its original. If an id ever has another shape, it falls back to the space whose agents are a strict superset of the others', and with none it leaves the whole rig alone and says so.
+
+Every run first lists the spaces: id, name, rig, when that rig was created and whether it's live or archived, and what it plans for each. The created time comes from the rig's id in =rig ps --json --include-archived=, a [[https://github.com/ulid/spec][ULID]] whose first ten characters encode it. A space with no matching rig shows =unknown=. =--sort created= lists the newest rigs first.
+
+CI runs the tests in the =hook-tests= job.
+
+=rigtidy= is the only tool for this. The older =~/.openrig/bin/herdr-tidy= and its =.before-subset-fix= copy were removed on 2026-12-26 at the owner's word: "Replace herdr-tidy. No need for legacy."
+
+After a seat relaunch, herdr may show the rig in a new space next to the old one. Both hold the rig's seats, so they group as one rig: the space with the most seats is kept, any seat or shell only the other one shows is moved over, and the other closes. Run =rigtidy= (dry run first) once the relaunched seats are up; run it before they are all up and it keeps whichever space shows more, and a second run after the rest arrive folds again.
+
+#+begin_src python :tangle openrig/rigtidy/rigtidy.py
+#!/usr/bin/env python3
+"""rigtidy: keep one herdr space per rig, holding every seat.
+
+After a rigwake, a restore or a seat relaunch, herdr can show one rig in two
+spaces ("x" and "x (2)"). rigtidy folds them back into one. It is a dry run
+by default; pass --apply to act.
+
+  1. A seat is a pane running an agent whose title is a seat address
+     (seat@rig, e.g. dev-lead@dotfiles). Every other pane is an *extra*: a
+     plain shell, or an agent started by hand (a Grok or Claude session with
+     its own title). Extras never decide which rig a space belongs to.
+  2. Spaces group by the rig of their seats, never by label: "team" and
+     "team-9001" hold different rigs. A space whose seats name more than one
+     rig joins no group and is reported.
+  3. Within a rig, the space showing the most of its seats is kept; on a tie
+     the newest (highest workspace id). Every other space of that rig is
+     folded into the kept one:
+       - a seat the kept space lacks is moved there, so no seat loses its
+         only view;
+       - every extra is moved there too, in its own tab, so no shell or
+         hand-run session is ever ended;
+       - then the emptied space is closed. Its remaining panes are only
+         duplicate views of seats the kept space already shows (tmux attach
+         clients), and closing them leaves the seats running.
+     If a move fails, that space is left open and the reason printed.
+  4. A space with no seats is judged by its label ("old x", "x (n)", or the
+     name of a live space). Empty, it closes; holding a shell, it stays open
+     and is reported, since there is no rig space to move the shell into.
+  5. "x (n)" is renamed to "x" once no other space holds "x".
+
+Every run lists each space with its rig, when that rig was created (from
+`rig ps --json --include-archived`) and the plan, then one line per action
+or refusal with its reason. Running it again on a tidy layout prints
+"Nothing to tidy."
+
+Usage:
+  rigtidy                  # show what it would do
+  rigtidy --sort created   # same, listing the newest rigs first
+  rigtidy --apply          # do it
+
+Inside an OpenRig seat (OPENRIG_NODE_ID set) only the dry run is allowed:
+closing spaces changes the views other seats and the owner rely on.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+DUP_SUFFIX = re.compile(r"^(?P<base>.+?) \(\d+\)$")
+SEAT = re.compile(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$")
+CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+WS_ID = re.compile(r"^w([0-9A-HJKMNP-TV-Z]+)$")
+
+
+class HerdrError(Exception):
+    pass
+
+
+def herdr(*args):
+    proc = subprocess.run(["herdr", *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout).strip().splitlines()
+        raise HerdrError(msg[-1] if msg else f"exit {proc.returncode}")
+    return json.loads(proc.stdout)["result"]
+
+
+def crockford(text):
+    """A Crockford base-32 string as a number; ValueError if it isn't one."""
+    n = 0
+    for c in text:
+        n = n * 32 + CROCKFORD.index(c)
+    return n
+
+
+def id_order(ws_id):
+    """A herdr workspace id as a number, or None if it has another shape.
+
+    herdr documents ids as opaque. Observed since 2026-12-23: "w" plus a
+    Crockford base-32 counter that only goes up (w1Z is followed by w21),
+    and every "x (2)" has a higher id than its original.
+    """
+    m = WS_ID.match(ws_id)
+    return crockford(m.group(1)) if m else None
+
+
+def ulid_time(rig_id):
+    """The creation time in a ULID (first 10 characters), or None."""
+    if len(rig_id) < 10:
+        return None
+    try:
+        ms = crockford(rig_id[:10].upper())
+    except ValueError:
+        return None
+    return datetime.datetime.fromtimestamp(ms / 1000, tz=datetime.timezone.utc)
+
+
+def rig_table():
+    """{rig name: (created, "live" | "archived")}, or None without rig ps."""
+    try:
+        out = subprocess.run(
+            ["rig", "ps", "--json", "--include-archived"],
+            capture_output=True, text=True, check=True, timeout=30,
+        ).stdout
+        rows = json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    table = {}
+    for row in rows:
+        name = row.get("rigName") or row.get("name")
+        created = ulid_time(row.get("rigId") or "")
+        if not name or created is None:
+            continue
+        state = "archived" if row.get("isArchived") else "live"
+        current = table.get(name)
+        if current is None or (state == "live", created) > (current[1] == "live", current[0]):
+            table[name] = (created, state)
+    return table
+
+
+def base_name(label):
+    label = label.strip()
+    if label.startswith("old "):
+        label = label[4:]
+    m = DUP_SUFFIX.match(label)
+    return m.group("base") if m else label
+
+
+def seat_of(pane):
+    """The seat address a pane shows, or None for an extra."""
+    title = (pane.get("terminal_title_stripped") or "").strip()
+    return title if pane.get("agent") and SEAT.match(title) else None
+
+
+class Space:
+    def __init__(self, ws, panes):
+        self.ws = ws
+        self.id = ws["workspace_id"]
+        self.label = ws["label"]
+        self.seat_panes = {}   # seat -> pane id (first pane showing it)
+        self.extras = []       # pane ids of shells and hand-run agents
+        for p in panes:
+            seat = seat_of(p)
+            if seat:
+                self.seat_panes.setdefault(seat, p["pane_id"])
+            else:
+                self.extras.append(p["pane_id"])
+        self.pane_count = len(panes)
+
+    @property
+    def seats(self):
+        return set(self.seat_panes)
+
+    def rigs(self):
+        return {s.rsplit("@", 1)[1] for s in self.seats}
+
+    def name(self):
+        return f"{self.label} ({self.id})"
+
+
+def pick_keeper(members):
+    """The space to keep among one rig's spaces, or None if unclear.
+
+    Most seats wins; on a tie, the highest workspace id. If an id can't be
+    read, only a space whose seats are a strict superset of every other's
+    can win.
+    """
+    if all(id_order(s.id) is not None for s in members):
+        return max(members, key=lambda s: (len(s.seats), id_order(s.id)))
+    for cand in members:
+        if all(s.seats < cand.seats for s in members if s is not cand):
+            return cand
+    return None
+
+
+def plan(spaces):
+    """Work out the tidy. Returns a dict of lists, in the order they run."""
+    out = {"moves": [], "closes": [], "renames": [], "refused": [], "notes": []}
+    groups = {}
+    for s in spaces:
+        rigs = s.rigs()
+        if len(rigs) == 1:
+            groups.setdefault(rigs.pop(), []).append(s)
+        elif len(rigs) > 1:
+            out["notes"].append(
+                f"Left alone: {s.name()} shows seats of several rigs ({', '.join(sorted(rigs))}), "
+                "so it belongs to none."
+            )
+    keepers = {}
+    for rig, members in groups.items():
+        if len(members) < 2:
+            keepers[rig] = members[0]
+            continue
+        keeper = pick_keeper(members)
+        if keeper is None:
+            names = ", ".join(s.name() for s in members)
+            out["notes"].append(f"Unsure: rig {rig} shows in {names}; can't tell which to keep, so all stay.")
+            continue
+        keepers[rig] = keeper
+        shown = set(keeper.seats)
+        for s in members:
+            if s is keeper:
+                continue
+            moves = []
+            for seat in sorted(s.seats - shown):
+                moves.append((s.seat_panes[seat], f"seat {seat}, which {keeper.name()} lacks"))
+                shown.add(seat)
+            for pane in s.extras:
+                moves.append((pane, "not a seat view: a shell or a hand-run session"))
+            for pane, why in moves:
+                out["moves"].append((s, pane, keeper, why))
+            dup = len(s.seats) - sum(1 for _, why in moves if why.startswith("seat "))
+            out["closes"].append((s, f"another view of rig {rig}; {dup} duplicate seat view(s) close, "
+                                     f"the seats keep running; kept: {keeper.name()}"))
+    live = {base_name(s.label) for s in spaces if s.seats}
+    for s in spaces:
+        if s.seats:
+            continue
+        stale = s.label.startswith("old ") or DUP_SUFFIX.match(s.label) or base_name(s.label) in live
+        if not stale:
+            continue
+        if s.pane_count == 0:
+            out["closes"].append((s, "no panes, and its name marks it stale"))
+        else:
+            n = s.pane_count
+            out["refused"].append(
+                f"Left open: {s.name()}: its name marks it stale, but it holds {n} "
+                f"{'pane' if n == 1 else 'panes'} with no seat (a shell, most likely) and no rig space "
+                "to move them to. Close it yourself if nothing in it is needed."
+            )
+    closing = {s.id for s, _ in out["closes"]}
+    taken = {s.label for s in spaces if s.id not in closing}
+    for s in spaces:
+        if s.id in closing:
+            continue
+        m = DUP_SUFFIX.match(s.label)
+        if m and m.group("base") not in taken:
+            out["renames"].append((s, m.group("base")))
+            taken.discard(s.label)
+            taken.add(m.group("base"))
+    out["keepers"] = keepers
+    return out
+
+
+def print_table(spaces, rigs, verdicts, sort_created):
+    rows = []
+    for s in spaces:
+        r = s.rigs()
+        rig = r.pop() if len(r) == 1 else ("-" if not r else "several")
+        created, state = (rigs or {}).get(rig, (None, None))
+        rows.append((s.id, s.label, rig, created, state or "-", verdicts.get(s.id, "keep")))
+    if sort_created:
+        epoch = datetime.datetime.min.replace(tzinfo=datetime.timezone.utc)
+        rows.sort(key=lambda r: (r[3] is not None, r[3] or epoch), reverse=True)
+    header = ("ID", "SPACE", "RIG", "CREATED", "RIG STATE", "PLAN")
+    cells = [header] + [
+        (i, label, rig, created.strftime("%Y-%m-%d %H:%M UTC") if created else "unknown", state, verdict)
+        for i, label, rig, created, state, verdict in rows
+    ]
+    widths = [max(len(row[col]) for row in cells) for col in range(len(header))]
+    for row in cells:
+        print("  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip())
+    if rigs is None:
+        print("(rig ps --json --include-archived didn't answer, so every created time is unknown.)")
+    print()
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="rigtidy", description="Keep one herdr space per rig.")
+    parser.add_argument("--apply", action="store_true", help="move, close and rename instead of only showing")
+    parser.add_argument("--sort", choices=["herdr", "created"], default="herdr",
+                        help="list order: herdr's own (default) or newest rig first")
+    args = parser.parse_args()
+    apply = args.apply
+
+    if apply and os.environ.get("OPENRIG_NODE_ID"):
+        print("rigtidy: --apply is refused inside an OpenRig seat (OPENRIG_NODE_ID is set); "
+              "run it from your own terminal.", file=sys.stderr)
+        print("A dry run (rigtidy without --apply) is fine here.", file=sys.stderr)
+        sys.exit(1)
+
+    try:
+        workspaces = herdr("workspace", "list")["workspaces"]
+        spaces = [Space(ws, herdr("pane", "list", "--workspace", ws["workspace_id"])["panes"])
+                  for ws in workspaces]
+    except (HerdrError, OSError, ValueError, KeyError) as e:
+        print(f"rigtidy: couldn't read herdr's spaces: {e}", file=sys.stderr)
+        sys.exit(1)
+
+    p = plan(spaces)
+    verdicts = {s.id: "close" for s, _ in p["closes"]}
+    verdicts.update({s.id: f'rename to "{new}"' for s, new in p["renames"]})
+    for s, _, keeper, _ in p["moves"]:
+        verdicts.setdefault(keeper.id, "keep (receives panes)")
+    print_table(spaces, rig_table(), verdicts, args.sort == "created")
+
+    failed = set()   # spaces whose panes couldn't all be moved: never closed
+    did = refused = 0
+
+    def act(line, *call):
+        nonlocal did
+        if not apply:
+            print(f"Would {line}")
+            return True
+        try:
+            herdr(*call)
+        except (HerdrError, OSError, ValueError) as e:
+            print(f"Refused {line}: herdr said: {e}")
+            return False
+        print(f"Did {line}")
+        did += 1
+        return True
+
+    for s, pane, keeper, why in p["moves"]:
+        if s.id in failed:
+            continue
+        ok = act(f"move: pane {pane} from {s.name()} to {keeper.name()}, new tab ({why})",
+                 "pane", "move", pane, "--workspace", keeper.id, "--new-tab", "--no-focus")
+        if not ok:
+            failed.add(s.id)
+    closed = set()
+    for s, why in p["closes"]:
+        if s.id in failed:
+            print(f"Left open: {s.name()}: a pane in it couldn't be moved, so closing it could end that pane.")
+            refused += 1
+            continue
+        if act(f"close: {s.name()}, {s.pane_count} panes ({why})", "workspace", "close", s.id):
+            closed.add(s.id)
+        else:
+            refused += 1
+    for s, new in p["renames"]:
+        # A rename whose name another space still holds would collide.
+        clash = [o for o, _ in p["closes"] if o.label == new and o.id not in closed and apply]
+        if clash:
+            print(f'Left as is: {s.name()}: "{new}" is still taken by {clash[0].name()}, which stayed open.')
+            refused += 1
+            continue
+        act(f'rename: {s.name()} to "{new}"', "workspace", "rename", s.id, new)
+    for line in p["refused"] + p["notes"]:
+        print(line)
+    refused += len(p["refused"]) + len(p["notes"])
+
+    acts = len(p["moves"]) + len(p["closes"]) + len(p["renames"])
+    if not acts and not refused:
+        print("Nothing to tidy.")
+    elif not apply:
+        print(f"\nDry run: {len(p['moves'])} moves, {len(p['closes'])} closes, "
+              f"{len(p['renames'])} renames, {refused} left alone. Run with --apply to do this.")
+    else:
+        print(f"\nDone: {did} actions, {refused} left alone.")
+        if refused:
+            sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "rigtidy";
+  text = ''
+    exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
+  '';
+})
+#+end_src
+
+**** rigfit
+
+=rigfit= re-fits the calling seat's tmux window to its client: run =! rigfit= inside a seat that stays cramped after zooming it in herdr ([[https://linear.app/asabina/issue/VID-863][VID-863]]). It's temporary, until OpenRig stops pinning each seat's window to =window-size manual=. The script, its tests and its module live in [[file:openrig/rigfit/]]; this only imports the module.
+
+#+begin_src nix :noweb-ref home-darwin-imports
+./openrig/rigfit/default.nix
 #+end_src
 
 *** mise and rustup

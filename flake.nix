@@ -7,6 +7,9 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # The nixpkgs pin from before the VID-859 bump, kept only for packages
+    # that don't build at the newer pin (see the overlay in README.org).
+    nixpkgs-aug2026.url = "github:NixOS/nixpkgs/afe3d8ac4395617bdcdac9f188ac8717a062e014";
     flake-utils.url = "github:numtide/flake-utils";
     nix-darwin.url = "github:LnL7/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
@@ -42,7 +45,7 @@
           # See https://github.com/LnL7/nix-darwin#using-flake-inputs
           specialArgs = {
             inherit inputs;
-            inherit (machine) username dotfilesPath;
+            inherit (machine) username;
           };
 
           modules = [
@@ -55,7 +58,7 @@
               home-manager.useUserPackages = true;
               home-manager.extraSpecialArgs = {
                 inherit inputs;
-                inherit (machine) username dotfilesPath;
+                inherit (machine) username;
               };
               home-manager.users.${machine.username} = import ./home-darwin.nix;
               home-manager.verbose = true;

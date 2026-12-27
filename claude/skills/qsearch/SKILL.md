@@ -1,7 +1,7 @@
 ---
 name: qsearch
 description: "Use this skill when the user asks you to quickly research, investigate, look into, find out about, compare, summarize, or get up-to-speed on a topic that benefits from fresh information from the web. Trigger for prompts like 'research X', 'qsearch Y', 'what are the best Y for Z', 'compare A vs B', 'find me sources on...', 'is it true that...', 'what's the current state of...', 'dig into...', or any question where a good answer requires fetching and synthesizing web content. Also trigger when the user invokes `/qsearch`. This skill batches any necessary clarifying questions into ONE up-front round before executing, so the user can answer them, walk away, and return to a finished artifact instead of being pinged for follow-ups throughout. Do NOT trigger for narrow factual questions answerable from training data, for code lookups better served by Grep/Glob, when the user provides specific URLs to fetch (just fetch them), or when the user explicitly says 'no web search' / 'from what you know'."
-allowed-tools: WebSearch WebFetch AskUserQuestion Glob Grep Read Write mcp__claude_ai_Linear__get_issue mcp__claude_ai_Linear__save_issue mcp__claude_ai_Linear__list_projects mcp__claude_ai_Linear__get_project mcp__claude_ai_Linear__list_documents mcp__claude_ai_Linear__get_document mcp__claude_ai_Linear__create_document
+allowed-tools: WebSearch WebFetch AskUserQuestion Glob Grep Read Write mcp__claude_ai_Linear__RetrieveEntities mcp__claude_ai_Linear__UpdateIssue mcp__claude_ai_Linear__ListProjects mcp__claude_ai_Linear__ListDocuments mcp__claude_ai_Linear__CreateDocument
 ---
 
 # qsearch
@@ -22,7 +22,7 @@ This skill declares these tool categories in `allowed-tools`:
 - `AskUserQuestion` — the one-shot batch-clarification tool (Phase 2) and persistence confirmation (Phase 6).
 - `Glob`, `Grep`, `Read` — discover context in the calling directory (README, CLAUDE.md) to infer persistence target.
 - `Write` — persist the report as a markdown file when the user confirms.
-- Linear MCP tools (`list_projects`, `get_project`, `list_documents`, `get_document`, `create_document`) — persist the report as a Linear doc when the user confirms.
+- Linear MCP tools (`ListProjects`, `ListDocuments`, `RetrieveEntities`, `CreateDocument`) — persist the report as a Linear doc when the user confirms.
 
 If `WebSearch` and `WebFetch` are unavailable in the current session (e.g. policy restriction, offline environment), stop at the end of Phase 3 and return the research plan without executing it — do not attempt to answer from memory alone, and do not silently degrade to training-data facts as if they were fresh sources.
 
@@ -150,7 +150,7 @@ After printing the report to chat (Phase 5), offer to persist it as a named rese
 
 ### Ticket-scoped invocations
 
-If a ticket ID was explicitly part of the invocation (e.g. `qsearch VID-524`), read the ticket with `get_issue` before starting Phase 1. If the ticket does not look like a research-scoped ticket (e.g. it describes implementation work, a bug fix, or a feature rather than investigation), flag this before proceeding:
+If a ticket ID was explicitly part of the invocation (e.g. `qsearch VID-524`), read the ticket with `RetrieveEntities` before starting Phase 1. If the ticket does not look like a research-scoped ticket (e.g. it describes implementation work, a bug fix, or a feature rather than investigation), flag this before proceeding:
 
 > "VID-524 looks like an implementation ticket, not a research one. Running qsearch against it will produce a report but won't map naturally to the ticket's scope. Options: (a) proceed anyway, (b) I suggest creating a research sub-issue or blocking research ticket first — do you want me to outline that structure?"
 
@@ -207,12 +207,12 @@ If the user skips, stop. The chat output is the deliverable.
 
 ### Write
 
-- **Linear doc:** Use `create_document` with the report title and the full report content (adapted for Linear markdown — no front matter, inline metadata instead). Start the document body with `*[ai:claude-code]*` so readers know before diving in. If a `README: [Topic]` series doc exists in the target project, check it for any required internal structure or provenance block format and follow it.
+- **Linear doc:** Use `CreateDocument` with the report title and the full report content (adapted for Linear markdown — no front matter, inline metadata instead). Start the document body with `*[ai:claude-code]*` so readers know before diving in. If a `README: [Topic]` series doc exists in the target project, check it for any required internal structure or provenance block format and follow it.
 - **Markdown file:** Use `Write` to create the file with the kebab-case filename. Include a YAML front matter block with `title`, `date`, `scope`, and `sources` count. On the first line of the document body (after the front matter), add `> *Authored by Claude Code.*` so the attribution is visible before the content.
 
 ### Ticket status transition
 
-After the report is delivered to chat and persistence is handled (or skipped): if a ticket ID was explicitly part of the invocation (e.g. `qsearch VID-524`), call `save_issue` with `id: {ticket-id}` and `state: "In Review"`. Findings are ready for operator evaluation — the ticket should reflect that. No comment needed; the report itself is the artifact.
+After the report is delivered to chat and persistence is handled (or skipped): if a ticket ID was explicitly part of the invocation (e.g. `qsearch VID-524`), call `UpdateIssue` with `id: {ticket-id}` and `state: "In Review"`. Findings are ready for operator evaluation — the ticket should reflect that. No comment needed; the report itself is the artifact.
 
 Only apply this when a ticket ID was explicitly in the invocation. Do not transition on open-ended research queries with no ticket context.
 

@@ -38,6 +38,21 @@ pods:
             - "Bash(herdr pane get *)"
             - "Bash(herdr pane layout *)"
             - "Bash(herdr pane read *)"
+            # Linear: read issues, projects and comments; post and edit
+            # comments; create and update issues. These are the names Linear
+            # renamed its tools to (VID-837); they replace the old get_*,
+            # list_* and save_* allows, which were added to the live seat but
+            # never made it into this file.
+            - "mcp__claude_ai_Linear__RetrieveEntities"
+            - "mcp__claude_ai_Linear__SearchEntities"
+            - "mcp__claude_ai_Linear__ListIssues"
+            - "mcp__claude_ai_Linear__ListIssueLabels"
+            - "mcp__claude_ai_Linear__ListProjects"
+            - "mcp__claude_ai_Linear__ListTeams"
+            - "mcp__claude_ai_Linear__PostComment"
+            - "mcp__claude_ai_Linear__EditComment"
+            - "mcp__claude_ai_Linear__CreateIssue"
+            - "mcp__claude_ai_Linear__UpdateIssue"
           deny:
             - "Edit"
             - "Write"
@@ -46,6 +61,12 @@ pods:
             - "Bash(darwin-rebuild *)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(gh pr merge *)"
+            # No web reading from the lead (VID-791); these match the live seat.
+            - "WebSearch"
+            - "WebFetch"
+            - "Agent(web-fetch)"
+            - "mcp__exa"
+            - "mcp__claude-in-chrome"
       - id: builder
         agent_ref: "local:agents/builder"
         runtime: claude-code
@@ -67,11 +88,19 @@ pods:
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
-            - "Bash(gh pr merge *)"
+            # No gh pr merge deny (owner grant 12-22, VID-834): the builder runs
+            # merges the lead has reviewed; the lead's own deny above stays.
     edges:
       - kind: delegates_to
         from: lead
         to: builder
+      # VID-834: prompt alerts and stuck-row recovery go to the lead, not
+      # the kernel operator. OpenRig uses escalates_to only for a seat
+      # without exactly one delegation parent, so for the builder (sole
+      # parent: lead) this states the route rather than changing it.
+      - kind: escalates_to
+        from: builder
+        to: lead
 
   - id: host
     label: Live system
@@ -83,10 +112,17 @@ pods:
         cwd: "../../.."
         claude_permissions:
           allow:
-            - "Bash(darwin-rebuild build *)"
+            # Exact relative build (VID-852). Runs without sudo and writes
+            # ./result; with no "#attr" darwin-rebuild picks the configuration
+            # named after this host's LocalHostName.
+            - "Bash(darwin-rebuild build --flake .)"
             - "Bash(git status *)"
             - "Bash(git log *)"
             - "Bash(git rev-parse *)"
+            # Pull this checkout on the owner's chat go (VID-852), exact
+            # command only. mpull goes over HTTPS with the gh token, so it
+            # needs no Touch ID. Supersedes the SSH-only fetch of VID-836.
+            - "Bash(git mpull --ff-only origin main)"
           deny:
             - "Edit"
             - "Write"
@@ -127,8 +163,8 @@ pods:
             - "Bash(brew info *)"
             # Status only: `brew developer on`/`off` stays denied below.
             - "Bash(brew developer)"
-            - "Bash(printenv *)"
-            - "Bash(env)"
+            # No `env` or `printenv` allows: a bare dump puts every token in
+            # the transcript (VID-857). Read one named variable when needed.
           deny:
             - "Edit"
             - "Write"
@@ -160,3 +196,11 @@ edges:
   - kind: delegates_to
     from: dev.lead
     to: host.inspector
+  # VID-834: the applier and inspector each have two delegation parents, so
+  # without these their prompt alerts fell back to the kernel operator.
+  - kind: escalates_to
+    from: host.applier
+    to: dev.lead
+  - kind: escalates_to
+    from: host.inspector
+    to: dev.lead

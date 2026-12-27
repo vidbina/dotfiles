@@ -26,7 +26,7 @@ Local file paths are the exception: `path/to/file.ts:42` is already clickable in
 - **Link on first mention in every message.** Do not rely on a link given in an earlier turn — the reader may be on a phone, scrolled past it, or reading only the latest message.
 - **Link every item in a list.** If a summary names four tickets, all four are links. The one that isn't is the one they wanted.
 - **Pair with the gloss.** Every ticket or PR mention also carries a short (≤5 word) description of what it is. Link and gloss solve different halves: the gloss says whether it's worth opening, the link makes opening it cheap.
-- **When a tool returns a URL, keep it.** `gh pr create`, `save_issue`, `preview-stories`, and Chromatic all hand back a URL. Passing back only the number is discarding what was already in hand.
+- **When a tool returns a URL, keep it.** `gh pr create`, `CreateIssue`, `preview-stories`, and Chromatic all hand back a URL. Passing back only the number is discarding what was already in hand.
 
 ## Anti-patterns
 

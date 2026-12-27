@@ -30,6 +30,28 @@ in_app_browser = false
 computer_use = false
 image_generation = false
 memories = false
+# No sub-agents or collaboration tools (VID-847; operator-agent's research,
+# 2026-12-23). Codex's thread tools run in the TUI process, outside the
+# sandbox, and can reach every thread under ~/.codex, the owner's included.
+multi_agent = false
+multi_agent_v2 = false
+
+[agents]
+enabled = false
+
+[multi_agent_v2]
+disable_native_tools = true
+
+# Takes the codex_tui name so Codex's built-in thread server never starts. The
+# placeholder command never runs; it's there because a table without a
+# transport fails to load (see the note on MCP servers below). This is only
+# partial: the TUI may still offer list_threads and read_thread through its
+# own fallback, so the editor can still read other threads. Real isolation
+# needs a separate CODEX_HOME for this seat, with its own login (owner, at the
+# Mac).
+[mcp_servers.codex_tui]
+command = 'user-helper'
+enabled = false
 
 # MCP servers in the owner's config.toml on 2026-12-19. Only servers that
 # config.toml defines can be listed: a table here for a server it lacks fails

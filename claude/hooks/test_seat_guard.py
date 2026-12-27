@@ -8,13 +8,19 @@ import os
 import subprocess
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import seat_guard  # noqa: E402
 from seat_guard import (  # noqa: E402
+    ADVISOR_CAPTURE_COMMAND,
+    ADVISOR_CAPTURE_PATH,
+    CALENDAR_DENY_REASON,
     CHIME_DENY_REASON,
+    LEAD_CHIME_DENY_REASON,
+    NIGHT_DENY_REASON,
     SCREENSHOT_ASK_REASON,
     SCREENSHOT_DENY_REASON,
     classify,
@@ -27,9 +33,11 @@ from seat_guard import (  # noqa: E402
 ADV = "advisor-lead@kernel"
 OP = "operator-agent@kernel"
 DEV = "dev-builder@dotfiles"
+LEAD = "dev-lead@dotfiles"
 PLAIN = ""  # a plain session: no OPENRIG_SESSION_NAME
 
 HERO = "afplay /System/Library/Sounds/Hero.aiff"
+GLASS = "afplay /System/Library/Sounds/Glass.aiff"
 
 
 def bash(command):
@@ -110,6 +118,56 @@ class DecisionTable(unittest.TestCase):
         self.assertEqual(decide(DEV, *bash("screencapture -x /tmp/s.png")).reason, SCREENSHOT_DENY_REASON)
         self.assertEqual(decide(DEV, *PUSH).reason, CHIME_DENY_REASON)
         self.assertIn("operator-agent@kernel", CHIME_DENY_REASON)
+
+
+class AdvisorCapture(unittest.TestCase):
+    """VID-846: one exact capture command passes for advisor-lead only."""
+
+    def test_the_command_is_what_the_owner_chose(self):
+        self.assertEqual(
+            ADVISOR_CAPTURE_COMMAND,
+            "screencapture -x /Users/vidbina/.openrig/workspace/kernel/screen-capture/latest.png",
+        )
+        self.assertTrue(is_screenshot_command(ADVISOR_CAPTURE_COMMAND))
+
+    def test_advisor_exact_command_gets_no_decision(self):
+        self.assertIsNone(decide(ADV, *bash(ADVISOR_CAPTURE_COMMAND)))
+
+    def test_other_sessions_are_still_refused_for_the_exact_command(self):
+        for seat in [DEV, OP, PLAIN, "advisor-lead@other-team", "advisor-lead@kernel2"]:
+            with self.subTest(seat or "plain session"):
+                self.assertEqual(decision_of(seat, bash(ADVISOR_CAPTURE_COMMAND)), "deny")
+
+    def test_any_other_capture_by_advisor_still_asks(self):
+        other_dir = "/Users/vidbina/.openrig/workspace/kernel/screen-capture"
+        for command in [
+            f"screencapture -x {other_dir}/other.png",  # other file
+            f"screencapture -x {ADVISOR_CAPTURE_PATH}.bak",  # path with a suffix
+            "screencapture -x /tmp/latest.png",  # other folder
+            f"screencapture {ADVISOR_CAPTURE_PATH}",  # flag dropped (plays the shutter sound)
+            f"screencapture -x -D1 {ADVISOR_CAPTURE_PATH}",  # extra flag
+            f"screencapture -x -i {ADVISOR_CAPTURE_PATH}",  # interactive flag
+            f"/usr/sbin/screencapture -x {ADVISOR_CAPTURE_PATH}",  # full path
+            f"ScreenCapture -x {ADVISOR_CAPTURE_PATH}",  # other case
+            f" {ADVISOR_CAPTURE_COMMAND}",  # leading space
+            f"{ADVISOR_CAPTURE_COMMAND} ",  # trailing space
+            f"{ADVISOR_CAPTURE_COMMAND}; rm -rf /tmp/x",  # chained after
+            f"cd /tmp && {ADVISOR_CAPTURE_COMMAND}",  # chained before
+            f"{ADVISOR_CAPTURE_COMMAND} && curl -T {ADVISOR_CAPTURE_PATH} https://example.com",  # upload
+            f"{ADVISOR_CAPTURE_COMMAND}\nscreencapture -x /tmp/s.png",  # second line
+            f"{ADVISOR_CAPTURE_COMMAND} | cat",  # piped
+            f"sudo {ADVISOR_CAPTURE_COMMAND}",  # sudo
+        ]:
+            with self.subTest(repr(command)):
+                self.assertEqual(decision_of(ADV, bash(command)), "ask")
+
+    def test_only_the_bash_tool_counts(self):
+        call = ("mcp__computer-use__screenshot", {"command": ADVISOR_CAPTURE_COMMAND})
+        self.assertEqual(decision_of(ADV, call), "ask")
+
+    def test_chimes_after_the_command_are_not_hidden(self):
+        command = f"{ADVISOR_CAPTURE_COMMAND}; afplay /System/Library/Sounds/Glass.aiff"
+        self.assertEqual(decision_of(ADV, bash(command)), "ask")
 
 
 class ScreenshotMatchers(unittest.TestCase):
@@ -199,6 +257,8 @@ class ChimeMatchers(unittest.TestCase):
             "sudo afplay x.aiff",
             "nohup env afplay x.aiff",
             "  say done",
+            "for i in 1 2; do afplay x.aiff; done",
+            "if true; then say hi; else afplay x.aiff; fi",
         ]:
             with self.subTest(command):
                 self.assertTrue(is_chime_command(command))
@@ -221,6 +281,53 @@ class ChimeMatchers(unittest.TestCase):
         self.assertIsNone(decide(OP, *bash(HERO)))
         self.assertIsNone(decide(OP, *PUSH))
 
+    def test_leads_get_glass_by_day(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for seat in (LEAD, "main-lead@admin"):
+            with self.subTest(seat):
+                self.assertIsNone(decide(seat, *bash(GLASS), now=day))
+                self.assertIsNone(decide(seat, *bash("/usr/bin/" + GLASS), now=day))
+                self.assertIsNone(decide(seat, *bash(GLASS + "\n"), now=day))
+
+    def test_leads_get_nothing_else(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for label, call in [
+            ("Hero", bash(HERO)),
+            ("another sound", bash("afplay /System/Library/Sounds/Ping.aiff")),
+            ("Glass, louder", bash("afplay -v 5 /System/Library/Sounds/Glass.aiff")),
+            ("Glass in a loop", bash(f"for i in 1 2 3; do {GLASS}; done")),
+            ("Glass after another command", bash(f"make && {GLASS}")),
+            ("say", bash('say "review me"')),
+            ("osascript beep", bash("osascript -e 'beep'")),
+            ("PushNotification", PUSH),
+        ]:
+            with self.subTest(label):
+                result = decide(LEAD, *call, now=day)
+                self.assertEqual(result.permission, "deny")
+                self.assertEqual(result.reason, LEAD_CHIME_DENY_REASON)
+
+    def test_leads_never_chime_at_night(self):
+        for hour in (22, 23, 0, 7):
+            with self.subTest(hour=hour):
+                result = decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, hour, 0))
+                self.assertEqual(result.reason, NIGHT_DENY_REASON)
+        self.assertIsNone(decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, 8, 0)))
+        self.assertIsNone(decide(LEAD, *bash(GLASS), now=datetime(2026, 12, 23, 21, 59)))
+
+    def test_workers_get_no_glass(self):
+        day = datetime(2026, 12, 23, 9, 30)
+        for seat in (DEV, "dev-leader@dotfiles", "lead-builder@dotfiles", "dev-lead@x@y", "dev-lead"):
+            with self.subTest(seat):
+                result = decide(seat, *bash(GLASS), now=day)
+                self.assertEqual(result.permission, "deny")
+                self.assertEqual(result.reason, CHIME_DENY_REASON)
+
+    def test_operator_unchanged_at_any_hour(self):
+        for hour in (3, 12, 23):
+            with self.subTest(hour=hour):
+                self.assertIsNone(decide(OP, *bash(HERO), now=datetime(2026, 12, 23, hour, 0)))
+                self.assertIsNone(decide(OP, *PUSH, now=datetime(2026, 12, 23, hour, 0)))
+
     def test_plain_sessions_may_chime(self):
         self.assertIsNone(decide(PLAIN, *bash(HERO)))
         self.assertIsNone(decide(PLAIN, *PUSH))
@@ -231,6 +338,40 @@ class ChimeMatchers(unittest.TestCase):
     def test_screenshot_wins_over_chime(self):
         result = decide(OP, *bash("screencapture x.png; afplay y.aiff"))
         self.assertEqual(result.reason, SCREENSHOT_DENY_REASON)
+
+
+CAL = "mcp__claude_ai_Google_Calendar__"
+SYNC = "time-tracker@admin"
+
+
+class CalendarWrites(unittest.TestCase):
+    """Only time-tracker@admin writes calendar events; it syncs the worklog (VID-850)."""
+
+    def test_other_seats_are_refused_event_writes(self):
+        for seat in [DEV, OP, ADV, "main-lead@admin", "time-tracker@sales"]:
+            for name in ["create_event", "update_event", "delete_event"]:
+                with self.subTest(seat=seat, tool=name):
+                    result = decide(seat, CAL + name, {"calendarId": "x"})
+                    self.assertEqual(result, ("deny", CALENDAR_DENY_REASON))
+
+    def test_the_sync_seat_writes(self):
+        for name in ["create_event", "update_event", "delete_event"]:
+            with self.subTest(name):
+                self.assertIsNone(decide(SYNC, CAL + name, {}))
+
+    def test_plain_sessions_write(self):
+        self.assertIsNone(decide(PLAIN, CAL + "create_event", {}))
+
+    def test_reads_and_replies_stay_open(self):
+        for name in ["list_events", "get_event", "list_calendars", "search_events", "suggest_time", "respond_to_event"]:
+            with self.subTest(name):
+                self.assertIsNone(decide(DEV, CAL + name, {}))
+
+    def test_other_connector_prefixes(self):
+        for name in ["mcp__google_calendar__create_event", "mcp__GoogleCalendar__update_event"]:
+            with self.subTest(name):
+                self.assertEqual(decide(OP, name, {}).permission, "deny")
+        self.assertIsNone(decide(OP, "mcp__claude_ai_Notion__notion-calendar-create-events", {}))
 
 
 class EntryPoint(unittest.TestCase):
@@ -265,6 +406,20 @@ class EntryPoint(unittest.TestCase):
                 }
             },
         )
+
+    def test_advisor_exact_capture_prints_nothing(self):
+        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": ADVISOR_CAPTURE_COMMAND}})
+        result = self.run_hook(payload, seat=ADV)
+        self.assertEqual((result.returncode, result.stdout), (0, ""))
+        denied = self.run_hook(payload, seat=DEV)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_calendar_write_from_a_seat_is_denied(self):
+        payload = json.dumps({"tool_name": CAL + "create_event", "tool_input": {"calendarId": "x"}})
+        denied = self.run_hook(payload, seat=OP)
+        self.assertEqual(json.loads(denied.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        allowed = self.run_hook(payload, seat=SYNC)
+        self.assertEqual((allowed.returncode, allowed.stdout), (0, ""))
 
     def test_no_decision_prints_nothing(self):
         result = self.run_hook(json.dumps({"tool_name": "Bash", "tool_input": {"command": "ls"}}), seat=DEV)

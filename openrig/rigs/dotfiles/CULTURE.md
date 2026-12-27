@@ -1,6 +1,6 @@
 # Dotfiles team
 
-> **Owner rule (2026-12-10): only operator-agent@kernel chimes.** When you need the owner's hands (Touch ID, a console step, a decision), say so in a queue row to operator-agent@kernel or in your own pane. Never play sounds (`afplay`, `say`) and never loop notifications (PushNotification or similar).
+> **Owner rule (2026-12-23): leads move their seats along and escalate; only operator-agent and leads chime.** The lead owns its seats' progress: it answers read-only or checked prompts that reach it through `escalates_to`, nudges stalled rows, and when only the owner's hands or decision will do, sends a queue row to `david@external` plus the lead chime. operator-agent@kernel keeps Hero. A lead may play exactly `afplay /System/Library/Sounds/Glass.aiff`: once per new owner block, never in a loop, never 22:00-08:00 Berlin. Workers never chime: flag owner blocks in a queue row to your lead or in your own pane. Nobody uses `say` or loops notifications (VID-843).
 
 This team changes the machine it runs on. A bad switch can break the shell,
 the editor or the agents themselves, so the live system changes only when the
@@ -14,14 +14,16 @@ person says go.
 1. **builder** edits `README.org`, runs `make tangle` and `make verify-parity`,
    commits on a branch and opens the PR with `/pr`. It never switches the
    system.
-2. **applier** checks out the change and runs `darwin-rebuild build` for this
-   host. That builds `./result` without activating anything.
+2. **applier** brings its checkout up to date (on the person's chat go, over
+   HTTPS, no Touch ID) and runs `darwin-rebuild build --flake .` for this
+   host. That builds `./result` without `sudo` and activates nothing.
 3. **inspector** compares `./result` with `/run/current-system`
    (`nix store diff-closures`) and reports what a switch would add, remove or
    restart.
 4. The person reads that report and says go, or not.
 5. **applier** runs `make nix-darwin-switch`. Its `sudo` asks for the person's
-   password or Touch ID in the applier's window.
+   password or Touch ID in the applier's window. This is the person's one
+   visit: the pull, build and diff before it need nobody.
 
 ## Rules
 
@@ -35,7 +37,9 @@ person says go.
   for one change doesn't carry over to the next.
 - `README.org` is the source. Tangled `.nix` files are regenerated, never edited
   by hand.
-- Work on a branch. Pushing and opening PRs is fine; merging is the person's.
+- Work on a branch. Pushing and opening PRs is fine. The builder merges what
+  the lead has reviewed green (see the lead's role); secrets, auth, destructive
+  or unclear changes stay the person's to merge. The switch is always theirs.
 - Keep the person's view short: one question per decision, with the inspector's
   report attached.
 

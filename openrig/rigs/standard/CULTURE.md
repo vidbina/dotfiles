@@ -22,10 +22,22 @@ reviewer, a publisher or a designer. Generated from the dotfiles template
   prompt. Web reading goes to the researcher; shell and file work to the
   builder. A worker that hits a prompt it lacks permission for notes it and
   carries on.
-- **Only operator-agent@kernel chimes.** When you need the owner's hands
-  (Touch ID, a console step, a decision), say so in a queue row to
-  operator-agent@kernel or in your own pane. Never play sounds (`afplay`,
-  `say`) and never loop notifications.
+- **Leads move their seats along.** The lead owns its seats' progress. When
+  a seat's prompt reaches it through an `escalates_to` edge, it answers once
+  if the prompt is read-only or already checked. It nudges stalled rows. When
+  only the owner's hands or decision will do (Touch ID, a console step, a
+  decision), it escalates: a queue row to `david@external`, plus the lead
+  chime.
+- **Chimes: operator-agent keeps its sound, leads get one, workers never.**
+  operator-agent@kernel keeps Hero. A lead may play exactly
+  `afplay /System/Library/Sounds/Glass.aiff`:
+  - once per new owner block, never in a loop;
+  - only when the owner's hands or decision are needed;
+  - never 22:00-08:00 Berlin.
+
+  Workers never chime: they flag owner blocks in a queue row to their lead or
+  in their own pane. Nobody uses `say` or loops notifications. The seat guard
+  enforces the seat, the sound and the night window (VID-843).
 - **LinkedIn and other no-automation sites:** only with the owner's OK for
   that task, a handful of profiles, slowly. Otherwise use other sources.
 - **Display names are `<role>@<team>`.** Seat addresses stay
@@ -37,10 +49,15 @@ reviewer, a publisher or a designer. Generated from the dotfiles template
   your queue rows) and tell the lead you're ready for a fresh start.
 - **Never dump environment values.** Read one named variable if you must;
   never run `env` or a bare `printenv`.
+- If a Linear tool returns 'no such tool', the connector renamed its tools. Run ToolSearch 'linear' for the current names before reporting Linear as down.
 
 ## Rules
 
 - Every change belongs to a Linear issue. Findings and decisions go into its
   threads with `/comment`.
-- Work on a branch. Merging is the owner's.
+- Work on a branch. The lead may merge in its own repo: merge, then tell the
+  owner, when the repo has a verification stage the owner approved;
+  otherwise ask the owner first. Changes to the verification chain, secrets,
+  auth, permissions, hooks, rules and skills, and destructive changes stay the
+  owner's to merge (VID-848; details in the lead role).
 - Keep the owner's view short: one question per decision, with the evidence.

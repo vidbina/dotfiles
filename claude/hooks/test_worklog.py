@@ -32,7 +32,6 @@ from worklog import (  # noqa: E402
     humanize_branch,
     humanize_subject,
     is_injected_prompt,
-    is_scheduled_prompt,
     mark_synced,
     match_origin,
     nearest_slot,
@@ -314,6 +313,65 @@ class InjectedPrompts(unittest.TestCase):
             with self.subTest(prompt[:30]):
                 self.assertTrue(is_injected_prompt(prompt))
 
+    def test_daemon_prompts_tagged_human_before_vid_828(self):
+        # Shapes from Claude transcripts, 12-08..12-22, that the classifier
+        # still tagged human (bodies shortened). Overnight, the pasted watchdog
+        # nudges were most of them: 279 of the repeated shapes.
+        for prompt in [
+            '\n\n<pasted_content id="43a0">\n[OpenRig watchdog scheduler · policy: '
+            "parked-owner-consumer · job: 01M6TZ8SBBQDBD]\nYou are parked",
+            '<pasted_content id="5df3">\n[OpenRig watchdog scheduler · policy: periodic-reminder'
+            " · 2 jobs · digest: digest-1]\n",
+            '\n\n<pasted_content id="6008">\nFrom: daemon@kernel\nTo: dev-researcher@dotfiles\n---\n'
+            "Your queue row qitem-20261219100851-46a3d15c to dev-lead@dotfiles is still held",
+            '\n\n<pasted_content id="5ffa">\nUrgent (marked by main-lead@admin):\n'
+            "From: main-lead@admin\nTo: time-tracker@admin\nSent: 12-21 22:42Z · gen 1\n---\nhi",
+            '\n\n<pasted_content id="5ffa">\nRecovered queue notification: a wake that failed before '
+            "input is retried once when the current binding is reachable again.\n"
+            "Urgent (marked by main-lead@admin):\nFrom: main-lead@admin\nTo: time-tracker@admin\n"
+            "Sent: 12-21 21:06Z · gen c54dab73\n---\nQueue handoff: qitem-1 - check your queue.",
+            '\n\n<pasted_content id="df22">\nOpenRig-generated identity context (not a project task):\n'
+            "desk-clerk@research\n",
+            "OpenRig-generated identity context (not a project task):\nweb-scout@research\n",
+            "14 held messages were kept for this seat and not delivered: read them with "
+            "rig seat held-messages main-lead@admin.",
+            "1 held message was kept for this seat and not delivered: read it with "
+            "rig seat held-messages advisor-lead@kernel.",
+            "Automatic input is no longer held. 1 held message was kept for this seat and not "
+            "delivered: read it with rig seat held-messages advisor-lead@kernel.",
+            # The envelope-less wake dev-lead described; not seen in Claude
+            # transcripts, covered so a daemon that sends it is still agent time.
+            "Queue handoff: qitem-20261222120946-5d8992686d149ad2 - check your queue.",
+            '<pasted_content id="dc70">\nQueue handoff: qitem-1 - check your queue.',
+        ]:
+            with self.subTest(prompt[:40]):
+                self.assertTrue(is_injected_prompt(prompt))
+
+    def test_remote_control_reattach_after_a_relaunch(self):
+        # operator-agent@kernel types /rc into a seat it relaunched; seen as a
+        # "human" beat ~4 s after an agent beat in the same seat (12-23).
+        for prompt in [
+            "/rc",
+            "/rc main-lead@admin",
+            "  /rc dev-builder@dotfiles \n",
+            "\n/rc\n",
+        ]:
+            with self.subTest(prompt):
+                self.assertTrue(is_injected_prompt(prompt))
+                self.assertEqual(prompt_origin(prompt), "agent")
+
+    def test_prompts_that_only_mention_rc_stay_human(self):
+        for prompt in [
+            "why did /rc fail after the relaunch?",
+            "run /rc main-lead@admin for me",
+            "/rc main-lead@admin\nand then look at the queue",
+            "/rcx",
+            "/rc-status",
+        ]:
+            with self.subTest(prompt):
+                self.assertFalse(is_injected_prompt(prompt))
+                self.assertEqual(prompt_origin(prompt), "human")
+
     def test_prompts_a_person_typed(self):
         for prompt in [
             "",
@@ -327,6 +385,11 @@ class InjectedPrompts(unittest.TestCase):
             '<pasted_content id="ab12">\nFrom: alice@example.com\nTo: bob@example.com\n'
             "Sent: Monday, December 21, 2026 9:12 AM\nSubject: invoice",
             '<pasted_content id="ab12">\nFrom: Alice <alice@example.com>\nTo: bob@example.com\nhello',
+            # Seat-like addresses are dotless; a pasted email without Sent: stays human.
+            '<pasted_content id="ab12">\nFrom: alice@example.com\nTo: bob@example.com\n---\nhi',
+            "the watchdog said [OpenRig watchdog scheduler] again",
+            "why were 14 held messages kept for this seat?",
+            "Urgent (marked by me): look at the queue",
             # Typed text before a pasted delivery: a person wrote this prompt.
             'look at this:\n<pasted_content id="ab12">\nFrom: dev-lead@dotfiles\n'
             "To: dev-builder@dotfiles\nSent: 12-21 17:07Z\n---\nhi",
@@ -449,14 +512,14 @@ class Plan(unittest.TestCase):
             beat(T0 + "00:00", cwd=""),
             beat(T0 + "01:00", cwd=""),
             beat(T0 + "02:00", cwd="/r", branch="x/vid-1-real-work"),
-            beat("2026-12-21T23:00:00", cwd="", project="pb"),
+            beat("2026-12-21T23:00:00", cwd="", project="other-team"),
         ]
         result = plan(beats, self.no_git)
         self.assertEqual([b["summary"] for b in result["blocks"]], ["dotfiles: real work"])
         self.assertEqual(result["blocks"][0]["heartbeats"], 1)
-        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "pb": {"no_folder": 1}})
+        self.assertEqual(result["skipped"], {"dotfiles": {"no_folder": 2}, "other-team": {"no_folder": 1}})
         # Skipped rows still count for marking them synced.
-        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "pb": "2026-12-21T23:00:00"})
+        self.assertEqual(result["latest_ts"], {"dotfiles": T0 + "02:00", "other-team": "2026-12-21T23:00:00"})
         self.assertEqual(
             result["totals"],
             {
@@ -551,9 +614,9 @@ class Migration(unittest.TestCase):
         db = Path(tmp, "worklog.db")
         with closing(sqlite3.connect(str(db))) as conn:
             conn.executescript(OLD_SCHEMA)
-            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'pb', '')")
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T10:00:00', 'other-team', '')")
             conn.execute(
-                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'pb', '/p', 1)"
+                "INSERT INTO heartbeats(ts, project, cwd, flushed) VALUES('2026-12-01T10:00:00', 'other-team', '/p', 1)"
             )
             conn.commit()
         return db
@@ -565,8 +628,8 @@ class Migration(unittest.TestCase):
     def test_first_heartbeat_adds_nullable_branch_and_origin_columns(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "x/vid-1-a")
-            record_heartbeat(db, "2026-12-21T10:01:00", "pb", "/p", "", "agent")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p", "x/vid-1-a")
+            record_heartbeat(db, "2026-12-21T10:01:00", "other-team", "/p", "", "agent")
             self.assertEqual(
                 self.columns(db),
                 ["ts", "project", "cwd", "flushed", "source", "branch", "origin",
@@ -592,7 +655,7 @@ class Migration(unittest.TestCase):
             with closing(sqlite3.connect(str(db))) as conn:
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
                 conn.commit()
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p")
             self.assertEqual(self.columns(db)[-7:-5], ["branch", "origin"])
 
     def test_a_vid_830_database_gets_the_vid_832_columns(self):
@@ -602,7 +665,7 @@ class Migration(unittest.TestCase):
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN branch TEXT")
                 conn.execute("ALTER TABLE heartbeats ADD COLUMN origin TEXT")
                 conn.commit()
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p", "b", "agent", "s1", "/t/s1.jsonl", "p1", "lead@rig")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p", "b", "agent", "s1", "/t/s1.jsonl", "p1", "lead@rig")
             self.assertEqual(self.columns(db)[-5:], ["session_id", "transcript_path", "prompt_id", "origin_set", "seat"])
             with closing(sqlite3.connect(str(db))) as conn:
                 rows = conn.execute(
@@ -620,7 +683,7 @@ class Migration(unittest.TestCase):
     def test_missing_payload_ids_are_null_and_no_seat_is_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp, "worklog.db")
-            record_heartbeat(db, "2026-12-21T10:00:00", "pb", "/p")
+            record_heartbeat(db, "2026-12-21T10:00:00", "other-team", "/p")
             with closing(sqlite3.connect(str(db))) as conn:
                 row = conn.execute("SELECT session_id, transcript_path, prompt_id, origin_set, seat FROM heartbeats").fetchone()
             self.assertEqual(row, (None, None, None, "hook", ""))
@@ -629,7 +692,7 @@ class Migration(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             db = self.old_db(tmp)
             before = db.read_bytes()
-            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "pb", "", "claude-code", None, None)])
+            self.assertEqual(read_pending(db), [Beat("2026-12-20T10:00:00", "other-team", "", "claude-code", None, None)])
             self.assertEqual(db.read_bytes(), before)
             self.assertNotIn("branch", self.columns(db))
             self.assertNotIn("origin", self.columns(db))
@@ -889,82 +952,33 @@ def typed_record(local_ts, cwd, text, prompt_id):
     return user_record(local_ts, cwd, text, promptId=prompt_id, promptSource="typed", turnOrigin="human")
 
 
-def fire_record(local_ts, cwd):
-    return json.dumps(
-        {"type": "system", "subtype": "scheduled_task_fire", "cwd": cwd, "timestamp": utc(local_ts),
-         "content": "Running scheduled task (Dec 21 9:00pm)"}
-    )
+class HookRecordsIdsAndSeat(unittest.TestCase):
+    """VID-832: the hook stores the payload's ids and the OpenRig seat.
 
+    Whether the prompt is a scheduled fire is fired_by_schedule's call
+    (VID-828, ScheduledFires below); this only checks what gets recorded.
+    """
 
-class ScheduledPrompts(unittest.TestCase):
-    """VID-832: the hook tags a scheduled task's prompt agent, a typed one human."""
-
-    NOW = "2026-12-21T21:00:00"
-
-    def now(self):
-        return datetime.fromisoformat(self.NOW).astimezone()
-
-    def transcript(self, tmp, *lines):
-        path = Path(tmp, "s1.jsonl")
-        path.write_text("\n".join(lines) + "\n")
-        return str(path)
-
-    def test_the_prompts_own_record_decides(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self.transcript(
-                tmp,
-                fire_record("2026-12-21T20:59:59", "/r"),
-                scheduled_prompt_record("2026-12-21T20:59:59", "/r", "/worklog sync", "p-sched"),
-                typed_record("2026-12-21T21:00:00", "/r", "/worklog sync", "p-typed"),
-            )
-            self.assertTrue(is_scheduled_prompt(path, "p-sched", self.now()))
-            # A slash command typed by hand, even right after a scheduled run.
-            self.assertFalse(is_scheduled_prompt(path, "p-typed", self.now()))
-
-    def test_a_recent_fire_counts_when_the_prompt_record_is_missing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            recent = self.transcript(tmp, fire_record("2026-12-21T20:59:58", "/r"))
-            self.assertTrue(is_scheduled_prompt(recent, "p-unknown", self.now()))
-            self.assertTrue(is_scheduled_prompt(recent, "", self.now()))
-        with tempfile.TemporaryDirectory() as tmp:
-            old = self.transcript(tmp, fire_record("2026-12-21T20:50:00", "/r"))
-            self.assertFalse(is_scheduled_prompt(old, "p-unknown", self.now()))
-
-    def test_tool_results_with_the_same_prompt_id_do_not_decide(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = self.transcript(
-                tmp,
-                scheduled_prompt_record("2026-12-21T20:59:59", "/r", "watch", "p1"),
-                user_record("2026-12-21T21:00:00", "/r", [{"type": "tool_result", "tool_use_id": "t"}], promptId="p1"),
-            )
-            self.assertTrue(is_scheduled_prompt(path, "p1", self.now()))
-
-    def test_no_transcript_means_the_text_decides(self):
-        self.assertFalse(is_scheduled_prompt("", "p1", self.now()))
-        self.assertFalse(is_scheduled_prompt("/no/such/transcript.jsonl", "p1", self.now()))
-        with tempfile.TemporaryDirectory() as tmp:
-            self.assertFalse(is_scheduled_prompt(self.transcript(tmp, "not json {", ""), "p1", self.now()))
-
-    def test_the_hook_records_ids_seat_and_scheduled_origin(self):
+    def test_the_hook_records_ids_seat_and_origin(self):
         script = str(Path(worklog.__file__).resolve())
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
             Path(home, ".claude").mkdir()
             Path(project, ".worklog-project").write_text("dotfiles\n")
-            now = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-            transcript = self.transcript(
-                home,
-                scheduled_prompt_record(now, project, "/loop watch", "p-sched"),
-                typed_record(now, project, "/worklog sync", "p-typed"),
-            )
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            reply = json.dumps({"type": "assistant", "timestamp": now, "cwd": project, "message": {"content": []}})
+            fired = Path(home, "fired.jsonl")
+            fired.write_text("".join(line + "\n" for line in fire_tail(at=now)))
+            typed = Path(home, "typed.jsonl")
+            typed.write_text("".join(line + "\n" for line in fire_tail(at=now) + [fire_prompt_record(at=now), reply]))
             env = {k: v for k, v in os.environ.items() if k != "OPENRIG_SESSION_NAME"}
             env["HOME"] = home
             runs = [
-                ("p-sched", "/loop watch", dict(env, OPENRIG_SESSION_NAME="lead@rig")),
-                ("p-typed", "/worklog sync", env),  # outside a rig
+                ("p-sched", fired, dict(env, OPENRIG_SESSION_NAME="lead@rig")),
+                ("p-typed", typed, env),  # outside a rig
             ]
-            for prompt_id, prompt, run_env in runs:
-                stdin = json.dumps({"cwd": project, "prompt": prompt, "session_id": "s1",
-                                    "transcript_path": transcript, "prompt_id": prompt_id})
+            for prompt_id, transcript, run_env in runs:
+                stdin = json.dumps({"cwd": project, "prompt": "/worklog sync", "session_id": "s1",
+                                    "transcript_path": str(transcript), "prompt_id": prompt_id})
                 out = subprocess.run([sys.executable, script, "heartbeat"], input=stdin,
                                      capture_output=True, text=True, env=run_env, check=False)
                 self.assertEqual(out.stdout, "OK\n", out.stderr)
@@ -975,8 +989,8 @@ class ScheduledPrompts(unittest.TestCase):
             self.assertEqual(
                 rows,
                 [
-                    ("agent", "s1", transcript, "p-sched", "hook", "lead@rig"),
-                    ("human", "s1", transcript, "p-typed", "hook", ""),
+                    ("agent", "s1", str(fired), "p-sched", "hook", "lead@rig"),
+                    ("human", "s1", str(typed), "p-typed", "hook", ""),
                 ],
             )
 
@@ -1147,7 +1161,7 @@ class MarkSynced(unittest.TestCase):
                         ("2026-12-20T09:00:00", "dotfiles", "/r"),
                         ("2026-12-20T09:05:00", "dotfiles", ""),  # skipped by the plan
                         ("2026-12-20T09:10:00", "dotfiles", "/r"),  # after latest_ts
-                        ("2026-12-20T09:00:00", "pb", "/w"),  # another project
+                        ("2026-12-20T09:00:00", "other-team", "/w"),  # another project
                     ],
                 )
             self.assertEqual(mark_synced(db, "dotfiles", "2026-12-20T09:05:00"), 1)
@@ -1159,17 +1173,216 @@ class MarkSynced(unittest.TestCase):
                     ("2026-12-20T09:00:00", "dotfiles", "/r", 1),
                     ("2026-12-20T09:05:00", "dotfiles", "", 0),
                     ("2026-12-20T09:10:00", "dotfiles", "/r", 0),
-                    ("2026-12-20T09:00:00", "pb", "/w", 0),
+                    ("2026-12-20T09:00:00", "other-team", "/w", 0),
                 ],
             )
             script = str(Path(worklog.__file__).resolve())
             out = subprocess.run(
                 [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:10:00", "--db", str(db)],
-                capture_output=True, text=True, check=False,
+                capture_output=True, text=True, check=False, env=seat_env(""),
             )
             self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
-            bad = subprocess.run([sys.executable, script, "mark", "dotfiles", "--db", str(db)], capture_output=True, text=True, check=False)
+            bad = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env(""),
+            )
             self.assertEqual(bad.returncode, 2)
+
+
+def seat_env(seat: str) -> dict:
+    """The test's environment with OPENRIG_SESSION_NAME set to seat, or unset for ""."""
+    env = {k: v for k, v in os.environ.items() if k != "OPENRIG_SESSION_NAME"}
+    if seat:
+        env["OPENRIG_SESSION_NAME"] = seat
+    return env
+
+
+class SyncSeatOnly(unittest.TestCase):
+    """Only time-tracker@admin (or a plain session) marks heartbeats synced (VID-850)."""
+
+    def test_who_may_mark(self):
+        self.assertTrue(worklog.may_mark_synced("time-tracker@admin"))
+        self.assertTrue(worklog.may_mark_synced(""))
+        for seat in ["main-lead@admin", "dev-lead@dotfiles", "operator-agent@kernel", "time-tracker@sales"]:
+            with self.subTest(seat):
+                self.assertFalse(worklog.may_mark_synced(seat))
+
+    def _db(self, tmp):
+        db = Path(tmp, "worklog.db")
+        with closing(sqlite3.connect(str(db))) as conn, conn:
+            worklog.migrate(conn)
+            conn.execute("INSERT INTO heartbeats(ts, project, cwd) VALUES('2026-12-20T09:00:00', 'dotfiles', '/r')")
+        return db
+
+    def _flushed(self, db):
+        with closing(sqlite3.connect(str(db))) as conn:
+            return conn.execute("SELECT flushed FROM heartbeats").fetchone()[0]
+
+    def test_other_seats_mark_nothing(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            for seat in ["dev-lead@dotfiles", "operator-agent@kernel"]:
+                with self.subTest(seat):
+                    out = subprocess.run(
+                        [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                        capture_output=True, text=True, check=False, env=seat_env(seat),
+                    )
+                    self.assertEqual(out.returncode, 3)
+                    self.assertIn("time-tracker@admin", out.stderr)
+                    self.assertEqual(self._flushed(db), 0)
+
+    def test_the_sync_seat_marks(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "mark", "dotfiles", "2026-12-20T09:00:00", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("time-tracker@admin"),
+            )
+            self.assertEqual((out.returncode, json.loads(out.stdout)), (0, {"marked": 1}))
+            self.assertEqual(self._flushed(db), 1)
+
+    def test_other_seats_still_plan(self):
+        script = str(Path(worklog.__file__).resolve())
+        with tempfile.TemporaryDirectory() as tmp:
+            db = self._db(tmp)
+            out = subprocess.run(
+                [sys.executable, script, "plan", "--db", str(db)],
+                capture_output=True, text=True, check=False, env=seat_env("dev-lead@dotfiles"),
+            )
+            self.assertEqual(out.returncode, 0)
+            self.assertIn("blocks", json.loads(out.stdout))
+
+
+# The tail of time-tracker@admin's transcript when its "/loop 3h /worklog sync"
+# fired at 09:37 on 12-22, as the UserPromptSubmit hook finds it (VID-828):
+# Claude Code has logged the fire, but not yet the prompt it submits. Record
+# types, fields and order are the real ones; ids are shortened.
+FIRE_AT = "2026-12-22T08:37:00.644Z"
+ADMIN = "/Users/me/Code/org/admin"
+
+
+def fire_tail(prompt="/worklog sync", at=FIRE_AT):
+    return [
+        json.dumps({"parentUuid": "a1", "isSidechain": False, "type": "user", "promptId": "p0", "turnOrigin": "human",
+                    "message": {"role": "user", "content": "how are the held rows doing?"}, "uuid": "u0",
+                    "timestamp": "2026-12-22T07:50:12.004Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "u0", "type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "59 held."}]},
+                    "uuid": "a2", "timestamp": "2026-12-22T07:54:50.120Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "a2", "isSidechain": False, "type": "system", "subtype": "turn_duration", "durationMs": 278116,
+                    "isMeta": False, "uuid": "4214d5ed", "timestamp": "2026-12-22T07:54:53.808Z", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"type": "queue-operation", "operation": "enqueue", "timestamp": at, "sessionId": "s1", "content": prompt}),
+        json.dumps({"type": "queue-operation", "operation": "dequeue", "timestamp": at, "sessionId": "s1"}),
+        json.dumps({"parentUuid": "4214d5ed", "isSidechain": False, "type": "system", "subtype": "scheduled_task_fire",
+                    "content": "Running scheduled task (Dec 22 9:37am)", "isMeta": False, "timestamp": at, "uuid": "42ecefa4",
+                    "prompt": prompt, "cron": "7 */3 * * *", "taskId": "e492eaea", "cwd": ADMIN, "sessionId": "s1"}),
+        json.dumps({"type": "file-history-snapshot", "messageId": "m1", "snapshot": {"trackedFileBackups": {}}, "isSnapshotUpdate": False}),
+    ]
+
+
+def fire_prompt_record(at="2026-12-22T08:37:00.773Z"):
+    """The prompt record Claude Code writes for the fire, once the hook has run."""
+    return json.dumps({"parentUuid": "42ecefa4", "isSidechain": False, "type": "user", "promptId": "a4cb", "uuid": "c97f",
+                       "timestamp": at, "wakeupSource": "schedule_wakeup", "scheduledTaskId": "e492eaea",
+                       "scheduledFireId": "42ecefa4", "rowSource": "recorded", "turnOrigin": "scheduled", "queuePriority": "later",
+                       "message": {"role": "user", "content": "<command-message>worklog</command-message>\n"
+                                   "<command-name>/worklog</command-name>\n<command-args>sync</command-args>"},
+                       "cwd": ADMIN, "sessionId": "s1"})
+
+
+class ScheduledFires(unittest.TestCase):
+    """A /loop, cron or ScheduleWakeup fire is agent time (VID-828).
+
+    The hook's payload has no marker for it: a fired "/worklog sync" and one
+    the owner types arrive as the same prompt. The transcript has one: the
+    fire's scheduled_task_fire record, logged before the hook runs.
+    """
+
+    NOW = datetime(2026, 12, 22, 8, 37, 0, 773000, tzinfo=timezone.utc)
+
+    def transcript(self, lines):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name, "s1.jsonl")
+        path.write_text("".join(line + "\n" for line in lines))
+        return str(path)
+
+    def test_a_fire_the_hook_runs_for_is_scheduled(self):
+        path = self.transcript(fire_tail())
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_fired_task_prompt_of_any_text(self):
+        prompt = "Builder watch, hourly idle cadence (owner asked me to keep dev-builder unblocked)"
+        path = self.transcript(fire_tail(prompt))
+        self.assertTrue(worklog.fired_by_schedule(path, prompt, self.NOW))
+
+    def test_the_owner_typing_the_same_command_later_is_not(self):
+        # The fire has its prompt record and a reply; the owner's own
+        # "/worklog sync" is not logged yet when the hook runs.
+        reply = json.dumps({"type": "assistant", "timestamp": "2026-12-22T08:38:10.000Z", "cwd": ADMIN, "message": {"content": []}})
+        path = self.transcript(fire_tail() + [fire_prompt_record(), reply])
+        later = datetime(2026, 12, 22, 8, 40, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", later))
+
+    def test_a_typed_command_without_a_fire_is_not(self):
+        path = self.transcript(fire_tail()[:3])
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_stale_fire_for_another_prompt_is_not(self):
+        # A fire that never got its prompt record (session killed), long ago.
+        path = self.transcript(fire_tail("/other task"))
+        later = datetime(2026, 12, 22, 9, 37, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "go on", later))
+
+    def test_a_fresh_fire_counts_even_if_the_prompt_text_differs(self):
+        # The hook may see the command in another spelling than the fire record.
+        path = self.transcript(fire_tail())
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog  sync\n", self.NOW))
+
+    def test_a_fire_whose_prompt_was_logged_first_is_scheduled(self):
+        # 12-25 12:37 Berlin: Claude Code logged the fire's prompt record 108 ms
+        # after the fire record, before the hook read the transcript, so the
+        # newest user record was the fire's own prompt (turnOrigin "scheduled").
+        path = self.transcript(fire_tail() + [fire_prompt_record(at="2026-12-22T08:37:00.752Z")])
+        self.assertTrue(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_a_logged_scheduled_prompt_already_answered_is_not(self):
+        # Once the fire's turn has a reply, the next prompt is someone else's.
+        reply = json.dumps({"type": "assistant", "timestamp": "2026-12-22T08:37:01.500Z", "cwd": ADMIN, "message": {"content": []}})
+        path = self.transcript(fire_tail() + [fire_prompt_record(), reply])
+        soon = datetime(2026, 12, 22, 8, 37, 2, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", soon))
+
+    def test_a_stale_logged_scheduled_prompt_is_not(self):
+        path = self.transcript(fire_tail() + [fire_prompt_record()])
+        later = datetime(2026, 12, 22, 8, 37, 10, tzinfo=timezone.utc)
+        self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", later))
+
+    def test_no_transcript_is_not_a_fire(self):
+        for path in ("", "/no/such/transcript.jsonl", None):
+            with self.subTest(path):
+                self.assertFalse(worklog.fired_by_schedule(path, "/worklog sync", self.NOW))
+
+    def test_the_hook_records_a_fire_as_agent(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as project:
+            Path(home, ".claude").mkdir()
+            Path(project, ".worklog-project").write_text("admin\n")
+            now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            reply = json.dumps({"type": "assistant", "timestamp": now, "cwd": ADMIN, "message": {"content": []}})
+            fired = self.transcript(fire_tail(at=now))
+            # The hook lost the race: the fire's prompt record is already logged.
+            raced = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now)])
+            # The fire's turn was answered; this prompt is the owner's.
+            typed = self.transcript(fire_tail(at=now) + [fire_prompt_record(at=now), reply])
+            for path in (fired, raced, typed):
+                stdin = json.dumps({"session_id": "s1", "transcript_path": path, "cwd": project,
+                                    "hook_event_name": "UserPromptSubmit", "prompt": "/worklog sync"})
+                result = EntryPoint().run_hook("heartbeat", stdin, home)
+                self.assertEqual((result.returncode, result.stdout), (0, "OK\n"))
+            with closing(sqlite3.connect(str(Path(home, ".claude", "worklog.db")))) as conn:
+                rows = conn.execute("SELECT origin FROM heartbeats ORDER BY rowid").fetchall()
+            self.assertEqual(rows, [("agent",), ("agent",), ("human",)])
 
 
 if __name__ == "__main__":

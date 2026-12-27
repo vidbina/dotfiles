@@ -1,10 +1,18 @@
 # Tangled from README.org
-{ config, pkgs, lib, inputs, dotfilesPath, ... }:
+{ config, pkgs, lib, inputs, ... }:
 
+let
+  # Live config links point through ~/.dotfiles, which `make nix-darwin-switch`
+  # points at this machine's checkout, so the repo never names a path (VID-853).
+  dotfilesPath = "${config.home.homeDirectory}/.dotfiles";
+in
 {
   imports = [
     ./vim.nix
+    ./security/secreport.nix
+
     ./emacs/hm.nix
+    ./openrig/rigfit/default.nix
   ];
 
   home.stateVersion = "23.05";
@@ -149,8 +157,17 @@
           [[ "$status" == "Daemon running on port"* ]]
         }
 
+        # A nap is meant to let the Mac sleep: drop rigawake's hold, if any.
+        # Never fatal; rigawake leaves a session it didn't start alone.
+        release_awake() {
+          if command -v rigawake >/dev/null 2>&1; then
+            rigawake release || echo "rignap: rigawake release reported a problem; the Mac may stay awake." >&2
+          fi
+        }
+
         if ! daemon_up; then
           echo "The OpenRig daemon isn't running: everything is already asleep."
+          release_awake
           exit 0
         fi
 
@@ -189,6 +206,7 @@
         fi
         echo "  - close the viewers OpenRig opened (rig terminal close --all)"
         echo "  - stop the daemon (rig daemon stop)"
+        echo "  - release rigawake's hold on Amphetamine, if it has one (rigawake release)"
         echo "Rigs to bring back with rigwake are recorded in $state_file."
 
         if [ "$assume_yes" -ne 1 ]; then
@@ -234,6 +252,7 @@
         fi
         echo "rigwake will bring back: $(jq -r '.rigs | join(" ")' "$state_file")"
         echo "Run rigwake to resume."
+        release_awake
       '';
     })
     (writeShellApplication {
@@ -430,6 +449,17 @@
         fi
       '';
     })
+    (writeShellApplication {
+      name = "rigawake";
+      runtimeInputs = [ jq coreutils ];
+      text = builtins.readFile ./openrig/rigawake/rigawake.sh;
+    })
+    (writeShellApplication {
+      name = "rigtidy";
+      text = ''
+        exec python3 ${./openrig/rigtidy/rigtidy.py} "$@"
+      '';
+    })
   ];
 
   home.file = {
@@ -502,9 +532,6 @@
     config = {
       theme = "base16";
     };
-  };
-  services.syncthing = {
-    enable = true;
   };
   home.sessionPath = [
     "${config.home.homeDirectory}/.local/share/mise/shims"
