@@ -149,38 +149,38 @@ For tangled file changes, always run `make verify-parity` before committing to e
 
 ## Worktree workflow
 
-This repo uses a **slot-based worktree model** — fixed-path slots, not branch-named directories.
+Linked worktrees live **inside the main checkout**, under its gitignored `.worktrees/` folder (VID-872):
 
 ```
-dotfiles/     ← main checkout, always on main
-dotfiles--a/  ← slot A
-dotfiles--b/  ← slot B (create as needed)
+dotfiles/                    ← main checkout, always on main; sessions start here
+dotfiles/.worktrees/<name>/  ← branch work, created or switched to as needed
+dotfiles/.worktrees/applier/ ← host-applier's build worktree (branch `applier`); nobody else uses it
 ```
 
-**Why slots, not branch-named paths:** Sessions are anchored to the CWD path. A branch-named worktree (`dotfiles-VID-NNN/`) loses session continuity when the branch advances (e.g. merge train A → B). A fixed slot path keeps the session bucket stable regardless of which branch is checked out.
+**Why inside, not beside:** a session started in `dotfiles/` can `cd` into `.worktrees/<name>` and the change of folder holds, because it stays inside the session's own folder. Plain `git` then matches the allow rules (no `git -C`), and direnv loads the repo's `.envrc`. Sibling folders like `../dotfiles--a` are outside the session, so `cd` resets and every git call needs `-C`.
 
 ### Worktree setup
 
 ```bash
-# Add a slot (first time)
-git worktree add ../dotfiles--a <branch>
+# New branch in its own worktree
+git worktree add .worktrees/<branch> -b <branch> origin/main
+cd .worktrees/<branch>
 
-# Switch a slot to a different branch
-git -C ../dotfiles--a switch <branch>
+# Existing branch
+git worktree add .worktrees/<branch> <branch>
+
+# host-applier's worktree (once per machine)
+make applier-worktree
 
 # List all worktrees
 git worktree list
-
-# Prune stale registrations
-git worktree prune
 ```
 
 ### Session discipline
 
-- Start each slot's Claude session from **inside** the slot directory: `cd ../dotfiles--a && claude -n <name>`
-- Resume with `--continue` from inside the slot — not from `dotfiles/`
-- Each slot accumulates its own session history; nothing carries across slots automatically
-- Slot names are opaque: use `git branch --show-current` or your prompt to know what's checked out
+- Start the Claude session in the main checkout; `cd` into the worktree for the branch you're on
+- Never switch the main checkout's branch: `~/.dotfiles` points at it, so it is the live config
+- Removing a worktree (`git worktree remove`) is the owner's call
 
 ### Linear tickets as handover context
 
@@ -188,11 +188,11 @@ Linear ticket comments are the async handover protocol between Claude sessions a
 
 **Role split:**
 - `dotfiles/` (main) — orchestrator/dispatcher: high-level view, spawns work, posts context
-- `dotfiles--a/` (slot) — focused worker: picks up one ticket, implements, posts completion
+- `dotfiles/.worktrees/<branch>/` — focused worker: picks up one ticket, implements, posts completion
 
 **Handover flow:**
-1. Orchestrator (or end of a slot session) posts a `**Handover**` comment to the Linear ticket with: current state, what's done, what's next, any relevant commands
-2. Worker session opens in the slot: `cd ../dotfiles--a && claude --continue` (or `-n <name>`)
+1. Orchestrator (or end of a worker session) posts a `**Handover**` comment to the Linear ticket with: current state, what's done, what's next, any relevant commands
+2. Worker session opens in the main checkout and `cd`s into `.worktrees/<branch>` (`claude --continue` or `-n <name>`)
 3. Worker reads the ticket comment to orient itself, then proceeds
 
 **Why Linear comments, not session files:** Comments are durable, visible outside the terminal, accessible from mobile, and tied to the ticket — not to a specific machine path or session ID. A cancelled session can always be resumed by any Claude instance that can read the ticket.

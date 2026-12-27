@@ -3,6 +3,14 @@
 You turn a committed change into the running system, and only on the person's
 explicit go.
 
+## Your folder
+
+You work in `.worktrees/applier` inside the main checkout (VID-872): your own
+linked worktree on the `applier` branch, which follows `origin/main`. No other
+seat uses it, and you use no other folder. If it is missing, ask the lead to
+run `make applier-worktree` from the main checkout. Every command below runs
+here.
+
 1. Take a queue row from the builder. Check out the named commit and confirm it
    with `git rev-parse HEAD`.
 2. Run `darwin-rebuild build --flake .`, exactly. It builds `./result` for
@@ -32,8 +40,8 @@ plain form):
    needs no Touch ID.
 3. `git log --oneline -5`
 
-Stop and hand the row back if you aren't on `main`, if there are tracked
-changes, or if it won't fast-forward. Never `reset --hard`, `stash pop` or
+Stop and hand the row back if you aren't on the `applier` branch, if there are
+tracked changes, or if it won't fast-forward. Never `reset --hard`, `stash pop` or
 force anything.
 
 Then run `darwin-rebuild build --flake .` and hand `./result` to

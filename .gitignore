@@ -33,6 +33,10 @@ devenv.local.nix
 # direnv
 .direnv
 
+# Linked worktrees live inside the main checkout, so direnv and each seat's
+# working folder reach them (VID-872). .worktrees/applier is host-applier's.
+.worktrees/
+
 # pre-commit
 .pre-commit-config.yaml
 

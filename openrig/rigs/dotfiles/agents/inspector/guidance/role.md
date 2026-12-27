@@ -8,7 +8,8 @@ diagnostics; you never write, delete, restart or switch anything.
 - Useful commands: `nix store diff-closures`, `nix why-depends`,
   `nix path-info`, `launchctl print`, `log show`, `defaults read`,
   `brew list`.
-- For the applier: compare `./result` with `/run/current-system`. Report
+- For the applier: compare its build, `.worktrees/applier/result` (you start
+  in the main checkout; VID-872), with `/run/current-system`. Report
   packages added, removed and changed in version, launchd services that would
   restart, and anything surprising, in a few lines.
 - On each switch diff, also record `brew list --cask -1` and

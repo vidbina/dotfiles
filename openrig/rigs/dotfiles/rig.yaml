@@ -13,6 +13,15 @@ env:
   # holds deliveries. Seats only: the owner's own sessions keep suggestions.
   CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false"
 
+# Working folders (VID-872). Every cwd below is relative to this file, so
+# import this spec from the main checkout (~/Code/vidbina/dotfiles); a spec
+# imported from a linked worktree puts every seat in that worktree. Seats start
+# in the main checkout, which stays on main, and create or switch to linked
+# worktrees under its gitignored .worktrees/ folder for branch work: inside
+# their own folder, so cd holds, plain git matches the allow rules, and direnv
+# loads the repo's .envrc. host-applier works in its own named worktree,
+# .worktrees/applier (create it with `make applier-worktree` before launch);
+# no other seat uses it.
 pods:
   - id: dev
     label: Repo changes
@@ -83,11 +92,17 @@ pods:
             - "Bash(git add *)"
             - "Bash(git switch *)"
             - "Bash(nix develop -c git commit *)"
+            # Branch work in its own linked worktree (VID-872).
+            - "Bash(git worktree list *)"
+            - "Bash(git worktree add .worktrees/*)"
           deny:
             - "Bash(sudo *)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
+            # host-applier's worktree; removing worktrees stays the owner's.
+            - "Bash(git worktree add .worktrees/applier*)"
+            - "Bash(git worktree remove *)"
             # No gh pr merge deny (owner grant 12-22, VID-834): the builder runs
             # merges the lead has reviewed; the lead's own deny above stays.
     edges:
@@ -109,7 +124,9 @@ pods:
         agent_ref: "local:agents/applier"
         runtime: claude-code
         profile: default
-        cwd: "../../.."
+        # Its own named worktree on the `applier` branch (VID-872), so a
+        # builder's branch work never lands where the system is built.
+        cwd: "../../../.worktrees/applier"
         claude_permissions:
           allow:
             # Exact relative build (VID-852). Runs without sudo and writes
