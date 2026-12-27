@@ -2229,8 +2229,13 @@ desk and tightening rules.
   for both Skydive copies (=security/skydive_block.py=). The firewall keeps
   the two as one entry, since they share a code signature, and adding a copy
   resets that entry to Allow (VID-859). So it adds every present copy first,
-  then blocks each, then reads each back; it changes nothing when every copy
-  already reads blocked, and skips a missing one. A copy still allowed prints
+  then blocks each, then reads the result from =socketfilterfw --listapps=.
+  The shared entry keeps the path of the copy added first, and
+  =--getappblocked= looks up by path, so it calls the other copy "permitted"
+  although the entry is blocked; a copy with no entry of its own therefore
+  counts as blocked when another present copy's entry blocks. It changes
+  nothing when every present copy has its own blocking entry, and skips a
+  missing one. A copy still allowed prints
   =FAILED= in the switch output; the switch itself still succeeds. A ChatGPT
   update between switches can undo the block; the daily check reports that,
   and the next switch blocks it again.
@@ -2820,7 +2825,7 @@ For convenience we define [[file:git/ignore]] which we want to automatically hon
 
 #+begin_src nix :noweb-ref home-darwin-home-file
 # Set global gitignore
-".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink ./git/ignore;
+".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/git/ignore";
 #+end_src
 
 #+begin_comment
@@ -3466,7 +3471,7 @@ The cask installs only the app; it links no =ghostty= command. Ghostty's own she
 We set up some reasonable defaults such as themes, which can be examined through =ghostty +list-themes= and greedy app quiting behavior after closing the last tab.
 
 #+begin_src nix :noweb-ref home-darwin-home-file
-".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink ./ghostty/config.ghostty;
+".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/ghostty/config.ghostty";
 #+end_src
 
 **** Cmux
@@ -4519,7 +4524,7 @@ I use [[https://www.hammerspoon.org/][Hammerspoon]] for some OSX-specific automa
 We link the hammerspoon directory into our homedir in order to set up the necessary Spoons and the init.lua:
 
 #+begin_src nix :noweb-ref home-darwin-home-file
-".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink ./hammerspoon;
+".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/hammerspoon";
 #+end_src
 
 We load the Spoons and define our own bindings and more in the init.lua file that we symlinked into our homedir previously. Each capability is its own noweb ref — =COMMENT= a heading to disable it without deleting code. See [[https://zzamboni.org/post/my-hammerspoon-configuration-with-commentary/][zzamboni's config]] for inspiration.
@@ -6241,7 +6246,7 @@ These symlinks are followed by the =mkOutOfStoreSymlink= chain — =~/.claude/sk
 ".claude/skills".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/skills";
 #+end_src
 
-Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via =dotfilesPath= (=~/.dotfiles=, bound in =home-darwin.nix=; =make nix-darwin-switch= points that link at the checkout) sidesteps this coercion and produces a symlink that resolves to the real working tree. The same fix is already applied for =~/.emacs.d=; other =mkOutOfStoreSymlink= uses in this config (=ranger=, =direnvrc=, =git/ignore=, =ghostty=, =hammerspoon=) still use the broken pattern and should be migrated in a follow-up.
+Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via =dotfilesPath= (=~/.dotfiles=, bound in =home-darwin.nix=; =make nix-darwin-switch= points that link at the checkout) sidesteps this coercion and produces a symlink that resolves to the real working tree. The same fix is applied for =~/.emacs.d=, =git/ignore=, =ghostty= and =hammerspoon=. With a store path the link is worse than stale: nothing keeps that store copy alive, so after a later switch it can vanish and the link dangles (VID-876). The Linux-only =ranger= and =direnvrc= links in =common.nix= still use the old pattern; =home-linux.nix= has no =dotfilesPath= binding yet.
 
 We also track our Claude settings file such that we can reproduce our setup relatively quickly on our next machine. Note that imperative changes, like plugins installation through the =/plugin= Claude command will trigger changes here that we will need to track in Claude.
 

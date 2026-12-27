@@ -35,12 +35,19 @@ def root_listeners_check(exists: bool, age_seconds: float) -> str:
     return "ok"
 
 
-def firewall_check(binary: str, exists: bool, firewall_output: str) -> str:
-    """The app firewall still blocks incoming connections for one Skydive copy."""
+def firewall_check(binary: str, exists: bool, blocked_by: str | None) -> str:
+    """The app firewall still blocks incoming connections for one Skydive copy.
+
+    blocked_by is the path of the firewall entry that blocks this copy (from
+    common.blocking_entries): its own, or the entry of another copy with the
+    same signature, which the firewall keeps as one entry (VID-859, 12-27).
+    """
     if not exists:
         return f"check firewall-skydive {binary}: n/a (absent)"
-    if common.is_blocked(firewall_output):
+    if blocked_by == binary:
         return f"check firewall-skydive {binary}: ok"
+    if blocked_by:
+        return f"check firewall-skydive {binary}: ok (shares the entry of {blocked_by})"
     return f"check firewall-skydive {binary}: FAIL (incoming not blocked)"
 
 
@@ -233,14 +240,16 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
         screen_lock_check(output_of([sysadminctl, "-screenLock", "status"])),
         auto_update_check(read_plist(update_prefs)),
     ]
-    # 1. The app firewall still blocks incoming connections for every Skydive copy.
-    for binary in common.split_paths(bins):
-        exists = os.path.exists(binary)
-        output = ""
-        if exists:
-            result = common.run([firewall, "--getappblocked", binary])
-            output = result.stdout + result.stderr
-        checks.append(firewall_check(binary, exists, output))
+    # 1. The app firewall still blocks incoming connections for every Skydive
+    #    copy. Read from --listapps, not --getappblocked: copies that share a
+    #    signature share one entry, and --getappblocked answers "permitted"
+    #    for every copy but the one that entry is keyed to (VID-859, 12-27).
+    copies = common.split_paths(bins)
+    present = [b for b in copies if os.path.exists(b)]
+    entries = common.listapps_entries(output_of([firewall, "--listapps"])) if present else {}
+    blocked_by = common.blocking_entries(present, entries)
+    for binary in copies:
+        checks.append(firewall_check(binary, binary in blocked_by, blocked_by.get(binary)))
     # 2. Codex Computer Use stays off: no process, and no socket (checked by
     #    name only; nothing connects to it).
     running = common.run([pgrep, "-x", "SkyComputerUseService"]).returncode == 0

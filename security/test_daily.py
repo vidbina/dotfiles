@@ -1,5 +1,6 @@
 import contextlib
 import io
+import json
 import os
 import plistlib
 import tempfile
@@ -24,8 +25,16 @@ if args[0] == "--getglobalstate":
     print("Firewall is disabled. (State = 0)" if (fix / "firewall-off").exists() else "Firewall is enabled. (State = 1)")
 elif args[0] == "--getstealthmode":
     print("Firewall stealth mode is off" if (fix / "stealth-off").exists() else "Firewall stealth mode is on")
+elif args[0] == "--listapps":
+    # fix/listapps.json lists the entries' paths; fix/unblocked makes them all Allow.
+    paths = json.loads((fix / "listapps.json").read_text())
+    print(f"Total number of apps = {len(paths)} ")
+    for n, path in enumerate(paths, start=1):
+        print(f"{n} : {path} ")
+        print("             (" + ("Allow" if (fix / "unblocked").exists() else "Block") + " incoming connections)")
 else:
-    print(f"The application {args[-1]} is " + ("permitted" if (fix / "unblocked").exists() else "blocked"))
+    # --getappblocked answers by path; the check must not rely on it (VID-859).
+    print(f"The application {args[-1]} is permitted")
 """
 # sysadminctl writes its answer to stderr.
 SYSADMINCTL_STUB = """
@@ -42,10 +51,10 @@ class Checks(unittest.TestCase):
         self.assertIn("missing", daily.root_listeners_check(False, 0))
 
     def test_firewall(self):
-        self.assertTrue(daily.firewall_check("/x", False, "").endswith("n/a (absent)"))
-        self.assertTrue(daily.firewall_check("/x", True, "The application /x is blocked").endswith(": ok"))
-        self.assertIn("FAIL", daily.firewall_check("/x", True, "The application /x is permitted"))
-        self.assertIn("FAIL", daily.firewall_check("/x", True, "The application /x is not blocked"))
+        self.assertTrue(daily.firewall_check("/x", False, None).endswith("n/a (absent)"))
+        self.assertTrue(daily.firewall_check("/x", True, "/x").endswith(": ok"))
+        self.assertTrue(daily.firewall_check("/y", True, "/x").endswith(": ok (shares the entry of /x)"))
+        self.assertIn("FAIL", daily.firewall_check("/x", True, None))
 
     def test_computer_use(self):
         self.assertIn("FAIL", daily.computer_use_process_check(True))
@@ -147,6 +156,7 @@ class DailyRun(unittest.TestCase):
         self.skydive = root / "home/.codex/Skydive"
         self.skydive.parent.mkdir(parents=True)
         self.skydive.write_text("")
+        (self.fix / "listapps.json").write_text(json.dumps(["/usr/libexec/rapportd", str(self.skydive)]))
         bin_dir = root / "bin"
         self.root_file = root / "monthly/listeners.txt"
         self.env = {
@@ -220,6 +230,26 @@ class DailyRun(unittest.TestCase):
         (self.fix / "tcp").write_text(TCP + "sshd 9 root 3u IPv4 0x9 0t0 TCP *:22 (LISTEN)\n")
         self.run_daily()
         row = self.assert_new_row(1, "Listeners beyond loopback that are new:\ntcp sshd all 22")
+
+    def test_copies_sharing_one_firewall_entry_both_pass(self):
+        # 12-27: both copies share the entry keyed to the ~/.codex path; the
+        # ChatGPT copy has no entry of its own and --getappblocked calls it
+        # "permitted". The check must report it ok, not FAIL it every day.
+        chatgpt = self.root / "app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
+        chatgpt.parent.mkdir(parents=True)
+        chatgpt.write_text("")
+        self.env["SKYDIVE_BINS"] = f"{self.skydive}:{chatgpt}"
+        self.run_daily()
+        state = (self.state / "state.txt").read_text()
+        self.assertIn(f"check firewall-skydive {self.skydive}: ok\n", state)
+        self.assertIn(f"check firewall-skydive {chatgpt}: ok (shares the entry of {self.skydive})", state)
+        self.assertNotIn("firewall-skydive", "".join(l for l in state.splitlines(True) if "FAIL" in l))
+
+        (self.fix / "unblocked").write_text("")
+        self.run_daily()
+        state = (self.state / "state.txt").read_text()
+        self.assertIn(f"check firewall-skydive {self.skydive}: FAIL", state)
+        self.assertIn(f"check firewall-skydive {chatgpt}: FAIL", state)
 
     def test_each_check_that_turns_bad_sends_a_row(self):
         self.run_daily()

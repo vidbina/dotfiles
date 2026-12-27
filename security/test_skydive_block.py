@@ -5,26 +5,37 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import common
 import skydive_block
 from testsupport import write_stub
 
-# A fake socketfilterfw: fix/blocked.json lists the blocked entries, fix/calls
-# logs every call, and fix/stuck makes --blockapp do nothing. With fix/shared,
-# every path is one entry, as copies with the same code signature are on the
-# real firewall; --add resets an entry to Allow, as the real one does (VID-859).
+# A fake socketfilterfw: fix/entries.json maps an entry key to the path it was
+# first added with and whether it blocks, fix/calls logs every call, and
+# fix/stuck makes --blockapp do nothing. With fix/shared, every path has one
+# key, as copies with the same code signature do on the real firewall: --add
+# on a second copy updates the first copy's entry (keeping its path) and
+# resets it to Allow. --blockapp and --getappblocked look entries up by path,
+# so for the second copy they find nothing (VID-859, 12-26 and 12-27).
 FIREWALL_STUB = """
-state = fix / "blocked.json"
-blocked = set(json.loads(state.read_text())) if state.exists() else set()
+state = fix / "entries.json"
+entries = json.loads(state.read_text()) if state.exists() else {}
 with (fix / "calls").open("a") as log:
     log.write(" ".join(args) + "\\n")
-entry = "com.openai.sky.dive" if (fix / "shared").exists() else args[-1]
-if args[0] == "--getappblocked":
-    print(f"The application {args[1]} is " + ("blocked" if entry in blocked else "permitted"))
+by_path = {e["path"]: e for e in entries.values()}
+if args[0] == "--listapps":
+    print(f"Total number of apps = {len(entries)} ")
+    for n, e in enumerate(entries.values(), start=1):
+        print(f"{n} : {e['path']} ")
+        print("             (" + ("Block" if e["blocked"] else "Allow") + " incoming connections)")
+elif args[0] == "--getappblocked":
+    blocked = args[1] in by_path and by_path[args[1]]["blocked"]
+    print(f"The application {args[1]} is " + ("blocked" if blocked else "permitted"))
 elif args[0] == "--add":
-    blocked.discard(entry)
-elif args[0] == "--blockapp" and not (fix / "stuck").exists():
-    blocked.add(entry)
-state.write_text(json.dumps(sorted(blocked)))
+    key = "com.openai.sky.dive" if (fix / "shared").exists() else args[1]
+    entries.setdefault(key, {"path": args[1]})["blocked"] = False
+elif args[0] == "--blockapp" and not (fix / "stuck").exists() and args[1] in by_path:
+    by_path[args[1]]["blocked"] = True
+state.write_text(json.dumps(entries))
 """
 
 
@@ -70,7 +81,7 @@ class SkydiveBlock(unittest.TestCase):
         (self.fix / "calls").unlink()
         _, lines = self.run_main(str(self.present))
         self.assertEqual(lines, [f"skydive-block {self.present}: already blocked"])
-        self.assertEqual(self.calls(), [f"--getappblocked {self.present}"])
+        self.assertEqual(self.calls(), ["--listapps"])
 
     def second_copy(self):
         other = self.root / "ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
@@ -86,13 +97,32 @@ class SkydiveBlock(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [
             f"skydive-block {self.present}: blocked",
-            f"skydive-block {other}: blocked",
+            f"skydive-block {other}: blocked (shares the firewall entry of {self.present})",
         ])
         calls = self.calls()
         last_add = max(i for i, c in enumerate(calls) if c.startswith("--add"))
         first_block = min(i for i, c in enumerate(calls) if c.startswith("--blockapp"))
         self.assertLess(last_add, first_block)
-        self.assertEqual(calls[-2:], [f"--getappblocked {self.present}", f"--getappblocked {other}"])
+        self.assertEqual(calls[-1], "--listapps")
+
+    def test_a_copy_without_its_own_entry_is_not_reported_failed(self):
+        # 12-27: the shared entry was blocked under the ~/.codex path, the
+        # ChatGPT path read "permitted", and the switch printed FAILED for it.
+        (self.fix / "shared").write_text("")
+        other = self.second_copy()
+        self.run_main(str(self.present), other)
+        code, lines = self.run_main(str(self.present), other)
+        self.assertEqual(code, 0)
+        self.assertNotIn("FAILED", "\n".join(lines))
+        self.assertEqual(lines[1], f"skydive-block {other}: blocked (shares the firewall entry of {self.present})")
+
+    def test_a_shared_entry_that_stays_allowed_fails_every_copy(self):
+        (self.fix / "shared").write_text("")
+        (self.fix / "stuck").write_text("")
+        other = self.second_copy()
+        code, lines = self.run_main(str(self.present), other)
+        self.assertEqual(code, 1)
+        self.assertTrue(all("FAILED" in line for line in lines))
 
     def test_one_blocked_copy_of_a_shared_entry_is_not_enough(self):
         # A first copy blocked alone reads blocked; the second, once added,
@@ -132,6 +162,44 @@ class SkydiveBlock(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(lines, [f"skydive-block {self.absent}: absent, skipped"])
         self.assertEqual(self.calls(), [])
+
+
+# The shape of real `socketfilterfw --listapps` output (12-27), with a
+# placeholder home folder.
+LISTAPPS = """\
+Total number of apps = 3
+1 : /usr/libexec/rapportd
+             (Allow incoming connections)
+2 : /Users/me/.codex/skydive/Skydive.app/Contents/MacOS/Skydive
+             (Block incoming connections)
+3 : /Applications/Some App.app/Contents/MacOS/Some App
+             (Allow incoming connections)
+"""
+CODEX = "/Users/me/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
+CHATGPT = "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
+
+
+class ListApps(unittest.TestCase):
+    def test_parses_paths_and_block_state(self):
+        self.assertEqual(common.listapps_entries(LISTAPPS), {
+            "/usr/libexec/rapportd": False,
+            CODEX: True,
+            "/Applications/Some App.app/Contents/MacOS/Some App": False,
+        })
+
+    def test_no_output_is_no_entries(self):
+        self.assertEqual(common.listapps_entries(""), {})
+
+    def test_a_copy_without_an_entry_is_covered_by_a_blocking_copy(self):
+        entries = common.listapps_entries(LISTAPPS)
+        self.assertEqual(common.blocking_entries([CODEX, CHATGPT], entries), {CODEX: CODEX, CHATGPT: CODEX})
+
+    def test_a_copy_whose_own_entry_allows_is_not_covered(self):
+        entries = {CODEX: True, CHATGPT: False}
+        self.assertEqual(common.blocking_entries([CODEX, CHATGPT], entries), {CODEX: CODEX, CHATGPT: None})
+
+    def test_nothing_blocking_covers_nothing(self):
+        self.assertEqual(common.blocking_entries([CHATGPT], {CODEX: True}), {CHATGPT: None})
 
 
 if __name__ == "__main__":
