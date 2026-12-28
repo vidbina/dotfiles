@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import tempfile
+import time
 import tomllib
 from datetime import date
 from pathlib import Path
@@ -36,6 +37,9 @@ CRITICAL_CVSS = 9.0
 ROW_FINDING_LIMIT = 50
 IGNORE_FILE = Path(__file__).with_name("cve-ignore.toml")
 NIX_SCANNERS = ("grype", "osv", "vulnix")
+# Each finding source and the scanner behind it, in report order (VID-877).
+SCANNER_NAMES = {"brew": "brew vulns", "nix": "vulnxscan", "osv": "osv-scanner"}
+RETRY_SECONDS = 60
 
 
 class Finding(NamedTuple):
@@ -284,19 +288,41 @@ class Scan(NamedTuple):
     suppressed: int
     review: list[str]
     errors: list[str]
+    # Sources ("brew", "nix", "osv") whose scanner gave no result even after a
+    # retry. Their findings are unknown for this run, not absent (VID-877).
+    failed: tuple[str, ...] = ()
 
 
-def evaluate(findings: list[Finding], ignores: list[Ignore], today: date, commands: set[str], errors: list[str]) -> Scan:
+def evaluate(findings: list[Finding], ignores: list[Ignore], today: date, commands: set[str], errors: list[str],
+             failed: tuple[str, ...] = ()) -> Scan:
     kept, suppressed, review = apply_ignores(findings, ignores, today)
     confirmed = [f for f in kept if not is_unconfirmed(f)]
     unconfirmed = [f for f in kept if is_unconfirmed(f)]
-    return Scan(rank(group(confirmed), commands), rank(group(unconfirmed), commands), suppressed, review, errors)
+    return Scan(rank(group(confirmed), commands), rank(group(unconfirmed), commands), suppressed, review, errors,
+                tuple(failed))
+
+
+def failed_scanners(scan: Scan) -> str:
+    """'vulnxscan failed', or 'brew vulns and vulnxscan failed'; empty when
+    every scanner gave a result."""
+    names = [name for source, name in SCANNER_NAMES.items() if source in scan.failed]
+    if not names:
+        return ""
+    joined = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return f"{joined} failed"
+
+
+def headline(scan: Scan) -> str:
+    """The count, and what it can't include: a failed scanner's findings are
+    unknown, so the count is a floor, not a total."""
+    text = f"High or critical findings: {len(scan.ranked)}"
+    return f"{text} + unknown: {failed_scanners(scan)}" if scan.failed else text
 
 
 def render_report(date_text: str, scan: Scan) -> str:
     lines = [
         f"# Weekly vulnerability scan, {date_text}", "",
-        f"High or critical findings: {len(scan.ranked)}",
+        headline(scan),
         f"Hidden by cve-ignore.toml: {scan.suppressed}",
         f"Unconfirmed (vulnix only): {len(scan.unconfirmed)}", "",
     ]
@@ -320,12 +346,14 @@ def compose_row(old_keys, scan: Scan, report_path, host):
     if not new and not scan.errors:
         return None
     if not new:
-        title = f"Security scan: a scanner failed on {host}"
+        title = f"Security scan on {host}" if scan.failed else f"Security scan: a scanner failed on {host}"
     elif old is None:
         title = f"Security scan baseline on {host}"
     else:
         title = f"Security scan: new high/critical findings on {host}"
-    body = [f"Weekly vulnerability scan (VID-859). Full report: {report_path}", ""]
+    if scan.failed:
+        title += f" ({failed_scanners(scan)})"
+    body = [f"Weekly vulnerability scan (VID-859). Full report: {report_path}", "", headline(scan), ""]
     if scan.errors:
         body += ["Scanner errors:", *scan.errors, ""]
     if new:
@@ -343,30 +371,46 @@ def compose_row(old_keys, scan: Scan, report_path, host):
 # --- running the scanners ---------------------------------------------------------
 
 
-def scan_brew(env, errors: list[str]) -> list[Finding]:
-    brew = env.get("BREW", "/opt/homebrew/bin/brew")
-    result = common.run([brew, "vulns", "--json", "--severity", "high"])
-    findings = parse_brew(result.stdout)
+def with_retry(env, source: str, attempt, errors: list[str], failed: list[str]) -> list[Finding]:
+    """Run one scanner; if it gives no result, wait and try once more (a
+    network timeout is the usual cause). A second miss records the source as
+    failed, so its findings count as unknown rather than gone (VID-877)."""
+    findings, why = attempt()
     if findings is None:
-        errors.append(f"brew vulns: no result ({common.last_line(result.stderr)})")
+        time.sleep(float(env.get("SCAN_RETRY_SECONDS", RETRY_SECONDS)))
+        findings, why = attempt()
+    if findings is None:
+        errors.append(f"{SCANNER_NAMES[source]}: no result after a retry ({why})")
+        failed.append(source)
         return []
     return findings
 
 
-def scan_nix(env, errors: list[str], tmp: Path) -> list[Finding]:
+def scan_brew(env, errors: list[str], failed: list[str]) -> list[Finding]:
+    brew = env.get("BREW", "/opt/homebrew/bin/brew")
+
+    def attempt():
+        result = common.run([brew, "vulns", "--json", "--severity", "high"])
+        return parse_brew(result.stdout), common.last_line(result.stderr)
+
+    return with_retry(env, "brew", attempt, errors, failed)
+
+
+def scan_nix(env, errors: list[str], failed: list[str], tmp: Path) -> list[Finding]:
     vulnxscan = env.get("VULNXSCAN", "vulnxscan")
     system_path = env.get("SYSTEM_PATH", "/run/current-system")
     out = tmp / "vulns.csv"
-    result = common.run([vulnxscan, system_path, "--out", str(out)])
-    text = out.read_text() if out.is_file() else ""
-    findings = parse_vulnxscan(text)
-    if findings is None:
-        errors.append(f"vulnxscan: no result ({common.last_line(result.stdout + result.stderr)})")
-        return []
-    return findings
+
+    def attempt():
+        out.unlink(missing_ok=True)
+        result = common.run([vulnxscan, system_path, "--out", str(out)])
+        text = out.read_text() if out.is_file() else ""
+        return parse_vulnxscan(text), common.last_line(result.stdout + result.stderr)
+
+    return with_retry(env, "nix", attempt, errors, failed)
 
 
-def scan_globals(env, errors: list[str], tmp: Path) -> list[Finding]:
+def scan_globals(env, errors: list[str], failed: list[str], tmp: Path) -> list[Finding]:
     """npm and pip globals. pip has no lockfile, so freeze each pip's packages
     into a requirements.txt and scan that."""
     home = env.get("HOME", str(Path.home()))
@@ -385,24 +429,26 @@ def scan_globals(env, errors: list[str], tmp: Path) -> list[Finding]:
     if not args:
         return []
     osv = env.get("OSV_SCANNER", "osv-scanner")
-    result = common.run([osv, "scan", "source", "-r", "--allow-no-lockfiles", "--format", "json", *args])
-    findings = parse_osv(result.stdout)
-    if findings is None:
-        errors.append(f"osv-scanner: no result ({common.last_line(result.stderr)})")
-        return []
-    return findings
+
+    def attempt():
+        result = common.run([osv, "scan", "source", "-r", "--allow-no-lockfiles", "--format", "json", *args])
+        return parse_osv(result.stdout), common.last_line(result.stderr)
+
+    return with_retry(env, "osv", attempt, errors, failed)
 
 
 def main(env) -> int:
     state = common.state_dir(env)
     errors: list[str] = []
+    failed: list[str] = []
     with tempfile.TemporaryDirectory(prefix="security-scan-") as tmp:
-        findings = scan_brew(env, errors) + scan_nix(env, errors, Path(tmp)) + scan_globals(env, errors, Path(tmp))
+        findings = (scan_brew(env, errors, failed) + scan_nix(env, errors, failed, Path(tmp))
+                    + scan_globals(env, errors, failed, Path(tmp)))
 
     ignores = load_ignores(Path(env.get("CVE_IGNORE", IGNORE_FILE)), errors)
     commands = listening_commands(common.read_lines(state / "listeners.txt") or [])
     date_text = common.today()
-    scan = evaluate(findings, ignores, date.fromisoformat(date_text), commands, errors)
+    scan = evaluate(findings, ignores, date.fromisoformat(date_text), commands, errors, tuple(failed))
     report = state / "reports" / f"weekly-{date_text}.md"
     common.write_file(report, render_report(date_text, scan), 0o600)
 
@@ -418,11 +464,21 @@ def run_lines(scan: Scan) -> list[str]:
     return [f"error {e}" for e in scan.errors] + [ranked_line(a, hit) for a, hit in scan.ranked]
 
 
+def keys_to_save(old_keys, scan: Scan) -> list[str]:
+    """This run's confirmed keys, plus the last run's keys for every source
+    that failed: a failed scan must neither forget findings nor flag them as
+    new next week (VID-877)."""
+    keys = set().union(*(a.keys for a, _ in scan.ranked))
+    keys |= {k for k in old_keys or [] if k.split(" ", 1)[0] in scan.failed}
+    return sorted(keys)
+
+
 def deliver(env, state: Path, scan: Scan, report: Path) -> int:
     """Only confirmed findings are remembered, so one that a lapsed ignore
     entry or a second scanner brings back counts as new."""
-    keys = sorted(set().union(*(a.keys for a, _ in scan.ranked)))
-    row = compose_row(common.read_lines(state / "weekly-keys.txt"), scan, report, common.short_hostname())
+    old_keys = common.read_lines(state / "weekly-keys.txt")
+    keys = keys_to_save(old_keys, scan)
+    row = compose_row(old_keys, scan, report, common.short_hostname())
     if row is None:
         common.write_file(state / "weekly-keys.txt", common.lines_text(keys), 0o600)
         return 0

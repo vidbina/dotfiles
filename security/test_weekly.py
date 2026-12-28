@@ -40,8 +40,21 @@ def ignore(package, id, expires=date(2027, 6, 26), until_version=""):
     return Ignore(id, package, "r", "https://example.invalid", date(2026, 12, 26), expires, until_version)
 
 
-def scan(ranked=(), unconfirmed=(), suppressed=0, review=(), errors=()):
-    return weekly.Scan(list(ranked), list(unconfirmed), suppressed, list(review), list(errors))
+def scan(ranked=(), unconfirmed=(), suppressed=0, review=(), errors=(), failed=()):
+    return weekly.Scan(list(ranked), list(unconfirmed), suppressed, list(review), list(errors), tuple(failed))
+
+# vulnxscan stub: while fix/vulnx-fails holds a number above 0, count it down
+# and fail like the 12-28 osv.dev timeout (no CSV written).
+VULNXSCAN_STUB = (
+    "fails = fix / 'vulnx-fails'\n"
+    "(fix / 'vulnx-calls').write_text(str(int((fix / 'vulnx-calls').read_text() or 0) + 1)"
+    " if (fix / 'vulnx-calls').exists() else '1')\n"
+    "if fails.exists() and int(fails.read_text()) > 0:\n"
+    "    fails.write_text(str(int(fails.read_text()) - 1))\n"
+    "    print('ReadTimeout: api.osv.dev')\n"
+    "    sys.exit(1)\n"
+    "Path(args[args.index('--out') + 1]).write_text((fix / 'vulns.csv').read_text())"
+)
 
 
 def one(finding, listening=False):
@@ -266,6 +279,33 @@ class Row(unittest.TestCase):
         self.assertNotIn("zstd", body)
         self.assertIn("cve-ignore.toml entries to review:\ngit CVE-1: expired 2027-06-26", body)
 
+    def test_a_failed_scanner_is_in_the_title_even_with_new_findings(self):
+        title, body = weekly.compose_row(["nix redis CVE-1"], scan(self.RANKED, errors=["e"], failed=["nix"]), "r", "h")
+        self.assertEqual(title, "Security scan: new high/critical findings on h (vulnxscan failed)")
+        self.assertIn("High or critical findings: 2 + unknown: vulnxscan failed", body)
+
+    def test_a_failed_scanner_alone_names_it(self):
+        title, _ = weekly.compose_row(["nix redis CVE-1", "brew x CVE-2"],
+                                      scan(self.RANKED, errors=["e"], failed=["nix"]), "r", "h")
+        self.assertEqual(title, "Security scan on h (vulnxscan failed)")
+
+    def test_several_failed_scanners_in_scanner_order(self):
+        failed = scan(failed=["osv", "brew", "nix"])
+        self.assertEqual(weekly.headline(failed),
+                         "High or critical findings: 0 + unknown: brew vulns, vulnxscan and osv-scanner failed")
+
+    def test_report_headline_with_a_failed_scanner(self):
+        text = weekly.render_report("2026-12-28", scan(self.RANKED, errors=["e"], failed=["nix"]))
+        self.assertIn("High or critical findings: 2 + unknown: vulnxscan failed\n", text)
+
+    def test_keys_of_a_failed_source_are_kept(self):
+        old = ["nix redis CVE-1", "nix zlib CVE-3", "brew gone CVE-4", "osv requests GHSA-1"]
+        ranked = [one(Finding("brew", "x", "CVE-2", "high"))]
+        self.assertEqual(weekly.keys_to_save(old, scan(ranked, failed=["nix"])),
+                         ["brew x CVE-2", "nix redis CVE-1", "nix zlib CVE-3"])
+        self.assertEqual(weekly.keys_to_save(old, scan(ranked)), ["brew x CVE-2"])
+        self.assertEqual(weekly.keys_to_save(None, scan(ranked, failed=["nix"])), ["brew x CVE-2"])
+
     def test_report(self):
         unconfirmed = [one(nix("zstd", "CVE-9", scanners=("vulnix",)))]
         text = weekly.render_report("2026-12-25", scan(self.RANKED, unconfirmed, 3, ["git CVE-1: expired x"], ["e1"]))
@@ -295,7 +335,8 @@ class WeeklyRun(unittest.TestCase):
             "SECURITY_WATCH_STATE": str(root / "state"),
             "CVE_IGNORE": str(fix / "cve-ignore.toml"),
             "BREW": write_stub(bin_dir, "brew", "print((fix / 'brew.json').read_text())\nsys.exit(1)"),
-            "VULNXSCAN": write_stub(bin_dir, "vulnxscan", "Path(args[args.index('--out') + 1]).write_text((fix / 'vulns.csv').read_text())"),
+            "VULNXSCAN": write_stub(bin_dir, "vulnxscan", VULNXSCAN_STUB),
+            "SCAN_RETRY_SECONDS": "0",
             "OSV_SCANNER": write_stub(bin_dir, "osv-scanner", "(fix / 'osv-args').write_text(json.dumps(args))\nprint((fix / 'osv.json').read_text())"),
             "NPM_GLOBAL_DIRS": f"{root}/npm:{root}/missing",
             "PIP_BINS": write_stub(bin_dir, "pip3", "print('requests==2.0')"),
@@ -391,6 +432,40 @@ class WeeklyRun(unittest.TestCase):
         rows = sent_rows(self.root)
         self.assertEqual(len(rows), 2)
         self.assertIn("brew vulns: no result", rows[-1]["body"])
+
+    def test_a_failed_vulnxscan_is_unknown_and_keeps_its_keys(self):
+        """The 12-28 case: vulnxscan times out twice. The row says the count
+        is incomplete, and the nix keys survive, so the next good run is
+        silent instead of flagging every nix finding as new."""
+        self.run_weekly()
+        keys = self.root / "state/weekly-keys.txt"
+        self.assertIn("nix redis CVE-10", keys.read_text().splitlines())
+
+        (self.fix / "vulnx-fails").write_text("2")
+        (self.fix / "vulnx-calls").unlink()
+        self.assertEqual(self.run_weekly(), 0)
+        self.assertEqual((self.fix / "vulnx-calls").read_text(), "2")
+        rows = sent_rows(self.root)
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(rows[-1]["summary"].endswith("(vulnxscan failed)"))
+        self.assertIn("High or critical findings: 2 + unknown: vulnxscan failed", rows[-1]["body"])
+        self.assertIn("vulnxscan: no result after a retry (ReadTimeout: api.osv.dev)", rows[-1]["body"])
+        [report] = (self.root / "state/reports").glob("weekly-*.md")
+        self.assertIn("High or critical findings: 2 + unknown: vulnxscan failed\n", report.read_text())
+        saved = keys.read_text().splitlines()
+        self.assertIn("nix redis CVE-10", saved)
+        self.assertIn("brew openssl@3 CVE-1", saved)
+
+        self.run_weekly()
+        self.assertEqual(len(sent_rows(self.root)), 2)
+
+    def test_one_vulnxscan_miss_is_retried_and_not_reported(self):
+        self.run_weekly()
+        (self.fix / "vulnx-fails").write_text("1")
+        self.run_weekly()
+        self.assertEqual(len(sent_rows(self.root)), 1)
+        [report] = (self.root / "state/reports").glob("weekly-*.md")
+        self.assertNotIn("unknown", report.read_text())
 
     def test_failed_notify_keeps_keys(self):
         (self.fix / "rig-fails").write_text("")

@@ -52,6 +52,8 @@ A row goes out on the first run (the baseline) and whenever any of that changes.
 
 High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
 
+A scanner that gives no result is tried once more, 60 s later (`SCAN_RETRY_SECONDS`). If it fails again, its findings are unknown for that run, not absent (VID-877). The count then reads, for example, `High or critical findings: 16 + unknown: vulnxscan failed`, the row title ends in `(vulnxscan failed)`, and `weekly-keys.txt` keeps the last run's keys for that source. So the next good run neither reports those findings as new nor misses any that really are new.
+
 The first scan's triage (2026-12-26) found 18 of 122 keys were false positives, mostly vulnix matching an NVD product name that belongs to something else (a Jenkins plugin called git, a Ruby gem called zlib). So the scan now does four more things:
 
 - **Evidence.** Each nix finding shows the installed version and which of grype, OSV and vulnix matched, e.g. `(cvss 7.5, version 2.55.0, grype+vulnix)`.
