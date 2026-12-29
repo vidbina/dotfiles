@@ -90,6 +90,9 @@ pods:
             - "Bash(afplay *)"
             - "Bash(say *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(gh pr merge *)"
             - "Bash(git push --force *)"
             - "Bash(git push -f *)"
@@ -145,6 +148,9 @@ pods:
             - "Bash(curl *)"
             - "Bash(wget *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(git push --force *)"
             - "Bash(git push * --force *)"
             - "Bash(git push * --force)"
@@ -278,6 +284,8 @@ pods:
             - "Bash(op *)"
             - "Bash(security *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(*git-credential-agent*)"
             - "Bash(curl *)"
             - "Bash(wget *)"
             - "Bash(git add *)"
@@ -335,6 +343,9 @@ pods:
             - "Bash(afplay *)"
             - "Bash(say *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(git commit *)"
             - "Bash(git mcommit *)"
             - "Bash(git push)"
@@ -425,6 +436,8 @@ pods:
             - "Bash(op *)"
             - "Bash(security *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(*git-credential-agent*)"
             - "Bash(curl *)"
             - "Bash(wget *)"
             - "Bash(git push)"
@@ -464,6 +477,9 @@ pods:
             - "Bash(afplay *)"
             - "Bash(say *)"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(git push)"
             - "Bash(git push *)"
             - "Bash(git mpush *)"

@@ -67,6 +67,9 @@ pods:
             - "Write"
             - "NotebookEdit"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(gh pr merge *)"
@@ -97,6 +100,9 @@ pods:
             - "Bash(git worktree add .worktrees/*)"
           deny:
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
@@ -150,6 +156,9 @@ pods:
             - "Bash(git commit *)"
             - "Bash(git push *)"
             - "Bash(nix-collect-garbage *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
       - id: inspector
         agent_ref: "local:agents/inspector"
         runtime: claude-code
@@ -190,6 +199,9 @@ pods:
             - "Write"
             - "NotebookEdit"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(rm *)"
             - "Bash(git commit *)"
             - "Bash(git push *)"
