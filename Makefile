@@ -48,7 +48,7 @@ verify-parity:
 validate:
 	@echo "🔍 Validating Nix configuration..."
 	@nix flake check --no-build
-	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
+	@nix build .#darwinConfigurations.berlin26.system --dry-run
 	@echo "✅ Validation complete"
 
 # Unit tests for the repo's Python scripts (VID-862). Each folder keeps its

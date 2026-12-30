@@ -14,12 +14,20 @@ function execFilePromise(cmd: string, args: string[]): Promise<string> {
  * Resolve a secret value. Priority:
  * 1. Environment variable override (envVar)
  * 2. Plain string literal
- * 3. 1Password reference via `op read`
+ * 3. Name-only reference: the environment variable it names, set out of band
+ * 4. 1Password reference via `op read`
  */
 export async function resolveSecret(value: SecretValue, envVar?: string): Promise<string> {
   if (envVar && process.env[envVar]) return process.env[envVar]!;
   if (typeof value === 'string') return value;
   const ref = value as SecretRef;
+  if ('env' in ref) {
+    const resolved = process.env[ref.env];
+    if (!resolved) {
+      throw new Error(`${ref.env} is not set; provide it out of band (for example with secretspec run or op run)`);
+    }
+    return resolved;
+  }
   const args = ['read', ref.op];
   const account = process.env['OP_ACCOUNT'];
   if (account) args.push('--account', account);

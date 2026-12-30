@@ -19,7 +19,7 @@
       "token": { "op": "op://Employee/github.com/fine-grained-pat" }
     },
     "anthropic": {
-      "apiKey": { "op": "op://Employee/console.anthropic.com/agents-on-mbp-m5pro" }
+      "apiKey": { "env": "ANTHROPIC_API_KEY" }
     }
   }
 }

@@ -2,7 +2,12 @@ import { readFile } from 'fs/promises';
 import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 
-export type SecretRef = { op: string };
+// A secret is a literal, a 1Password reference, or the name of an environment
+// variable whose value is set out of band (VID-881), so no store coordinates
+// need to be committed. See README.org "Secrets across repositories".
+export type OpSecretRef = { op: string };
+export type EnvSecretRef = { env: string };
+export type SecretRef = OpSecretRef | EnvSecretRef;
 export type SecretValue = string | SecretRef;
 
 export interface WorkspaceTools {

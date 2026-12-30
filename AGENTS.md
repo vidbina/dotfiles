@@ -243,8 +243,8 @@ Some operations have no MCP equivalent and still require `Bash`:
 The repo uses **three workflow files**:
 
 - `.github/workflows/literate-config.yml` — a `changes` job on `ubuntu-latest` runs `dorny/paths-filter` for `*.org`, `flake.*`, `Makefile`, `.github/workflows/**`; the required `validate` job runs on macOS only when it matches, and is skipped otherwise (job-level `if:`), so doc-only PRs never wait for a macOS runner (VID-723)
-  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26-m5pro for pushes to main and same-repo PRs (VID-855; README.org "Self-hosted GitHub Actions runner"). Fork PRs, PRs with the `run-hosted` label, and every run while the variable is unset use GitHub-hosted `macos-latest`.
-  - The runner only works while berlin26-m5pro is awake. When a PR's `validate` sits queued because the Mac is asleep or off, and the owner says to fall back: `gh pr edit <N> --add-label run-hosted`. Adding (or removing) the label starts a new run.
+  - While the repo variable `LOCAL_RUNNER` is `on`, `validate` runs on the self-hosted runner on berlin26 for pushes to main and same-repo PRs (VID-855; README.org "Self-hosted GitHub Actions runner"). Fork PRs, PRs with the `run-hosted` label, and every run while the variable is unset use GitHub-hosted `macos-latest`.
+  - The runner only works while berlin26 is awake. When a PR's `validate` sits queued because the Mac is asleep or off, and the owner says to fall back: `gh pr edit <N> --add-label run-hosted`. Adding (or removing) the label starts a new run.
   - While the label is on a PR, later pushes also run hosted. Remove it to go back to local.
   - The kill switch for all runs is the owner's: `gh variable delete LOCAL_RUNNER`. Agents don't set or delete the variable.
   - A manual `gh workflow run` (workflow_dispatch) does **not** satisfy the required check, so don't use it for this.
