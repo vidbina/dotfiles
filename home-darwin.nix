@@ -76,6 +76,24 @@ in
     pkgs.llama-cpp
     # home-darwin-packages
     pywal
+    (lib.hiPrio (writeShellApplication {
+      name = "gh";
+      text = ''
+        export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+        export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+        exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
+      '';
+    }))
+    (writeShellApplication {
+      name = "ogh";
+      text = ''
+        # A token in the environment would win over the owner's gh login.
+        unset GH_TOKEN GITHUB_TOKEN
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+        export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
+        exec ${gh}/bin/gh "$@"
+      '';
+    })
     (writeShellApplication {
       name = "git-credential-agent";
       text = ''
@@ -482,6 +500,9 @@ in
   home.file = {
     # Set global gitignore
     ".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/git/ignore";
+    # Agent defaults for git (VID-880): read after home-manager's
+    # ~/.config/git/config, so they win.
+    ".gitconfig".source = ./git/credential-agent/agent.gitconfig;
     ".wezterm.lua".source = ./wezterm/wezterm.lua;
     ".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/ghostty/config.ghostty";
     ".config/borders/bordersrc".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/borders/bordersrc";
@@ -544,6 +565,15 @@ in
       };
     };
   };
+  home.sessionVariables = {
+    # No git process waits on a username/password prompt (VID-880).
+    GIT_TERMINAL_PROMPT = "0";
+    # Unsigned even where a repo's own .git/config sets commit.gpgsign=true:
+    # git reads GIT_CONFIG_* after every file. git ocommit's -c still wins.
+    GIT_CONFIG_COUNT = "1";
+    GIT_CONFIG_KEY_0 = "commit.gpgsign";
+    GIT_CONFIG_VALUE_0 = "false";
+  };
   programs.bat = {
     enable = true;
     config = {
@@ -574,13 +604,18 @@ in
           wdiff = "diff --word-diff --word-diff-regex='\\w+'";
           glog = "!git log --graph --all --format='%C(auto)%h %s%d' --color=always \"$@\" | gref-dedup | less -RF #";
           ready = "!git checkout main && git pull --ff-only";
-          # Touch ID-free aliases for remote/agent sessions. mpush and mpull go over
-          # HTTPS with the gh token alone: the empty credential.helper drops the
-          # inherited helpers (osxkeychain waits on a Keychain dialog nobody sees), and
-          # GIT_TERMINAL_PROMPT=0 makes a missing token fail fast instead of hanging.
-          mcommit = "-c commit.gpgsign=false commit";
-          mpush = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
-          mpull = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
+          # The owner, on purpose (VID-880). Plain git uses the agent defaults in
+          # ~/.gitconfig; these read only home-manager's file instead, so they keep
+          # SSH with the owner's 1Password key, the owner's helpers and signing.
+          # They also clear the session's GIT_CONFIG_COUNT/KEY_0/VALUE_0 override.
+          ocommit = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
+          opush = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
+          opull = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
+          # Kept so existing habits, rules and seat permissions still work: plain
+          # commit, push and pull now do what these used to.
+          mcommit = "commit";
+          mpush = "push";
+          mpull = "pull";
         };
         init = {
           defaultBranch = "main";

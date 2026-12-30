@@ -2979,37 +2979,115 @@ alias = {
   wdiff = "diff --word-diff --word-diff-regex='\\w+'";
   glog = "!git log --graph --all --format='%C(auto)%h %s%d' --color=always \"$@\" | gref-dedup | less -RF #";
   ready = "!git checkout main && git pull --ff-only";
-  # Touch ID-free aliases for remote/agent sessions. mpush and mpull go over
-  # HTTPS with the gh token alone: the empty credential.helper drops the
-  # inherited helpers (osxkeychain waits on a Keychain dialog nobody sees), and
-  # GIT_TERMINAL_PROMPT=0 makes a missing token fail fast instead of hanging.
-  mcommit = "-c commit.gpgsign=false commit";
-  mpush = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
-  mpull = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
+  # The owner, on purpose (VID-880). Plain git uses the agent defaults in
+  # ~/.gitconfig; these read only home-manager's file instead, so they keep
+  # SSH with the owner's 1Password key, the owner's helpers and signing.
+  # They also clear the session's GIT_CONFIG_COUNT/KEY_0/VALUE_0 override.
+  ocommit = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
+  opush = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
+  opull = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
+  # Kept so existing habits, rules and seat permissions still work: plain
+  # commit, push and pull now do what these used to.
+  mcommit = "commit";
+  mpush = "push";
+  mpull = "pull";
 };
 #+end_src
 
-=mcommit=, =mpush= and =mpull= stay as they are: they are the fallback for a session that isn't an agent seat, such as the owner working over SSH without Touch ID. Agent seats get their GitHub access from their own token instead (below).
+Plain =git commit=, =git push= and =git pull= are unsigned and go over HTTPS with the agent token, for every tool and the owner alike (see [[*Agent defaults][Agent defaults]] below). The owner signs and uses SSH on purpose with =git ocommit=, =git opush= and =git opull=. =mcommit=, =mpush= and =mpull= are now plain aliases of =commit=, =push= and =pull=, kept so existing habits, [[file:claude/rules/remote-commits.md]] and seat permission rules keep working.
 
 **** Agent GitHub credentials
 
-Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. The owner's own shell is unchanged: plain =git push= and =git pull= over SSH with Touch ID, signed commits, and =gh= on the owner's login. host-applier keeps SSH with Touch ID too ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
+Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. That token is the default for every tool, so a new agent (Claude Code, Codex, pi, OMP, …) needs no setup of its own: plain =git= and =gh= use it. The owner opts out per command, with =git ocommit=, =git opush=, =git opull= and =ogh= for SSH, Touch ID, signed commits and the owner's own =gh= login. host-applier pulls over HTTPS with the token like any other seat: Touch ID guards the =sudo= of its switch, not its git transport ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
 
 =git-credential-agent= is the one program that touches those tokens:
 
 - =get=, =store= and =erase= speak git's credential protocol, so git uses it as =credential.helper=agent=. =get= answers only for =https://github.com=. It takes the owner from git's =path== attribute, which git sends only with =credential.useHttpPath=true=, and reads the keychain item =agent-github-<owner>=. =store= and =erase= read git's input and do nothing, because the keychain item is the only store. If the item is missing, =get= runs =setup= when it runs in a terminal; otherwise it says which owner has no token and exits 1, so a seat fails at once instead of waiting on a prompt.
-- =gh-exec <args>= runs the real =gh= with =GH_TOKEN= set to the token for the repo =gh= will act on. It finds that repo the way =gh= does: =GH_REPO=, then =-R=/=--repo=, then the remote =gh repo set-default= marked (=remote.<name>.gh-resolved=), then =origin=. It does this only when git config has =agent.github=true=; otherwise it runs the real =gh= unchanged, with no token. So a =gh= wrapper can call it everywhere and change nothing outside an agent seat.
+- =gh-exec <args>= runs the real =gh= with =GH_TOKEN= set to the token for the repo =gh= will act on. It finds that repo the way =gh= does: =GH_REPO=, then =-R=/=--repo=, then the remote =gh repo set-default= marked (=remote.<name>.gh-resolved=), then =origin=. It does this only when git config has =agent.github=true=, which the agent defaults set; otherwise it runs the real =gh= unchanged, with no token.
 - =setup <owner>= stores or replaces an owner's token at =security='s typed prompt, which asks twice. The piped form in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]] is the preferred way; =setup= is the fallback, and what =get= runs when it finds no token in a terminal.
 
 No subcommand prints a token, apart from =get='s =password== line, which goes to git. URLs aren't printed either, since a remote URL can carry credentials.
 
-How a seat turns this on (a nix-managed agent gitconfig, included by one switch, and a =gh= wrapper that calls =gh-exec=) is still being decided, so it isn't wired up yet. Until it is, the program is installed but nothing calls it.
-
 Creating, storing, checking and rotating the tokens is in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]], with the other secrets.
 
-***** Why seats differ from the owner's shell
+***** Agent defaults
 
-A seat has no one at the screen to answer a Keychain dialog or touch the sensor, so anything that waits on one stalls the seat until the owner comes back. The owner, at the machine, has both. So seats use HTTPS with a token limited to the owner's repos, and the owner keeps SSH, Touch ID and signing. The seat's commits are unsigned, which is the intended signal for AI-produced work. What a seat may run is still limited by its permission rules and by the rulesets on each repo's =main=: the token alone doesn't stop a push or a merge.
+The scoped token is the default for every process on this Mac, not just one tool ([[https://linear.app/asabina/issue/VID-880][VID-880]], owner's choice 12-30). The defaults live in [[file:git/credential-agent/agent.gitconfig]], installed as =~/.gitconfig=. Git reads =~/.gitconfig= after home-manager's =~/.config/git/config=, so these settings win over it. They:
+
+- rewrite =git@github.com:= and =ssh://git@github.com/= remotes to HTTPS, for fetch and push;
+- drop every credential helper set before them for =https://github.com= (the empty =helper==; the system =gitconfig= adds =osxkeychain=), then ask =git-credential-agent= alone, with =useHttpPath= so git sends the repo path;
+- turn commit and tag signing off;
+- set =agent.github=true=, which is what =gh-exec= checks.
+
+=GIT_TERMINAL_PROMPT=0= in the session variables makes a missing credential fail at once instead of waiting on a prompt. That covers processes started from a login shell; launchd jobs don't get it, but the helper itself never prompts outside a terminal.
+
+The owner commands (=ocommit=, =opush=, =opull=, =ogh=) clear =GIT_CONFIG_COUNT=, =GIT_CONFIG_KEY_0= and =GIT_CONFIG_VALUE_0= before they run, so the override below doesn't reach them; =ocommit= signs through its own =-c= as well.
+
+#+begin_src nix :noweb-ref home-darwin-home-file
+# Agent defaults for git (VID-880): read after home-manager's
+# ~/.config/git/config, so they win.
+".gitconfig".source = ./git/credential-agent/agent.gitconfig;
+#+end_src
+
+#+begin_src nix :noweb-ref home-darwin
+home.sessionVariables = {
+  # No git process waits on a username/password prompt (VID-880).
+  GIT_TERMINAL_PROMPT = "0";
+  # Unsigned even where a repo's own .git/config sets commit.gpgsign=true:
+  # git reads GIT_CONFIG_* after every file. git ocommit's -c still wins.
+  GIT_CONFIG_COUNT = "1";
+  GIT_CONFIG_KEY_0 = "commit.gpgsign";
+  GIT_CONFIG_VALUE_0 = "false";
+};
+#+end_src
+
+It is a copy in the nix store, not a link to the checkout, so a branch can't change what everyone's git does before it is merged and switched.
+
+A repo's own =.git/config= is read after the global files, so it beats them. Several of the owner's repos set =commit.gpgsign=true= there (this one among them; checked 12-30), which would keep their commits signed and waiting on Touch ID. So the session variables also set =commit.gpgsign=false= through =GIT_CONFIG_COUNT=/=KEY_0=/=VALUE_0=, which git reads after every file. Nothing edits the repos' own config. An explicit =-c= on one command (as in =git ocommit=) still wins, and a tool that sets =GIT_CONFIG_COUNT= itself replaces this for its own git calls. Like =GIT_TERMINAL_PROMPT=, it reaches processes started from a login shell, not launchd jobs. A repo-local rewrite or credential helper would also beat the defaults; none is known.
+
+The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
+
+The wrapper is the same program as =git-credential-agent=, always run as =gh-exec=. =hiPrio= gives it =bin/gh=; the real =gh= keeps its man pages and completions, and =gh-exec= runs it by its store path, so the wrapper never calls itself. Every =gh= call now starts Python and one =git config= first, which adds a few tens of milliseconds.
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(lib.hiPrio (writeShellApplication {
+  name = "gh";
+  text = ''
+    export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+    export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+    exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
+  '';
+}))
+#+end_src
+
+***** The owner, on purpose
+
+An agent has no one at the screen to answer a Keychain dialog or touch the sensor, so anything that waits on one stalls it until the owner comes back. So the default is HTTPS with a token limited to the owner's repos, and unsigned commits, which is the intended signal for AI-produced work. The owner, at the machine, opts into the rest per command:
+
+| Command | Does |
+|---|---|
+| =git ocommit= | a signed commit (SSH signing through 1Password, Touch ID) |
+| =git opush=, =git opull= | push and pull over SSH with the owner's 1Password key and the owner's helpers |
+| =ogh= | the real =gh=, on the owner's own =gh= login; for merges and admin work |
+
+Each runs with =GIT_CONFIG_GLOBAL= set to home-manager's =~/.config/git/config=. That variable replaces both global files, so these commands read the owner's settings (name, aliases, signing format, LFS, delta) and never =~/.gitconfig=. Git can't unset a rewrite or a helper on one command, so leaving the agent file out is the only way to opt out. =ocommit= also passes =-c commit.gpgsign=true=, since signing may be left to its default. The system file and each repo's own config still apply.
+
+=ogh= drops =GH_TOKEN= and =GITHUB_TOKEN= first, so a token in the environment can't make it act as anyone else. It uses whatever =gh= login exists today; gating it behind Touch ID through 1Password is a follow-up. Its own git calls (=ogh pr checkout=, =ogh repo clone=) use the owner's settings too.
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "ogh";
+  text = ''
+    # A token in the environment would win over the owner's gh login.
+    unset GH_TOKEN GITHUB_TOKEN
+    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+    export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
+    exec ${gh}/bin/gh "$@"
+  '';
+})
+#+end_src
+
+What any agent may run is still limited by its permission rules and by the rulesets on each repo's =main=: the token alone doesn't stop a push or a merge.
 
 ***** The program
 
@@ -3615,6 +3693,8 @@ ours still guarantees one if devenv stops bundling it:
 Secrets are set up so the owner can stay hands-off, apart from reviews, merges and switches. Agent seats push, pull and use =gh= with tokens of their own, so they never wait on the owner's Touch ID or a Keychain dialog. [[*Agent GitHub credentials][Agent GitHub credentials]] covers how =git-credential-agent= uses them; this covers getting them into the keychain and checking them. As everywhere in [[*Secrets across repositories][Secrets across repositories]], no vault, item or =op://= coordinates are written down here: =op://<vault>/<item>/<field>= and =<owner>= are placeholders.
 
 Only the owner runs these, in their own terminal. Seats deny =Bash(security *)=, and none of this is for an agent to run.
+
+*Before the switch that brings in the agent defaults:* store and check a token for every GitHub owner whose repos this Mac pushes to (=vidbina= for this repo), as below. The defaults drop every other GitHub credential, so after that switch a plain =git push= or =gh= call for an owner with no token fails ("no agent token for <owner>"). =git opush=, =git opull= and =ogh= still work without one.
 
 *Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, and an expiry date. Leave Workflows and Administration off: changes to workflows and repo settings stay the owner's.
 
