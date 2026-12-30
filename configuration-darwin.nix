@@ -187,9 +187,10 @@ with lib;
       };
     };
 
-    # Screen lock (VID-859): ask for the password immediately. This macOS ignores
-    # these keys (owner step 3 sets it); kept so the intent is on record and older
-    # macOS that still reads them gets it.
+    # Screen lock (VID-859): ask for the password immediately. macOS 27 ignores
+    # these user defaults (observed 12-30, VID-882); the profile below sets it once
+    # the owner installs it (owner step 3). Kept so the intent is on record and
+    # older macOS that still reads them gets it.
     defaults.screensaver = {
       askForPassword = true;
       askForPasswordDelay = 0;
@@ -219,20 +220,28 @@ with lib;
     allowSignedApp = false;
   };
 
+  # Screen lock profile (VID-882): the switch only places the file; the owner
+  # installs it (owner step 3).
+  environment.etc."dotfiles/screen-lock.mobileconfig".text =
+    import ./security/screen-lock-profile.nix { inherit lib; };
+
   homebrew = {
     enable = true;
     global = {
       autoUpdate = true; # same as default
     };
     onActivation = {
-      autoUpdate = false; # same as default
-      # run `brew update` manually when adding new casks
+      # VID-806: every switch fetches the latest Homebrew and upgrades what's outdated.
+      # Pins live in nix, not here. Greedy stays off (no greedyCasks, no per-cask
+      # greedy), so casks that update themselves aren't fought: see "Upgrades on
+      # every switch" in README.org.
+      autoUpdate = true;
 
       cleanup = "uninstall";
       extraFlags = [
         "--verbose"
       ];
-      upgrade = false; # same as default
+      upgrade = true;
     };
     taps = [
       "FelixKratz/formulae"

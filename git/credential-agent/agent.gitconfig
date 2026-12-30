@@ -1,0 +1,34 @@
+# Agent defaults for git (VID-880), installed as ~/.gitconfig. Git reads
+# ~/.gitconfig after home-manager's ~/.config/git/config, so these settings
+# win over it: every git and gh call on this Mac, from any tool, uses the
+# scoped agent token and leaves commits unsigned. The owner opts out per
+# command with git ocommit/opush/opull and ogh, which run with
+# GIT_CONFIG_GLOBAL=~/.config/git/config and so never read this file.
+# See README.org "Agent GitHub credentials".
+
+# Push and pull github.com over HTTPS, so the agent token is used instead of
+# SSH (which waits on Touch ID through 1Password).
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+
+# Drop every helper set before this one (the system osxkeychain waits on a
+# dialog; gh's own uses the owner's login), then ask git-credential-agent. It
+# needs the repo path to pick the owner's token, and git only sends it with
+# useHttpPath.
+[credential "https://github.com"]
+	helper =
+	helper = agent
+	useHttpPath = true
+
+# Signing goes through 1Password and Touch ID too. Unsigned is the default;
+# the owner signs on purpose with git ocommit.
+[commit]
+	gpgsign = false
+[tag]
+	gpgsign = false
+
+# gh (through the gh wrapper and git-credential-agent gh-exec) uses the agent
+# token while this is true.
+[agent]
+	github = true

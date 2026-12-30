@@ -142,6 +142,15 @@ applier-worktree:
 .PHONY: nix-darwin-switch
 nix-darwin-switch: link-dotfiles trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
+	@$(MAKE) --no-print-directory brew-app-check
+
+# Reinstall Homebrew cask apps that went missing from disk (VID-806). Homebrew
+# keeps a cask's record after its app is deleted, so brew bundle sees nothing
+# to do. Loud MISSING line per app; fails if a reinstall fails. Runs as the
+# invoking user (no sudo): Homebrew refuses root.
+.PHONY: brew-app-check
+brew-app-check:
+	@python3 scripts/brew_app_check.py --flake .#${HOSTNAME}
 
 # Report drift between the declared model set and what ollama actually has.
 # Read-only — it never pulls or removes anything. Deliberately NOT part of
@@ -194,6 +203,7 @@ help:
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
+	@echo "  make brew-app-check    - Reinstall Homebrew cask apps missing from disk"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
 
