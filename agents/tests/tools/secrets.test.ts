@@ -64,6 +64,26 @@ describe('resolveSecret', () => {
     );
   });
 
+  it('reads a name-only reference from the environment, never calls op', async () => {
+    process.env['MY_SECRET'] = 'set-out-of-band';
+    const result = await resolveSecret({ env: 'MY_SECRET' });
+    expect(result).toBe('set-out-of-band');
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
+  it('prefers the envVar override over a name-only reference', async () => {
+    process.env['MY_SECRET'] = 'override';
+    const result = await resolveSecret({ env: 'OTHER_UNSET_SECRET' }, 'MY_SECRET');
+    expect(result).toBe('override');
+  });
+
+  it('fails clearly when a name-only reference is unset, never calls op', async () => {
+    await expect(resolveSecret({ env: 'MY_SECRET' })).rejects.toThrow(
+      'MY_SECRET is not set',
+    );
+    expect(mockExecFile).not.toHaveBeenCalled();
+  });
+
   it('does not pass --account when OP_ACCOUNT is not set', async () => {
     fakeExecFile('secret\n');
     await resolveSecret({ op: 'op://Employee/item/field' });

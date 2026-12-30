@@ -5,6 +5,7 @@ notify(), which hands a report to the owner as a queue row.
 """
 
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -98,9 +99,45 @@ def record_run(state: Path, job: str, lines: list[str]) -> None:
     write_file(latest, lines_text(lines), 0o600)
 
 
-def is_blocked(firewall_output: str) -> bool:
-    """socketfilterfw --getappblocked says the app's incoming connections are blocked."""
-    return "is blocked" in firewall_output and "not blocked" not in firewall_output
+LISTAPPS_ENTRY = re.compile(r"\s*\d+\s*:\s*(\S.*?)\s*$")
+
+
+def listapps_entries(listapps_output: str) -> dict[str, bool]:
+    """socketfilterfw --listapps as {path: incoming blocked}.
+
+    Each entry is a line "N : <path>" followed by an indented
+    "(Block incoming connections)" or "(Allow incoming connections)".
+    """
+    entries: dict[str, bool] = {}
+    path = None
+    for line in listapps_output.splitlines():
+        match = LISTAPPS_ENTRY.match(line)
+        if match:
+            path = match.group(1)
+            entries[path] = False
+        elif path is not None and "incoming connections" in line:
+            entries[path] = "Block incoming" in line
+    return entries
+
+
+def blocking_entries(present: list[str], entries: dict[str, bool]) -> dict[str, str | None]:
+    """For each present copy, the path of the firewall entry that blocks it, or None.
+
+    Copies with the same code signature share ONE firewall entry, keyed to
+    the path that was added first: --add on another copy updates that entry,
+    and --getappblocked on the other copy's path finds nothing and answers
+    "permitted" (VID-859, 12-27). So a copy with no entry of its own counts
+    as blocked when another present copy's entry blocks incoming. A copy
+    whose own entry allows incoming is not blocked.
+    """
+    blocking = [p for p in present if entries.get(p) is True]
+    result: dict[str, str | None] = {}
+    for path in present:
+        if path in entries:
+            result[path] = path if entries[path] else None
+        else:
+            result[path] = blocking[0] if blocking else None
+    return result
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:

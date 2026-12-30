@@ -12,7 +12,7 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | (KnockKnock itself) | owner agent `security-watch-knockknock-export`, 1st of the month 11:50 | `KnockKnock -whosthere -skipVT` into `knockknock-export.json`; the only job that needs Full Disk Access |
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
-| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds every present Skydive copy to the app firewall, then blocks each, then reads each back (the copies share one firewall entry and `--add` resets it to Allow, VID-859); changes nothing when all already read blocked, skips a missing one, prints FAILED and exits 1 if a copy is still allowed (activation runs it with `\|\| true`, so the switch still succeeds) |
+| `skydive_block.py` | nix-darwin activation, as root, on every switch | adds every present Skydive copy to the app firewall, then blocks each, then reads the result from `--listapps` (the copies share one firewall entry, keyed to the path added first, and `--add` resets it to Allow, VID-859; a copy with no entry of its own counts as blocked when the other copy's entry blocks); changes nothing when every present copy has its own blocking entry, skips a missing one, prints FAILED and exits 1 if a copy is still allowed (activation runs it with `\|\| true`, so the switch still succeeds) |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
@@ -26,14 +26,14 @@ Each script has a `test_<name>.py` beside it (unittest, standard library only). 
 
 ```sh
 python3 -m unittest discover -s security -v   # this folder
-make test                                     # every folder in TEST_DIRS; CI's hook-tests job runs this
+make test                                     # every folder in TEST_DIRS; CI's script-tests job runs this
 ```
 
 ## What the daily check looks at
 
 - **Listeners.** One line per protocol, program, bind scope (`loopback`, `all`, or `addr` for one interface address) and port, from `lsof` for TCP listeners and UDP sockets. Ports from 49152 up count as `eph`, so a WebRTC client picking new ports every session isn't a change. The list comes from the root job, so root daemons and service accounts such as `_github-runner` are in view; the owner's own `lsof` only sees the owner's processes. If the root file is missing, the daily job falls back to the owner's `lsof` and reports a FAIL. A root file older than 26 hours is a FAIL too.
 - **The owner's ChatGPT choices** (VID-858). The `chatgpt` cask updates itself outside darwin-rebuild (`auto_updates`, and `onActivation.upgrade = false`), so an update could undo them silently:
-  1. the app firewall still blocks incoming connections for both Skydive copies (`~/.codex/skydive` and the one inside `ChatGPT.app`), via `socketfilterfw --getappblocked`;
+  1. the app firewall still blocks incoming connections for both Skydive copies (`~/.codex/skydive` and the one inside `ChatGPT.app`), via `socketfilterfw --listapps` (the copies share one firewall entry, keyed to one copy's path, so a copy with no entry of its own counts as blocked when the other copy's entry blocks);
   2. Codex Computer Use stays off: no `SkyComputerUseService` process, and no `/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock` (checked by name; nothing connects to it);
   3. `/Library/Security/SecurityAgentPlugins` holds no OpenAI, Sky or CUA bundle;
   4. the `ChatGPT.app` version, read from its `Info.plist`, so a version change explains a new finding.
@@ -51,6 +51,8 @@ A row goes out on the first run (the baseline) and whenever any of that changes.
 | `osv-scanner` | npm globals (Homebrew's and mise's `latest` node) and pip globals (each pip's `freeze`) | OSV covers both ecosystems |
 
 High means CVSS 7.0 or more (or the scanner's HIGH/CRITICAL). The trial on 2026-12-25 found 107 high or critical matches in the system closure, many of them old CVEs matched by name, so a row for every high finding every week would be noise. A row goes out only when a high or critical finding is **new** since the last scan, when a scanner fails, and once as a baseline on the first run. Findings in a package whose name matches a listening program are marked `LISTENING` and listed first. That match is by name, so it's a hint, not proof.
+
+A scanner that gives no result is tried once more, 60 s later (`SCAN_RETRY_SECONDS`). If it fails again, its findings are unknown for that run, not absent (VID-877). The count then reads, for example, `High or critical findings: 16 + unknown: vulnxscan failed`, the row title ends in `(vulnxscan failed)`, and `weekly-keys.txt` keeps the last run's keys for that source. So the next good run neither reports those findings as new nor misses any that really are new.
 
 The first scan's triage (2026-12-26) found 18 of 122 keys were false positives, mostly vulnix matching an NVD product name that belongs to something else (a Jenkins plugin called git, a Ruby gem called zlib). So the scan now does four more things:
 

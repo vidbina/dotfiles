@@ -14,16 +14,23 @@ person says go.
 1. **builder** edits `README.org`, runs `make tangle` and `make verify-parity`,
    commits on a branch and opens the PR with `/pr`. It never switches the
    system.
-2. **applier** brings its checkout up to date (on the person's chat go, over
-   HTTPS, no Touch ID) and runs `darwin-rebuild build --flake .` for this
-   host. That builds `./result` without `sudo` and activates nothing.
-3. **inspector** compares `./result` with `/run/current-system`
+2. **applier** brings its own worktree, `.worktrees/applier`, up to date (on
+   the person's chat go, over HTTPS, no Touch ID) and runs
+   `darwin-rebuild build --flake .` there for this host. That builds
+   `.worktrees/applier/result` without `sudo` and activates nothing.
+3. **inspector** compares that `result` with `/run/current-system`
    (`nix store diff-closures`) and reports what a switch would add, remove or
    restart.
-4. The person reads that report and says go, or not.
-5. **applier** runs `make nix-darwin-switch`. Its `sudo` asks for the person's
-   password or Touch ID in the applier's window. This is the person's one
-   visit: the pull, build and diff before it need nobody.
+4. The person reads that report and says go for that SHA, or not.
+5. **applier** confirms `HEAD` is still the SHA in the go, then runs
+   `make nix-darwin-switch`. Its `sudo` needs the person's Touch ID (or
+   password) in the applier's window. This is the person's one visit: the
+   pull, build and diff before it need nobody.
+
+The switch rule (VID-836): only the SHA named in the person's go, the one the
+inspector diffed, is switched, and only with their Touch ID for `sudo`. A
+different `HEAD` at switch time means no switch. Pulling over HTTPS with a
+token is fine; the guard is the SHA, not the transport.
 
 ## Rules
 

@@ -147,16 +147,16 @@ verify-parity:
 validate:
 	@echo "🔍 Validating Nix configuration..."
 	@nix flake check --no-build
-	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
+	@nix build .#darwinConfigurations.berlin26.system --dry-run
 	@echo "✅ Validation complete"
 
 # Unit tests for the repo's Python scripts (VID-862). Each folder keeps its
 # scripts with a test_*.py beside them; add a new folder here and CI's
-# hook-tests job, which runs this target, picks it up. Standard-library
+# script-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
 # A listed folder without tests fails the run, so a stale entry can't hide
 # (VID-874). "Where tests run" in README.org maps every script to its tests.
-TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security
+TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
 
 .PHONY: test
 test:
@@ -218,6 +218,23 @@ link-dotfiles:
 	ln -sfn "$$checkout" "$$HOME/.dotfiles" || exit 1; \
 	echo "🔗 $$HOME/.dotfiles -> $$checkout"
 
+# host-applier's own worktree, .worktrees/applier in the main checkout
+# (VID-872). It is detached (no branch): the applier checks out each pinned
+# commit with `git switch --detach <sha>`, so there is no branch to drift.
+# Starts at origin/main. Leaves an existing worktree alone. Building and
+# switching from it still links ~/.dotfiles to the main checkout
+# (link-dotfiles above).
+.PHONY: applier-worktree
+applier-worktree:
+	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir) || exit 1; \
+	main=$$(dirname "$$common"); \
+	if [ -e "$$main/.worktrees/applier" ]; then \
+	  echo "✅ $$main/.worktrees/applier exists; left as is"; \
+	else \
+	  git -C "$$main" worktree add --detach "$$main/.worktrees/applier" origin/main || exit 1; \
+	  echo "🌱 $$main/.worktrees/applier detached at origin/main"; \
+	fi
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
 # Use after testing with nix-darwin-build
@@ -274,6 +291,7 @@ help:
 	@echo "  make test              - Run the unit tests of the repo's Python scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
+	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
@@ -299,25 +317,26 @@ emacs --batch \
 
 ** Where tests run
 
-Every script the repo adds, its tests, and the CI job that runs them ([[https://linear.app/asabina/issue/VID-874/run-every-helper-scripts-tests-in-ci-and-map-where-each-runs][VID-874]]). The required checks on =main= are =validate=, =Validate PR title= and =hook-tests=. =hook-tests= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/hook-tests.yml][hook-tests.yml]]) runs =make test= over =TEST_DIRS= (the Makefile above), then gref-dedup's Rust tests. A folder in =TEST_DIRS= without a =test_*.py= fails the run, so every entry has to hold tests. A script with tests in a folder outside =TEST_DIRS= isn't run by =make test=: add its folder to the list.
+Every script the repo adds, its tests, and the CI job that runs them ([[https://linear.app/asabina/issue/VID-874/run-every-helper-scripts-tests-in-ci-and-map-where-each-runs][VID-874]]). The required checks on =main= are =validate=, =Validate PR title= and =script-tests=. =script-tests= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/script-tests.yml][script-tests.yml]]) is the sanity check that every script test suite passes on every PR: hooks, rig tools, security scripts, the git credential agent and gref-dedup, not only hooks. It has no paths filter, so it always reports. It runs =make test= over =TEST_DIRS= (the Makefile above), then gref-dedup's Rust tests. Until VID-874 it was called =hook-tests=, after the first suite it ran, and branch protection named that. A folder in =TEST_DIRS= without a =test_*.py= fails the run, so every entry has to hold tests. A script with tests in a folder outside =TEST_DIRS= isn't run by =make test=: add its folder to the list.
 
 | Script | Tests | Runs in | Required |
 |--------+-------+---------+----------|
-| [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/seat_guard.py][claude/hooks/seat_guard.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_seat_guard.py][test_seat_guard.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/worklog.py][claude/hooks/worklog.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_worklog.py][test_worklog.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/rigawake.sh][openrig/rigawake/rigawake.sh]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/test_rigawake.py][test_rigawake.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/rigtidy.py][openrig/rigtidy/rigtidy.py]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/test_rigtidy.py][test_rigtidy.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/rigfit.py][openrig/rigfit/rigfit.py]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/test_rigfit.py][test_rigfit.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigs/standard/new-team][openrig/rigs/standard/new-team]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigs/standard/test_new_team.py][test_new_team.py]] (temp folders, stub =rig=) | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/daily.py][security/daily.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_daily.py][test_daily.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/weekly.py][security/weekly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_weekly.py][test_weekly.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/knockknock_monthly.py][security/knockknock_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_knockknock_monthly.py][test_knockknock_monthly.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/mscp_monthly.py][security/mscp_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_mscp_monthly.py][test_mscp_monthly.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/security/common.py][security/common.py]] | none of its own: covered through the scripts above that import it | =hook-tests= (=make test=) | yes |
-| [[https://github.com/vidbina/dotfiles/blob/main/gref-dedup/src/main.rs][gref-dedup/src/main.rs]] (Rust) | =#[cfg(test)]= in the same file | =hook-tests= (=cargo test= step), and the Nix build | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/seat_guard.py][claude/hooks/seat_guard.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_seat_guard.py][test_seat_guard.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/worklog.py][claude/hooks/worklog.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_worklog.py][test_worklog.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/rigawake.sh][openrig/rigawake/rigawake.sh]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/test_rigawake.py][test_rigawake.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/rigtidy.py][openrig/rigtidy/rigtidy.py]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/test_rigtidy.py][test_rigtidy.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/rigfit.py][openrig/rigfit/rigfit.py]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/test_rigfit.py][test_rigfit.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigs/standard/new-team][openrig/rigs/standard/new-team]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigs/standard/test_new_team.py][test_new_team.py]] (temp folders, stub =rig=) | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/daily.py][security/daily.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_daily.py][test_daily.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/weekly.py][security/weekly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_weekly.py][test_weekly.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/knockknock_monthly.py][security/knockknock_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_knockknock_monthly.py][test_knockknock_monthly.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/mscp_monthly.py][security/mscp_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_mscp_monthly.py][test_mscp_monthly.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/common.py][security/common.py]] | none of its own: covered through the scripts above that import it | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/git_credential_agent.py][git/credential-agent/git_credential_agent.py]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_git_credential_agent.py][test_git_credential_agent.py]] (stub =security= and =gh=, throwaway repo) | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/gref-dedup/src/main.rs][gref-dedup/src/main.rs]] (Rust) | =#[cfg(test)]= in the same file | =script-tests= (=cargo test= step), and the Nix build | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/.github/scripts/check-pr-title-pattern.mjs][.github/scripts/check-pr-title-pattern.mjs]] | is itself the PR-title pattern's fixture table | =Red case — PR-title pattern rejects bad subjects= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/lint-pr.yaml][lint-pr.yaml]]), every PR | no |
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/skills/dispatch/scripts/dispatch_gather.py][claude/skills/dispatch/scripts/dispatch_gather.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/skills/dispatch/tests/test_dispatch_gather.py][tests/]] (pytest through uv) | =Skill Tests= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/skill-tests.yml][skill-tests.yml]]); only when skill files change, otherwise it reports skipped; not in =make test= | no |
 | [[https://github.com/vidbina/dotfiles/blob/main/agents/src/cli.ts][agents/src/]] (TypeScript) | [[https://github.com/vidbina/dotfiles/blob/main/agents/tests/tools/github.test.ts][agents/tests/]] (vitest through pnpm) | =Agent Scripts= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/agent-scripts.yml][agent-scripts.yml]]); path-filtered to =agents/**= and workflow changes; not in =make test= | no, and must not be: it doesn't run on every PR |
@@ -1688,7 +1707,9 @@ primaryUser = username;
 Machine-specific configuration lives in =machines.nix= which is
 tangled from this file and imported directly by =flake.nix=.
 
-Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26-m5pro= as the representative config.
+Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26= as the representative config.
+
+Machine names leave out the Mac model (VID-881). A name is announced on every network the Mac joins, a café's or a hotel's included, through Bonjour, AirDrop and file sharing, so it should say no more than the owner wants strangers to see. macOS keeps three names: =networking.hostName= sets HostName and, by default, LocalHostName (the Bonjour =.local= name). The ComputerName that AirDrop and Sharing show is set only by =networking.computerName=, so the entry sets both. =berlin26= dropped the model from its name on <2026-12-30>. Because =make nix-darwin-switch= picks the flake entry by the Mac's current name, the first switch after a rename names the new entry: =make nix-darwin-switch HOSTNAME=berlin26=. Plain =make nix-darwin-switch= works again once that switch has set the new name.
 
 No machine names the checkout's location (VID-853). The repo can be cloned
 anywhere: the live config links (=mkOutOfStoreSymlink=) point at
@@ -1704,12 +1725,15 @@ a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
 # This is the single place to configure per-machine user settings.
 [
   {
-    name = "berlin26-m5pro";
+    name = "berlin26";
     system = "aarch64-darwin";
     username = "vidbina";
     extraModules = [
       {
-        networking.hostName = "berlin26-m5pro";
+        networking.hostName = "berlin26";
+        # hostName also sets LocalHostName, but not ComputerName, the name
+        # AirDrop and Sharing show; it defaults to null and is left as is.
+        networking.computerName = "berlin26";
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
@@ -1720,26 +1744,20 @@ a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
       ./security-watch.nix
     ];
   }
-  {
-    name = "tokyo23-m2";
-    system = "aarch64-darwin";
-    username = "vidbina";
-    extraModules = [ ];
-  }
 ]
 #+end_src
 
 *** Self-hosted GitHub Actions runner
 
 GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
-=validate= check then gets cancelled before it runs. berlin26-m5pro therefore
+=validate= check then gets cancelled before it runs. berlin26 therefore
 carries a self-hosted runner for this repo, and it is the default (VID-855).
 While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
 pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
 fork PR, and every run while the variable is unset use hosted macOS instead;
 see AGENTS.md "CI workflows and branch protection".
 
-The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
+The trade-off: while berlin26 is asleep or off, PR checks wait in the
 queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
 sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
 for a runner.
@@ -1757,7 +1775,7 @@ The runner comes from nix-darwin's =services.github-runners= module:
   service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
   keeps its registration. Everything =_github-runner= can write is what one job
   can leave behind for the next.
-- It only picks up jobs while berlin26-m5pro is awake, one at a time.
+- It only picks up jobs while berlin26 is awake, one at a time.
 
 The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
 is outside every checkout, in the runner user's home. Only the owner writes it,
@@ -2268,8 +2286,13 @@ desk and tightening rules.
   for both Skydive copies (=security/skydive_block.py=). The firewall keeps
   the two as one entry, since they share a code signature, and adding a copy
   resets that entry to Allow (VID-859). So it adds every present copy first,
-  then blocks each, then reads each back; it changes nothing when every copy
-  already reads blocked, and skips a missing one. A copy still allowed prints
+  then blocks each, then reads the result from =socketfilterfw --listapps=.
+  The shared entry keeps the path of the copy added first, and
+  =--getappblocked= looks up by path, so it calls the other copy "permitted"
+  although the entry is blocked; a copy with no entry of its own therefore
+  counts as blocked when another present copy's entry blocks. It changes
+  nothing when every present copy has its own blocking entry, and skips a
+  missing one. A copy still allowed prints
   =FAILED= in the switch output; the switch itself still succeeds. A ChatGPT
   update between switches can undo the block; the daily check reports that,
   and the next switch blocks it again.
@@ -2859,7 +2882,7 @@ For convenience we define [[file:git/ignore]] which we want to automatically hon
 
 #+begin_src nix :noweb-ref home-darwin-home-file
 # Set global gitignore
-".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink ./git/ignore;
+".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/git/ignore";
 #+end_src
 
 #+begin_comment
@@ -2881,11 +2904,358 @@ alias = {
   wdiff = "diff --word-diff --word-diff-regex='\\w+'";
   glog = "!git log --graph --all --format='%C(auto)%h %s%d' --color=always \"$@\" | gref-dedup | less -RF #";
   ready = "!git checkout main && git pull --ff-only";
-  # Touch ID-free aliases for remote/agent sessions
+  # Touch ID-free aliases for remote/agent sessions. mpush and mpull go over
+  # HTTPS with the gh token alone: the empty credential.helper drops the
+  # inherited helpers (osxkeychain waits on a Keychain dialog nobody sees), and
+  # GIT_TERMINAL_PROMPT=0 makes a missing token fail fast instead of hanging.
   mcommit = "-c commit.gpgsign=false commit";
-  mpush = "!git -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
-  mpull = "!git -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
+  mpush = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
+  mpull = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
 };
+#+end_src
+
+=mcommit=, =mpush= and =mpull= stay as they are: they are the fallback for a session that isn't an agent seat, such as the owner working over SSH without Touch ID. Agent seats get their GitHub access from their own token instead (below).
+
+**** Agent GitHub credentials
+
+Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. The owner's own shell is unchanged: plain =git push= and =git pull= over SSH with Touch ID, signed commits, and =gh= on the owner's login. host-applier keeps SSH with Touch ID too ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
+
+=git-credential-agent= is the one program that touches those tokens:
+
+- =get=, =store= and =erase= speak git's credential protocol, so git uses it as =credential.helper=agent=. =get= answers only for =https://github.com=. It takes the owner from git's =path== attribute, which git sends only with =credential.useHttpPath=true=, and reads the keychain item =agent-github-<owner>=. =store= and =erase= read git's input and do nothing, because the keychain item is the only store. If the item is missing, =get= runs =setup= when it runs in a terminal; otherwise it says which owner has no token and exits 1, so a seat fails at once instead of waiting on a prompt.
+- =gh-exec <args>= runs the real =gh= with =GH_TOKEN= set to the token for the repo =gh= will act on. It finds that repo the way =gh= does: =GH_REPO=, then =-R=/=--repo=, then the remote =gh repo set-default= marked (=remote.<name>.gh-resolved=), then =origin=. It does this only when git config has =agent.github=true=; otherwise it runs the real =gh= unchanged, with no token. So a =gh= wrapper can call it everywhere and change nothing outside an agent seat.
+- =setup <owner>= stores or replaces an owner's token at =security='s typed prompt, which asks twice. The piped form in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]] is the preferred way; =setup= is the fallback, and what =get= runs when it finds no token in a terminal.
+
+No subcommand prints a token, apart from =get='s =password== line, which goes to git. URLs aren't printed either, since a remote URL can carry credentials.
+
+How a seat turns this on (a nix-managed agent gitconfig, included by one switch, and a =gh= wrapper that calls =gh-exec=) is still being decided, so it isn't wired up yet. Until it is, the program is installed but nothing calls it.
+
+Creating, storing, checking and rotating the tokens is in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]], with the other secrets.
+
+***** Why seats differ from the owner's shell
+
+A seat has no one at the screen to answer a Keychain dialog or touch the sensor, so anything that waits on one stalls the seat until the owner comes back. The owner, at the machine, has both. So seats use HTTPS with a token limited to the owner's repos, and the owner keeps SSH, Touch ID and signing. The seat's commits are unsigned, which is the intended signal for AI-produced work. What a seat may run is still limited by its permission rules and by the rulesets on each repo's =main=: the token alone doesn't stop a push or a merge.
+
+***** The program
+
+The logic lives in small functions without side effects (parsing git's input, finding the owner in a URL, choosing the repo =gh= will use), so [[file:git/credential-agent/test_git_credential_agent.py]] can test them directly. It also runs the whole program against a stub =security=, a stub =gh= and a throwaway git repo. CI runs it in the =script-tests= job; run it locally with =python3 -m unittest discover -s git/credential-agent -v=.
+
+#+begin_src python :tangle git/credential-agent/git_credential_agent.py
+"""git-credential-agent: GitHub access for agent seats with their own token.
+
+Tangled from README.org (VID-880); edit it there.
+
+One fine-grained token per GitHub owner lives in the login keychain as a
+generic password: service agent-github-<owner>, account $USER. The owner
+stores each one with `git-credential-agent setup <owner>`. No subcommand
+prints a token, apart from get's password= line, which only git reads.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import re
+import subprocess
+import sys
+from typing import Callable, Optional, Sequence
+from urllib.parse import urlsplit
+
+USAGE = """\
+usage: git-credential-agent get|store|erase   (git's credential protocol)
+       git-credential-agent setup <owner>
+       git-credential-agent gh-exec [gh arguments]
+
+  get      Answer git for https://github.com/<owner>/... with the token
+           stored for <owner>. Needs credential.useHttpPath=true.
+  store    Read git's input and do nothing; the keychain item is the store.
+  erase    The same.
+  setup    Store or replace <owner>'s token; security asks for it twice.
+  gh-exec  Run the real gh. With git config agent.github=true it sets
+           GH_TOKEN for the owner of the repo gh will act on; without it,
+           gh runs unchanged.
+
+Tokens are keychain items agent-github-<owner>. No command prints one.
+"""
+
+GITHUB_HOST = "github.com"
+SERVICE_PREFIX = "agent-github-"
+# security(1) exits 44 (errSecItemNotFound) when there is no such item.
+ITEM_NOT_FOUND = 44
+# GitHub user and organisation names: letters, digits and hyphens, at most
+# 39 characters, not starting or ending with a hyphen.
+OWNER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$")
+# scp-like remotes: [user@]host:path, with no slash before the colon.
+SCP_RE = re.compile(r"^(?:[^@/:]+@)?([^/:]+):(.*)$")
+RESOLVED_RE = re.compile(r"^remote\.(.+)\.gh-resolved$")
+
+
+class AgentError(Exception):
+    """A failure to report on one line of stderr. Never holds a token or URL."""
+
+
+# --- Pure functions ------------------------------------------------------
+
+
+def parse_git_credential_input(text: str) -> dict[str, str]:
+    """git's key=value lines, up to the first blank line."""
+    attrs: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line:
+            break
+        key, sep, value = line.partition("=")
+        if sep and key:
+            attrs[key] = value
+    return attrs
+
+
+def validate_owner(owner: str) -> str:
+    """The owner, lowercased, or ValueError if it can't be a GitHub owner."""
+    owner = owner.lower()
+    if not OWNER_RE.match(owner):
+        raise ValueError("not a GitHub owner name")
+    return owner
+
+
+def _owner_from_path(path: str) -> str:
+    return validate_owner(path.strip("/").split("/", 1)[0])
+
+
+def owner_from(value: str) -> str:
+    """The lowercased owner of a github.com repo.
+
+    Takes a remote URL (https://github.com/o/r(.git), with or without
+    userinfo or a port; ssh://git@github.com/o/r; git@github.com:o/r(.git))
+    or git's path= attribute (o/r.git). Raises ValueError for any other host
+    and for anything malformed. The message never repeats the value, since a
+    URL can carry credentials.
+    """
+    value = value.strip()
+    if not value:
+        raise ValueError("no repository location")
+    if "://" in value:
+        try:
+            parts = urlsplit(value)
+            host = (parts.hostname or "").lower()
+        except ValueError:
+            raise ValueError("malformed repository URL") from None
+        if parts.scheme not in ("https", "http", "ssh", "git"):
+            raise ValueError("unsupported URL scheme")
+        path = parts.path
+    else:
+        match = SCP_RE.match(value)
+        if not match:
+            return _owner_from_path(value)
+        host, path = match.group(1).lower(), match.group(2)
+    if host != GITHUB_HOST:
+        raise ValueError(f"not a {GITHUB_HOST} repository")
+    return _owner_from_path(path)
+
+
+def owner_from_repo_arg(value: str) -> str:
+    """The owner in gh's [HOST/]OWNER/REPO form, or in a URL."""
+    if "://" in value or SCP_RE.match(value):
+        return owner_from(value)
+    parts = value.strip("/").split("/")
+    if len(parts) == 3:
+        if parts[0].lower() != GITHUB_HOST:
+            raise ValueError(f"not a {GITHUB_HOST} repository")
+        return validate_owner(parts[1])
+    if len(parts) == 2:
+        return validate_owner(parts[0])
+    raise ValueError("expected OWNER/REPO")
+
+
+def keychain_service(owner: str) -> str:
+    return SERVICE_PREFIX + validate_owner(owner)
+
+
+def repo_flag(args: Sequence[str]) -> Optional[str]:
+    """The value of gh's -R/--repo flag, if the arguments have one."""
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg in ("-R", "--repo"):
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith("--repo="):
+            return arg[len("--repo="):]
+        if arg.startswith("-R") and len(arg) > 2:
+            return arg[2:]
+    return None
+
+
+def resolve_gh_owner(
+    gh_repo: Optional[str],
+    args: Sequence[str],
+    resolved_remotes: Sequence[str],
+    remote_url: Callable[[str], Optional[str]],
+) -> str:
+    """The owner of the repo gh will act on, in gh's own order: GH_REPO,
+    then -R/--repo, then the remote `gh repo set-default` marked, then
+    origin. Raises ValueError when none of them is a github.com repo."""
+    if gh_repo:
+        return owner_from_repo_arg(gh_repo)
+    flag = repo_flag(args)
+    if flag:
+        return owner_from_repo_arg(flag)
+    for name in [*resolved_remotes, "origin"]:
+        url = remote_url(name)
+        if url:
+            return owner_from(url)
+    raise ValueError(f"no {GITHUB_HOST} repository here: no GH_REPO, -R or origin")
+
+
+# --- I/O edge ------------------------------------------------------------
+
+
+def _security(env: dict[str, str]) -> str:
+    return env.get("GIT_CREDENTIAL_AGENT_SECURITY", "/usr/bin/security")
+
+
+def _account(env: dict[str, str]) -> str:
+    return env.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def find_token(owner: str, env: dict[str, str]) -> tuple[int, str]:
+    """(security's exit code, the token or "")."""
+    proc = subprocess.run(
+        [_security(env), "find-generic-password", "-a", _account(env),
+         "-s", keychain_service(owner), "-w"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, env=env)
+    token = proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
+    return proc.returncode, token
+
+
+def setup(owner: str, env: dict[str, str]) -> int:
+    service = keychain_service(owner)
+    try:
+        tty = open("/dev/tty", "r+")
+    except OSError:
+        raise AgentError("setup needs a terminal; run it yourself in Terminal") from None
+    with tty:
+        print(f"Paste the agent token for {owner} (keychain item {service}).",
+              file=tty, flush=True)
+        proc = subprocess.run(
+            [_security(env), "add-generic-password", "-U", "-a", _account(env),
+             "-s", service, "-l", f"agent GitHub token: {owner}", "-w"],
+            stdin=tty, stdout=tty, stderr=tty, env=env)
+    return proc.returncode
+
+
+def token_for(owner: str, env: dict[str, str], interactive: bool,
+              lookup: Callable = find_token, do_setup: Callable = setup) -> str:
+    code, token = lookup(owner, env)
+    if code == ITEM_NOT_FOUND and interactive and do_setup(owner, env) == 0:
+        code, token = lookup(owner, env)
+    if code == ITEM_NOT_FOUND:
+        raise AgentError(f"no agent token for {owner}: run "
+                         f"`git-credential-agent setup {owner}` in a terminal")
+    if code != 0 or not token:
+        raise AgentError(f"reading keychain item {keychain_service(owner)} "
+                         f"failed (security exit {code})")
+    return token
+
+
+def credential_for(attrs: dict[str, str], env: dict[str, str],
+                   interactive: bool, **kw) -> str:
+    """git's answer for get: empty (decline) for anything but github.com."""
+    host = attrs.get("host", "").lower().split(":", 1)[0]
+    if attrs.get("protocol") != "https" or host != GITHUB_HOST:
+        return ""
+    path = attrs.get("path")
+    if not path:
+        raise AgentError("git sent no path; set "
+                         "credential.https://github.com.useHttpPath=true")
+    owner = owner_from(path)
+    token = token_for(owner, env, interactive, **kw)
+    return f"username=x-access-token\npassword={token}\n"
+
+
+def _git(args: list[str], env: dict[str, str]) -> Optional[str]:
+    proc = subprocess.run(["git", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, env=env)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def agent_switch_on(env: dict[str, str]) -> bool:
+    return _git(["config", "--bool", "agent.github"], env) == "true"
+
+
+def resolved_remotes(env: dict[str, str]) -> list[str]:
+    out = _git(["config", "--get-regexp", r"^remote\..*\.gh-resolved$"], env)
+    names = []
+    for line in (out or "").splitlines():
+        match = RESOLVED_RE.match(line.split(" ", 1)[0])
+        if match:
+            names.append(match.group(1))
+    return names
+
+
+def gh_exec(args: list[str], env: dict[str, str]) -> None:
+    real_gh = env.get("GIT_CREDENTIAL_AGENT_GH", "")
+    if not os.path.isabs(real_gh):
+        raise AgentError("GIT_CREDENTIAL_AGENT_GH must name the real gh "
+                         "by absolute path")
+    child = dict(env)
+    if agent_switch_on(env):
+        owner = resolve_gh_owner(
+            env.get("GH_REPO"), args, resolved_remotes(env),
+            lambda name: _git(["remote", "get-url", name], env))
+        child["GH_TOKEN"] = token_for(owner, env, interactive=False)
+    os.execve(real_gh, [real_gh, *args], child)
+
+
+def main(argv: Sequence[str], env: dict[str, str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        (sys.stdout if argv else sys.stderr).write(USAGE)
+        return 0 if argv else 2
+    command, args = argv[0], list(argv[1:])
+    try:
+        if command == "get":
+            attrs = parse_git_credential_input(sys.stdin.read())
+            try:
+                answer = credential_for(attrs, env, sys.stderr.isatty())
+            except (AgentError, ValueError):
+                # quit=1 tells git to stop instead of trying a prompt.
+                sys.stdout.write("quit=1\n")
+                raise
+            sys.stdout.write(answer)
+            return 0
+        if command in ("store", "erase"):
+            sys.stdin.read()
+            return 0
+        if command == "setup":
+            if len(args) != 1:
+                raise AgentError("setup takes one owner, e.g. setup vidbina")
+            return setup(validate_owner(args[0]), env)
+        if command == "gh-exec":
+            gh_exec(args, env)
+            return 0  # not reached: gh_exec replaces this process
+    except (AgentError, ValueError) as err:
+        print(f"git-credential-agent: {err}", file=sys.stderr)
+        return 1
+    print(f"git-credential-agent: unknown command: {command}", file=sys.stderr)
+    sys.stderr.write(USAGE)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], dict(os.environ)))
+#+end_src
+
+The package pins =security= and the real =gh= by absolute path, so nothing on =PATH= can stand in for them, and a =gh= wrapper earlier on =PATH= can't call itself. Python runs with =-I=, so no =PYTHON*= variable or working directory changes what it imports.
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "git-credential-agent";
+  text = ''
+    export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+    export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+    exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} "$@"
+  '';
+})
 #+end_src
 
 **** gref-dedup
@@ -3164,6 +3534,52 @@ ours still guarantees one if devenv stops bundling it:
 #+begin_src nix :noweb-ref dev-packages
 (lib.lowPrio secretspec)
 #+end_src
+
+***** Agent GitHub tokens in the login keychain
+
+Secrets are set up so the owner can stay hands-off, apart from reviews, merges and switches. Agent seats push, pull and use =gh= with tokens of their own, so they never wait on the owner's Touch ID or a Keychain dialog. [[*Agent GitHub credentials][Agent GitHub credentials]] covers how =git-credential-agent= uses them; this covers getting them into the keychain and checking them. As everywhere in [[*Secrets across repositories][Secrets across repositories]], no vault, item or =op://= coordinates are written down here: =op://<vault>/<item>/<field>= and =<owner>= are placeholders.
+
+Only the owner runs these, in their own terminal. Seats deny =Bash(security *)=, and none of this is for an agent to run.
+
+*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, and an expiry date. Leave Workflows and Administration off: changes to workflows and repo settings stay the owner's.
+
+*Store it.* With the token in 1Password:
+
+#+begin_example
+printf 'add-generic-password -U -a %s -s agent-github-<owner> -l "agent GitHub token: <owner>" -w %s\n' "$USER" "$(op read 'op://<vault>/<item>/<field>')" | security -i
+#+end_example
+
+Or with the token copied to the clipboard, then clearing the clipboard:
+
+#+begin_example
+printf 'add-generic-password -U -a %s -s agent-github-<owner> -l "agent GitHub token: <owner>" -w %s\n' "$USER" "$(pbpaste)" | security -i
+pbcopy </dev/null
+#+end_example
+
+Why it is written this way:
+
+- *Not =security add-generic-password -w "$(pbpaste)"=.* The token would then sit in =security='s arguments, and while it runs, any process of the same user, agents included, can read those with =ps=.
+- *=printf= is a shell builtin,* so no child process carries the token in its arguments.
+- *=security -i= reads its commands from standard input,* so the token reaches it through a pipe, not through its arguments.
+- *=$(op read …)= and =$(pbpaste)= are expanded in the shell's memory.* Shell history keeps the literal =$(…)=, not the value.
+- *=-U= replaces an existing item,* which is also how to rotate. =-a $USER= and =-s agent-github-<owner>= are exactly what the helper looks up, with the owner in lowercase. =-l= is only a label.
+- *No =-A=.* It would let any app read the item without asking. The default access list lets =/usr/bin/security= read it, and that is what the helper uses.
+- *No quoting needed.* GitHub tokens use letters, digits and =_=, none of which mean anything inside the =printf= format.
+- *Not the typed =-w= prompt.* Its input limit isn't documented, and stray whitespace in a paste goes unnoticed. Fine-grained tokens are usually 93 characters: =github_pat_= plus 82. =git-credential-agent setup <owner>= uses that prompt, so it's the fallback.
+
+*Check it.* These print a count or a hash, never the token:
+
+#+begin_example
+security find-generic-password -a "$USER" -s agent-github-<owner> -w | tr -d '\n' | wc -c          # expect 93 for a fine-grained token
+security find-generic-password -a "$USER" -s agent-github-<owner> -w | tr -d '\n' | shasum -a 256
+op read 'op://<vault>/<item>/<field>' | tr -d '\n' | shasum -a 256                                   # must match the line above
+#+end_example
+
+=tr -d '\n'= drops the trailing newline that both tools add, so the count and the hashes cover the bare token. =wc -c= catches a truncated paste or stray characters. A SHA-256 of a high-entropy token gives nothing away, and equal hashes show the stored copy matches the source byte for byte. Everything stays in pipes in the owner's terminal: nothing on screen, nothing in history, nothing in a process's arguments.
+
+The piped =security -i= form hasn't been tried on this Mac yet. If the hashes differ or the item is missing, store the token with =git-credential-agent setup <owner>= instead and check again.
+
+*Rotate it.* Create the new token before the old one expires, store it with the same command (=-U= replaces the item), and check it again. Nothing else changes. To remove a token, delete its =agent-github-<owner>= item in Keychain Access.
 
 ***** Wiring a devenv repo
 
@@ -3505,7 +3921,7 @@ The cask installs only the app; it links no =ghostty= command. Ghostty's own she
 We set up some reasonable defaults such as themes, which can be examined through =ghostty +list-themes= and greedy app quiting behavior after closing the last tab.
 
 #+begin_src nix :noweb-ref home-darwin-home-file
-".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink ./ghostty/config.ghostty;
+".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/ghostty/config.ghostty";
 #+end_src
 
 **** Cmux
@@ -4558,7 +4974,7 @@ I use [[https://www.hammerspoon.org/][Hammerspoon]] for some OSX-specific automa
 We link the hammerspoon directory into our homedir in order to set up the necessary Spoons and the init.lua:
 
 #+begin_src nix :noweb-ref home-darwin-home-file
-".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink ./hammerspoon;
+".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/hammerspoon";
 #+end_src
 
 We load the Spoons and define our own bindings and more in the init.lua file that we symlinked into our homedir previously. Each capability is its own noweb ref — =COMMENT= a heading to disable it without deleting code. See [[https://zzamboni.org/post/my-hammerspoon-configuration-with-commentary/][zzamboni's config]] for inspiration.
@@ -6280,7 +6696,7 @@ These symlinks are followed by the =mkOutOfStoreSymlink= chain — =~/.claude/sk
 ".claude/skills".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/skills";
 #+end_src
 
-Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via =dotfilesPath= (=~/.dotfiles=, bound in =home-darwin.nix=; =make nix-darwin-switch= points that link at the checkout) sidesteps this coercion and produces a symlink that resolves to the real working tree. The same fix is already applied for =~/.emacs.d=; other =mkOutOfStoreSymlink= uses in this config (=ranger=, =direnvrc=, =git/ignore=, =ghostty=, =hammerspoon=) still use the broken pattern and should be migrated in a follow-up.
+Note the =${dotfilesPath}/...= interpolation rather than a relative path literal =./claude/skills=. Under a flake-based nix-darwin setup, =./claude/skills= gets coerced to a store path at evaluation time — the "out of store" symlink ends up pointing into =/nix/store/...-source/claude/skills=, which defeats the whole purpose of live editing. Using a string-interpolated absolute path via =dotfilesPath= (=~/.dotfiles=, bound in =home-darwin.nix=; =make nix-darwin-switch= points that link at the checkout) sidesteps this coercion and produces a symlink that resolves to the real working tree. The same fix is applied for =~/.emacs.d=, =git/ignore=, =ghostty= and =hammerspoon=. With a store path the link is worse than stale: nothing keeps that store copy alive, so after a later switch it can vanish and the link dangles (VID-876). The Linux-only =ranger= and =direnvrc= links in =common.nix= still use the old pattern; =home-linux.nix= has no =dotfilesPath= binding yet.
 
 We also track our Claude settings file such that we can reproduce our setup relatively quickly on our next machine. Note that imperative changes, like plugins installation through the =/plugin= Claude command will trigger changes here that we will need to track in Claude.
 
@@ -6312,7 +6728,7 @@ Global Claude rules (=~/.claude/rules/=) are personal behavioral guidance that a
 
 =settings.json= runs the script with =python3= by its path in the main checkout, so both go live on the same =git pull=, with no switch. It uses only Python's standard library. The matching and the decision are pure functions (seat name and tool call in; =ask=, =deny= or nothing out), kept apart from the thin entry point that reads the hook's JSON from stdin and prints the response.
 
-[[file:claude/hooks/test_seat_guard.py]] tests those functions against every row of the decision table, each matcher on its own, and the stdin-to-stdout plumbing once. Run it with =python3 -m unittest discover -s claude/hooks -v=; CI runs every =test_*.py= in =claude/hooks= in the =hook-tests= job (=.github/workflows/hook-tests.yml=).
+[[file:claude/hooks/test_seat_guard.py]] tests those functions against every row of the decision table, each matcher on its own, and the stdin-to-stdout plumbing once. Run it with =python3 -m unittest discover -s claude/hooks -v=; CI runs every =test_*.py= in =claude/hooks= in the =script-tests= job (=.github/workflows/script-tests.yml=).
 
 What it doesn't stop: it matches command text and tool names; it isn't a sandbox. A seat can still capture the screen with code the guard doesn't recognise, such as a script file that calls the capture APIs, or a capture started through another program. Codex, pi and other runtimes don't run Claude hooks at all. macOS grants Screen Recording per app, so whatever runs under a granted app can capture whether or not this hook approves.
 
@@ -6358,7 +6774,7 @@ Plugins run in-process (Bun runtime) — they are TypeScript functions, not shel
 
 **Worklog plugin:** =plugins/worklog.ts= hooks =chat.message= to record heartbeats to =~/.claude/worklog.db= with =source='opencode'=. It uses the same project-resolution logic as the Claude Code hook (=.worklog-project= file → git remote heuristic → directory name fallback).
 
-The Claude Code side is [[file:claude/hooks/worklog.py]], a standard-library Python script that =settings.json= runs as =worklog.py session-start= (=SessionStart=) and =worklog.py heartbeat= (=UserPromptSubmit=). The parsing and project resolution are pure functions, kept apart from the thin entry point that reads the hook's JSON from stdin. [[file:claude/hooks/test_worklog.py]] covers them, multi-line prompts included (VID-798), and CI runs it in the =hook-tests= job (=.github/workflows/hook-tests.yml=).
+The Claude Code side is [[file:claude/hooks/worklog.py]], a standard-library Python script that =settings.json= runs as =worklog.py session-start= (=SessionStart=) and =worklog.py heartbeat= (=UserPromptSubmit=). The parsing and project resolution are pure functions, kept apart from the thin entry point that reads the hook's JSON from stdin. [[file:claude/hooks/test_worklog.py]] covers them, multi-line prompts included (VID-798), and CI runs it in the =script-tests= job (=.github/workflows/script-tests.yml=).
 
 Since VID-724 the heartbeat also records the folder's branch and the prompt's origin (nullable =branch= and =origin= columns the hook adds on its first write). =origin= is =agent= for prompts nobody typed (task notifications and OpenRig deliveries) and =human= otherwise. =worklog.py plan= is the tested half of =/worklog sync=: it reads the pending heartbeats read-only, groups the owner's heartbeats into human blocks and the rest into agent blocks (an agent heartbeat inside a human block adds nothing), labels each from its branch, then the commits in its window, then =misc=, and flags what it can't trust (no folder, or written before VID-724). The skill keeps only the calendar writes: human blocks to the Work Log calendar, agent blocks to =Work log [agents]=.
 
@@ -6429,7 +6845,7 @@ Signing in is a one-time step for the owner: =grok= opens a browser login on fir
 *** OpenAI
 **** ChatGPT
 
-ChatGPT is the premiere LLM tool that I've been using. On some systems (tokyo23), I installed it manually, but let's add it to my config since I'm realising how much I'm depending on the nifty Option+Space shortcut these days.
+ChatGPT is the premiere LLM tool that I've been using. On some systems, I installed it manually, but let's add it to my config since I'm realising how much I'm depending on the nifty Option+Space shortcut these days.
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
@@ -6934,19 +7350,20 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
 
 **** rigawake
 
-=rigawake= keeps the Mac awake while rig work is pending, through [[*Amphetamine][Amphetamine]]'s AppleScript commands ([[https://linear.app/asabina/issue/VID-842][VID-842]]). The kernel decides when to call it; this is the command it calls.
+=rigawake= keeps the Mac awake while rig work is pending, through [[*Amphetamine][Amphetamine]]'s AppleScript commands ([[https://linear.app/asabina/issue/VID-842][VID-842]]). =rigawake auto=, run by a launchd agent every five minutes, decides when to hold and release ([[https://linear.app/asabina/issue/VID-871][VID-871]]; see [[*rigawake auto][rigawake auto]] below).
 
 - =rigawake status= says whether a session is active, how long it has left, and whether =rigawake= started it.
 - =rigawake hold <minutes> --reason <text>= makes sure a session runs at least that long from now.
 - =rigawake release= ends the session, but only if =rigawake= started it.
+- =rigawake auto= looks at what rig work is pending and holds or releases once.
 
 Amphetamine has no command to extend a session, and =start new session= ends whatever session is running, the owner's included. So =rigawake= records each session it starts in =~/.openrig/rigawake-state.json= (=started_at=, =duration=, =reason=). A session counts as ours while Amphetamine's remaining time matches what that file predicts, within 90 seconds. Every other session is the owner's, and =rigawake= never ends or shortens it. That includes sessions with no end, Trigger sessions, and sessions tied to an app or a clock time. When the owner's session is finite but shorter than a hold, =hold= leaves it, says the hold isn't covered, and exits 0 (=owner_session = leave=, the owner's choice of 2026-12-22). A shorter session of ours is replaced with a longer one. Nothing is ever shortened.
 
-It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=.
+It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=; =auto= only reads =pmset -g batt=.
 
 Unlike =rignap= and =rigwake=, it runs inside a seat: the kernel calls it from one. =rignap= calls =rigawake release= as its last step, so an intentional nap isn't kept awake. =rigwake= doesn't call it; the kernel holds again once there is work.
 
-The script is tangled to [[file:openrig/rigawake/rigawake.sh]], so [[file:openrig/rigawake/test_rigawake.py]] can run it against a stub =osascript= on =PATH=. CI runs that test in the =hook-tests= job. Run it locally with =python3 -m unittest discover -s openrig/rigawake -v=.
+The script is tangled to [[file:openrig/rigawake/rigawake.sh]], so [[file:openrig/rigawake/test_rigawake.py]] can run it against a stub =osascript= on =PATH=. CI runs that test in the =script-tests= job. Run it locally with =python3 -m unittest discover -s openrig/rigawake -v=.
 
 #+begin_src bash :tangle openrig/rigawake/rigawake.sh
 #!/usr/bin/env bash
@@ -6964,6 +7381,7 @@ usage() {
 usage: rigawake status
        rigawake hold <minutes> [--reason <text>]
        rigawake release
+       rigawake auto
 
 Keep the Mac awake through Amphetamine while rig work is pending.
 
@@ -6975,6 +7393,8 @@ Keep the Mac awake through Amphetamine while rig work is pending.
            already covers the hold nothing changes, and if it doesn't the
            gap is reported and rigawake exits 0.
   release  End the session if rigawake started it; leave any other alone.
+  auto     Hold or release once, from what rig work is pending (VID-871).
+           A launchd agent runs it every five minutes.
 
 What rigawake starts is recorded in ~/.openrig/rigawake-state.json.
 Unlike rignap, rigawake may run inside an OpenRig seat: the kernel runs it.
@@ -7153,6 +7573,8 @@ case "${1:-}" in
   status) shift; [ $# -eq 0 ] || die 2 "status takes no arguments"; cmd_status ;;
   hold) shift; cmd_hold "$@" ;;
   release) shift; [ $# -eq 0 ] || die 2 "release takes no arguments"; cmd_release ;;
+  # rigawake-auto is on PATH through this package's runtimeInputs.
+  auto) shift; exec rigawake-auto "$@" ;;
   -h|--help|help) usage ;;
   "") usage >&2; exit 2 ;;
   *) echo "rigawake: unknown command: $1" >&2; usage >&2; exit 2 ;;
@@ -7160,11 +7582,385 @@ esac
 #+end_src
 
 #+begin_src nix :noweb-ref home-darwin-packages
-(writeShellApplication {
+(let
+  # rigawake auto (below): python3 by its store path, -I so no PYTHON*
+  # variable, script folder or working directory changes what it imports.
+  rigawake-auto = writeShellApplication {
+    name = "rigawake-auto";
+    text = ''
+      exec ${python3}/bin/python3 -I ${./openrig/rigawake/rigawake_auto.py} "$@"
+    '';
+  };
+in writeShellApplication {
   name = "rigawake";
-  runtimeInputs = [ jq coreutils ];
+  runtimeInputs = [ jq coreutils rigawake-auto ];
   text = builtins.readFile ./openrig/rigawake/rigawake.sh;
 })
+#+end_src
+
+***** rigawake auto
+
+=rigawake auto= is the part that decides ([[https://linear.app/asabina/issue/VID-871][VID-871]]). The owner asked on 2026-12-22 that the rigs keep the Mac awake on their own while work is ongoing, and let it sleep when nothing is pending. It is a plain program, not an agent: a seat taking a turn every few minutes to ask "still busy?" would cost tokens and would stop exactly when a seat is stuck at a prompt. A launchd agent runs it every five minutes. Each run reads =rig='s JSON, decides, and acts only through =rigawake hold= and =rigawake release=, so every rule about Amphetamine sessions, including leaving the owner's own session alone, stays in the script above.
+
+Work counts as pending when it is one of these:
+- a queue row in progress, in any rig, unless its seat is stuck at a permission prompt (keeping the Mac awake doesn't move it);
+- a blocked row with a timer due within the look-ahead (6 hours): its =waiting.nextBackstop.mechanism= is =watchdog:<id>=, which is what =rig queue update --wake-after= arms. What the row is blocked on doesn't matter;
+- a seat whose activity is =working=.
+
+Two things don't count, on purpose. Stuck-sweep backstops (=queue-stuck-sweep:*=) recur every hour, and rows waiting on a person or an outside gate with no timer can wait for days; either would keep the Mac up forever. So would active watchdog jobs on their own, as there are dozens and some fire every two minutes. operator-agent@kernel, who owns the policy, agreed to leave those out on 2026-12-27. A seat that waits on CI or a person and wants the Mac awake should park its row with =--wake-after=.
+
+When anything is pending it holds until the latest due time plus a 15-minute margin, at most 2 hours per hold, and re-checks every tick, so a hold is extended before it ends. After 15 minutes with nothing pending it releases, and only a hold it took itself: it tracks that in =~/.openrig/rigawake-auto.json=, and =rigawake release= checks again. It does nothing while =~/.openrig/rignap-state.json= exists (the rigs are napping on purpose), on battery (the owner: "only stay awake when plugged in"), or when the policy says =enabled = false=. On battery it also releases its own hold. If =rig= can't be read, it skips without releasing, and the hold runs out by itself.
+
+The thresholds come from the kernel's policy file, =~/.openrig/workspace/kernel/rigawake-policy.toml=, which this never writes. A missing file or key falls back to the values the owner chose on 2026-12-22. One line per change (started, extended, released, skipped and why, and the rows or seats behind it) is appended to =~/.openrig/workspace/kernel/rigawake.log=. A tick that repeats the last outcome adds nothing.
+
+A closed lid on AC is allowed (owner, 2026-12-22). That is Amphetamine's own setting, Preferences → Sessions, which its sessions take as their default; =auto= doesn't change it, because Amphetamine's =enable closed display mode= command shows a dialog on an unattended Mac until that setting has been toggled once by hand.
+
+[[file:openrig/rigawake/test_rigawake_auto.py]] checks the rules on rig-shaped JSON, then runs whole ticks against stub =rig=, =rigawake= and =pmset= programs, including a hold, the grace period and the release, the owner's session, napping, battery and a daemon that's down. CI runs it in the =script-tests= job.
+
+#+begin_src python :tangle openrig/rigawake/rigawake_auto.py
+"""rigawake auto: keep the Mac awake while rig work is pending (VID-871).
+
+A launchd agent runs this every few minutes. It reads what is pending from
+`rig` (read-only JSON), decides, and acts only through `rigawake hold` and
+`rigawake release`, which own every rule about Amphetamine sessions,
+including leaving the owner's own session alone. No LLM, no pmset writes.
+Tangled from README.org; edit it there.
+
+Pending means, from the kernel's design (operator-agent@kernel owns the
+policy file and agreed points A and B on 2026-12-27):
+- a queue row in progress, unless its seat is stuck at a prompt;
+- a blocked row whose backstop is a timer or watchdog (`watchdog:<id>`)
+  due within the look-ahead, whatever it is blocked on. Stuck-sweep
+  backstops and rows waiting on a person without a timer don't count;
+- a seat whose activity is `working`.
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import tomllib
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+# The policy file's values on 2026-12-22; used for any key it lacks.
+DEFAULTS = {
+    "enabled": True,
+    "require_ac_power": True,
+    "hold_chunk_max_minutes": 120,
+    "margin_minutes": 15,
+    "release_grace_minutes": 15,
+    "lookahead_hours": 6,
+}
+
+
+def load_policy(path):
+    policy = dict(DEFAULTS)
+    try:
+        with open(path, "rb") as f:
+            data = tomllib.load(f)
+    except FileNotFoundError:
+        return policy
+    for key, default in DEFAULTS.items():
+        value = data.get(key, default)
+        if type(value) is type(default):
+            policy[key] = value
+    return policy
+
+
+def parse_time(text):
+    """An ISO-8601 time from rig (ending in Z) as an aware datetime."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def first_json(text):
+    """The first JSON value in text; rig may print a notice after it."""
+    text = text.lstrip()
+    if not text:
+        return None
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        return None
+    return value
+
+
+def entries(value):
+    """A list of records, whether rig sent a bare array or an envelope."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, dict):
+        for key in ("entries", "items", "rows"):
+            if isinstance(value.get(key), list):
+                return value[key]
+    return []
+
+
+def pending(rows, nodes, now, policy):
+    """What keeps the Mac awake: a list of (kind, name, due) tuples.
+
+    due is a datetime for timers, None for work happening now.
+    """
+    horizon = now + timedelta(hours=policy["lookahead_hours"])
+    found = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        qid = row.get("qitemId", "?")
+        state = row.get("state")
+        pickup = (row.get("pickup") or {}).get("state")
+        if state == "in-progress":
+            # A seat at a permission prompt doesn't move while awake.
+            if pickup != "needs-input":
+                found.append(("row", qid, None))
+        elif state == "blocked":
+            backstop = (row.get("waiting") or {}).get("nextBackstop") or {}
+            mechanism = backstop.get("mechanism") or ""
+            due = parse_time(backstop.get("dueAt"))
+            if mechanism.startswith("watchdog:") and due and due <= horizon:
+                found.append(("timer", qid, max(due, now)))
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        activity = (node.get("activityState") or {}).get("activity")
+        if activity == "working":
+            found.append(("seat", node.get("canonicalSessionName", "?"), None))
+    return found
+
+
+def hold_minutes(items, now, policy):
+    """Minutes to hold: until the latest due time plus the margin, capped."""
+    latest = max([due for _, _, due in items if due] + [now])
+    until = latest + timedelta(minutes=policy["margin_minutes"])
+    minutes = math.ceil((until - now).total_seconds() / 60)
+    return max(1, min(minutes, policy["hold_chunk_max_minutes"]))
+
+
+def describe(items):
+    counts = {}
+    for kind, _, _ in items:
+        counts[kind] = counts.get(kind, 0) + 1
+    names = ", ".join(name for _, name, _ in items[:5])
+    more = f" +{len(items) - 5} more" if len(items) > 5 else ""
+    summary = ", ".join(f"{n} {kind}{'s' if n > 1 else ''}"
+                        for kind, n in sorted(counts.items()))
+    return f"{summary} ({names}{more})"
+
+
+def decide(items, state, now, on_ac, napping, policy):
+    """The action for this tick: ("hold", minutes, reason), ("release",
+    reason), ("wait", reason) or ("skip", reason)."""
+    if not policy["enabled"]:
+        return ("skip", "disabled in the policy file")
+    if napping:
+        return ("skip", "the rigs are napping (rignap)")
+    if policy["require_ac_power"] and on_ac is False:
+        if state.get("holding"):
+            return ("release", "on battery")
+        return ("skip", "on battery")
+    if policy["require_ac_power"] and on_ac is None:
+        return ("skip", "power source unknown")
+    if items:
+        return ("hold", hold_minutes(items, now, policy), describe(items))
+    last = parse_time(state.get("last_pending_at"))
+    grace = timedelta(minutes=policy["release_grace_minutes"])
+    if last and now - last < grace:
+        return ("wait", "nothing pending, inside the release grace")
+    if state.get("holding"):
+        return ("release", "nothing pending for the grace period")
+    return ("wait", "nothing pending")
+
+
+def run(argv, env):
+    """Run a command; (exit code, stdout, stderr). A missing binary is 127."""
+    try:
+        done = subprocess.run(argv, capture_output=True, text=True,
+                              timeout=60, env=dict(env))
+    except FileNotFoundError:
+        return 127, "", f"{argv[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{argv[0]}: timed out"
+    return done.returncode, done.stdout, done.stderr
+
+
+def read_rig(rig, env):
+    """(rows, nodes), or None when rig can't be read."""
+    code, out, _ = run([rig, "queue", "list", "-A",
+                        "--state", "in-progress,blocked",
+                        "--full", "--json", "--limit", "1000"], env)
+    rows = first_json(out) if code == 0 else None
+    if rows is None:
+        return None
+    # Exit 3 is a partial result: some rig's seats couldn't be read.
+    code, out, _ = run([rig, "ps", "--nodes", "-A", "--json",
+                        "--fields", "canonicalSessionName,activityState",
+                        "--limit", "1000"], env)
+    nodes = first_json(out) if code in (0, 3) else None
+    if nodes is None:
+        return None
+    return entries(rows), entries(nodes)
+
+
+def on_ac_power(pmset, env):
+    """True on AC, False on battery, None if pmset can't say."""
+    code, out, _ = run([pmset, "-g", "batt"], env)
+    if code != 0:
+        return None
+    if "AC Power" in out:
+        return True
+    if "Battery Power" in out:
+        return False
+    return None
+
+
+def load_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return state if isinstance(state, dict) else {}
+
+
+def save_state(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+def log_line(path, now, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(f"{stamp} {text}\n")
+
+
+def tick(now, env, out):
+    """One evaluation. Returns the exit code."""
+    home = Path(env.get("HOME") or Path.home())
+    policy = load_policy(env.get("RIGAWAKE_POLICY",
+                                 home / ".openrig/workspace/kernel/rigawake-policy.toml"))
+    log = Path(env.get("RIGAWAKE_LOG",
+                       home / ".openrig/workspace/kernel/rigawake.log"))
+    state_path = home / ".openrig/rigawake-auto.json"
+    napping = (home / ".openrig/rignap-state.json").exists()
+    rig = env.get("RIG", "rig")
+    rigawake = env.get("RIGAWAKE", "rigawake")
+    pmset = env.get("PMSET", "pmset")
+
+    state = load_state(state_path)
+    on_ac = on_ac_power(pmset, env) if policy["require_ac_power"] else True
+
+    items = []
+    if policy["enabled"] and not napping and on_ac:
+        read = read_rig(rig, env)
+        if read is None:
+            action = ("skip", "rig couldn't be read (is the daemon up?)")
+            return finish(action, state, state_path, log, now, out)
+        items = pending(*read, now, policy)
+        if items:
+            state["last_pending_at"] = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    action = decide(items, state, now, on_ac, napping, policy)
+
+    if action[0] == "hold":
+        _, minutes, reason = action
+        code, stdout, stderr = run([rigawake, "hold", str(minutes),
+                                    "--reason", f"auto: {reason}"], env)
+        result = (stdout or stderr).strip().splitlines()
+        result = result[0] if result else f"exit {code}"
+        if code != 0:
+            action = ("skip", f"rigawake hold failed: {result}")
+        else:
+            verb = result.split(":", 1)[0].split(" ", 1)[0]
+            # Ours after a start or an extend, or when rigawake says the
+            # covering session is ours; any other session is the owner's.
+            state["holding"] = (verb in ("Started", "Extended")
+                                or result.startswith("Covered: our session"))
+            if verb in ("Started", "Extended"):
+                action = (verb.lower(), f"{minutes}m for {reason}")
+            else:
+                action = ("held", f"{result} [{reason}]")
+    elif action[0] == "release":
+        code, stdout, stderr = run([rigawake, "release"], env)
+        result = (stdout or stderr).strip().splitlines()
+        result = result[0] if result else f"exit {code}"
+        if code != 0:
+            action = ("skip", f"rigawake release failed: {result}")
+        else:
+            state["holding"] = False
+            action = ("release", f"{action[1]}: {result}")
+    return finish(action, state, state_path, log, now, out)
+
+
+# Logged every time: they change the session. Others are logged only when
+# their kind changes from the last tick, so the log stays one line per change.
+ALWAYS_LOG = {"started", "extended", "release"}
+
+
+def finish(action, state, state_path, log, now, out):
+    kind, text = action[0], str(action[-1])
+    line = f"{kind}: {text}"
+    print(line, file=out)
+    last_kind = (state.get("last") or [None])[0]
+    if kind in ALWAYS_LOG or kind != last_kind:
+        log_line(log, now, line)
+    state["last"] = [kind, text]
+    save_state(state_path, state)
+    return 0
+
+
+def main(argv=None, env=None, out=None, now=None):
+    parser = argparse.ArgumentParser(
+        prog="rigawake auto",
+        description="Hold or release the Mac's awake state from rig's "
+                    "pending work, once. A launchd agent runs it on a timer.")
+    parser.parse_args(argv)
+    env = os.environ if env is None else env
+    out = sys.stdout if out is None else out
+    now = datetime.now(timezone.utc) if now is None else now
+    return tick(now, env, out)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+#+end_src
+
+The agent runs =rigawake auto= from the owner's profile every five minutes and once at login. It runs =osascript= from launchd rather than a terminal, so the first time it holds, macOS asks the owner to allow Automation access to Amphetamine. Stop it with =launchctl bootout gui/$(id -u)/org.nixos.rigawake-auto=, or set =enabled = false= in the policy.
+
+#+begin_src nix :noweb-ref nix-darwin
+launchd.user.agents.rigawake-auto = {
+  serviceConfig = {
+    ProgramArguments = [
+      "/etc/profiles/per-user/${username}/bin/rigawake"
+      "auto"
+    ];
+    # rig lives in the user profile; osascript and pmset in /usr/bin.
+    EnvironmentVariables = {
+      PATH = lib.concatStringsSep ":" [
+        "/etc/profiles/per-user/${username}/bin"
+        "/run/current-system/sw/bin"
+        "/usr/bin"
+        "/bin"
+        "/usr/sbin"
+        "/sbin"
+      ];
+    };
+    StartInterval = 300;
+    RunAtLoad = true;
+    ProcessType = "Background";
+    StandardOutPath = "/Users/${username}/Library/Logs/rigawake-auto.log";
+    StandardErrorPath = "/Users/${username}/Library/Logs/rigawake-auto.log";
+  };
+};
 #+end_src
 
 **** rigtidy
@@ -7190,7 +7986,7 @@ As first moved in, it had a gap. On 2026-12-22 five spaces had a newer =X (2)= t
 
 Every run first lists the spaces: id, name, rig, when that rig was created and whether it's live or archived, and what it plans for each. The created time comes from the rig's id in =rig ps --json --include-archived=, a [[https://github.com/ulid/spec][ULID]] whose first ten characters encode it. A space with no matching rig shows =unknown=. =--sort created= lists the newest rigs first.
 
-CI runs the tests in the =hook-tests= job.
+CI runs the tests in the =script-tests= job.
 
 =rigtidy= is the only tool for this. The older =~/.openrig/bin/herdr-tidy= and its =.before-subset-fix= copy were removed on 2026-12-26 at the owner's word: "Replace herdr-tidy. No need for legacy."
 

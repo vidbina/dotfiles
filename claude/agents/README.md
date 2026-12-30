@@ -27,21 +27,35 @@ agents/
   // Omit skills that are not compliant or not relevant for this workspace.
   "skills": ["pair", "qsearch", "issue", "pr", "commit"],
 
-  // Tool secrets — resolved from 1Password at deploy/run time via `op read`.
-  // Values with an "op" key are secret references; plain strings are literals.
+  // Tool secrets, resolved at deploy/run time. Plain strings are literals.
+  // Values with an "env" key name an environment variable whose value is
+  // provided out of band (secretspec run, op run, the shell): the preferred
+  // form, since it commits no store coordinates. Values with an "op" key are
+  // 1Password references read with `op read`.
   "tools": {
     "linear": {
-      "apiKey": { "op": "op://Employee/linear.app/api-key" }
+      "apiKey": { "op": "op://<vault>/<item>/<field>" }
     },
     "github": {
-      "token": { "op": "op://Employee/github.com/fine-grained-pat" }
+      "token": { "op": "op://<vault>/<item>/<field>" }
     },
     "anthropic": {
-      "apiKey": { "op": "op://Employee/console.anthropic.com/agents-on-mbp-m5pro" }
+      "apiKey": { "env": "ANTHROPIC_API_KEY" }
     }
   }
 }
 ```
+
+A name-only `"env"` reference keeps the vault, item and field names out of the
+repo, as README.org "Secrets across repositories" asks. Provide the value when
+running the script, for example:
+
+```sh
+ANTHROPIC_API_KEY="$(op read 'op://<vault>/<item>/<field>')" pnpm --prefix <repo-root>/agents run deploy:skills --workspace asabina
+```
+
+An `ANTHROPIC_API_KEY`, `LINEAR_API_KEY` or `GITHUB_TOKEN` already in the
+environment always wins over what `workspace.json` says.
 
 ## Discovery-based deploy (no manifest)
 

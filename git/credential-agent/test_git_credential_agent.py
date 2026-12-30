@@ -1,0 +1,396 @@
+"""Tests for git_credential_agent.py (VID-880).
+
+The pure functions are tested directly. The whole program then runs against
+a stub `security` (keychain items are files under the test's folder), a stub
+`gh` (it records its arguments and GH_TOKEN in files, never on stdout) and a
+throwaway git repo. Nothing here reads the real keychain or talks to GitHub.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import git_credential_agent as gca  # noqa: E402
+
+SCRIPT = Path(__file__).with_name("git_credential_agent.py")
+TOKEN = "github_pat_TESTSENTINEL0123456789"
+
+SECURITY_STUB = r"""#!/usr/bin/env bash
+set -eu
+dir="$GCA_STUB"
+printf '%s\n' "$*" >>"$dir/calls"
+cmd="$1"; shift
+service=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) service="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$cmd" in
+  find-generic-password)
+    if [ -f "$dir/items/$service" ]; then
+      cat "$dir/items/$service"
+    else
+      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+      exit 44
+    fi ;;
+  add-generic-password) echo "stub: setup must not run here" >&2; exit 99 ;;
+  *) echo "stub: unexpected command $cmd" >&2; exit 98 ;;
+esac
+"""
+
+GH_STUB = r"""#!/usr/bin/env bash
+set -eu
+printf '%s\n' "$@" >"$GCA_STUB/gh-args"
+printf '%s' "${GH_TOKEN-<unset>}" >"$GCA_STUB/gh-token"
+echo "stub gh ran"
+"""
+
+
+class OwnerFromTest(unittest.TestCase):
+    def test_every_github_url_form(self):
+        for url in [
+            "https://github.com/vidbina/dotfiles.git",
+            "https://github.com/vidbina/dotfiles",
+            "https://github.com/vidbina/dotfiles/",
+            "https://x-access-token:secret@github.com/vidbina/dotfiles.git",
+            "https://github.com:443/vidbina/dotfiles",
+            "http://github.com/vidbina/dotfiles",
+            "git@github.com:vidbina/dotfiles.git",
+            "git@github.com:vidbina/dotfiles",
+            "github.com:vidbina/dotfiles",
+            "ssh://git@github.com/vidbina/dotfiles",
+            "ssh://git@github.com:22/vidbina/dotfiles.git",
+            "vidbina/dotfiles.git",
+            "vidbina/dotfiles",
+            "/vidbina/dotfiles",
+        ]:
+            with self.subTest(url=url):
+                self.assertEqual(gca.owner_from(url), "vidbina")
+
+    def test_owner_is_lowercased(self):
+        self.assertEqual(gca.owner_from("git@github.com:Acme-Org/x.git"), "acme-org")
+        self.assertEqual(gca.owner_from("https://GitHub.com/VidBina/x"), "vidbina")
+        self.assertEqual(gca.owner_from("Acme-Org/x.git"), "acme-org")
+
+    def test_other_hosts_are_rejected(self):
+        for url in [
+            "https://gitlab.com/vidbina/dotfiles",
+            "git@tangled.org:vidbina/dotfiles",
+            "https://gist.github.com/vidbina/abc",
+            "https://github.com.evil.example/vidbina/x",
+            "ssh://git@www.github.com/vidbina/x",
+        ]:
+            with self.subTest(url=url):
+                with self.assertRaises(ValueError):
+                    gca.owner_from(url)
+
+    def test_malformed_is_rejected(self):
+        for value in ["", "   ", "https://github.com/", "https://github.com",
+                      "https:///vidbina/x", "ftp://github.com/vidbina/x",
+                      "git@github.com:", "-vidbina/x", "vid_bina/x", "../x",
+                      "a" * 40 + "/x", "https://github.com/../x"]:
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    gca.owner_from(value)
+
+    def test_errors_never_repeat_the_url(self):
+        url = "https://user:supersecret@gitlab.com/o/r"
+        with self.assertRaises(ValueError) as caught:
+            gca.owner_from(url)
+        self.assertNotIn("supersecret", str(caught.exception))
+
+
+class ParserAndServiceTest(unittest.TestCase):
+    def test_parses_up_to_the_blank_line(self):
+        text = "protocol=https\nhost=github.com\npath=vidbina/dotfiles.git\n\nignored=1\n"
+        self.assertEqual(gca.parse_git_credential_input(text), {
+            "protocol": "https", "host": "github.com", "path": "vidbina/dotfiles.git"})
+
+    def test_values_keep_their_equals_signs_and_junk_is_skipped(self):
+        attrs = gca.parse_git_credential_input("url=https://a/b?x=1\nnoequals\n=novalue\n")
+        self.assertEqual(attrs, {"url": "https://a/b?x=1"})
+
+    def test_empty_input(self):
+        self.assertEqual(gca.parse_git_credential_input(""), {})
+
+    def test_keychain_service(self):
+        self.assertEqual(gca.keychain_service("vidbina"), "agent-github-vidbina")
+        self.assertEqual(gca.keychain_service("Acme-Org"), "agent-github-acme-org")
+        for bad in ["", "a/b", "-x", "x y"]:
+            with self.subTest(owner=bad):
+                with self.assertRaises(ValueError):
+                    gca.keychain_service(bad)
+
+
+class GhResolutionTest(unittest.TestCase):
+    URLS = {
+        "origin": "git@github.com:origin-owner/r.git",
+        "upstream": "https://github.com/Upstream-Owner/r",
+        "tangled": "git@tangled.org:someone/r",
+    }
+
+    def resolve(self, gh_repo=None, args=(), resolved=(), urls=None):
+        urls = self.URLS if urls is None else urls
+        return gca.resolve_gh_owner(gh_repo, list(args), list(resolved), urls.get)
+
+    def test_gh_repo_wins(self):
+        self.assertEqual(self.resolve("env-owner/r", ["-R", "flag-owner/r"], ["upstream"]),
+                         "env-owner")
+        self.assertEqual(self.resolve("github.com/Env-Owner/r"), "env-owner")
+
+    def test_repo_flag_next(self):
+        for args in (["pr", "list", "-R", "flag-owner/r"], ["--repo", "flag-owner/r"],
+                     ["--repo=flag-owner/r"], ["-Rflag-owner/r"],
+                     ["-R", "https://github.com/flag-owner/r"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.resolve(None, args, ["upstream"]), "flag-owner")
+
+    def test_flag_after_double_dash_is_not_gh_s(self):
+        self.assertEqual(self.resolve(None, ["api", "--", "-R", "x/y"]), "origin-owner")
+
+    def test_set_default_remote_before_origin(self):
+        self.assertEqual(self.resolve(None, ["pr", "list"], ["upstream"]), "upstream-owner")
+
+    def test_origin_last(self):
+        self.assertEqual(self.resolve(None, ["pr", "list"]), "origin-owner")
+
+    def test_nothing_on_github_fails(self):
+        with self.assertRaises(ValueError):
+            self.resolve(urls={})
+        with self.assertRaises(ValueError):
+            self.resolve(urls={"origin": self.URLS["tangled"]})
+        with self.assertRaises(ValueError):
+            self.resolve("gitlab.com/o/r")
+
+    def test_repo_flag(self):
+        self.assertIsNone(gca.repo_flag(["pr", "list"]))
+        self.assertIsNone(gca.repo_flag(["-R"]))
+        self.assertEqual(gca.repo_flag(["-R", "o/r"]), "o/r")
+
+
+class CredentialForTest(unittest.TestCase):
+    """credential_for with fake lookups, so no process runs."""
+
+    def lookup(self, *results):
+        calls = list(results)
+        return lambda owner, env: calls.pop(0)
+
+    def test_answers_github(self):
+        out = gca.credential_for(
+            {"protocol": "https", "host": "github.com", "path": "VidBina/dotfiles.git"},
+            {}, False, lookup=self.lookup((0, TOKEN)))
+        self.assertEqual(out, f"username=x-access-token\npassword={TOKEN}\n")
+
+    def test_declines_other_hosts(self):
+        for attrs in ({"protocol": "https", "host": "gitlab.com", "path": "o/r"},
+                      {"protocol": "http", "host": "github.com", "path": "o/r"}):
+            self.assertEqual(gca.credential_for(attrs, {}, False, lookup=None), "")
+
+    def test_needs_path(self):
+        with self.assertRaises(gca.AgentError):
+            gca.credential_for({"protocol": "https", "host": "github.com"}, {}, False)
+
+    def test_missing_runs_setup_only_when_interactive(self):
+        setups = []
+        def do_setup(owner, env):
+            setups.append(owner)
+            return 0
+        attrs = {"protocol": "https", "host": "github.com", "path": "vidbina/x"}
+        out = gca.credential_for(attrs, {}, True, lookup=self.lookup((44, ""), (0, TOKEN)),
+                                 do_setup=do_setup)
+        self.assertIn(f"password={TOKEN}", out)
+        self.assertEqual(setups, ["vidbina"])
+        setups.clear()
+        with self.assertRaises(gca.AgentError):
+            gca.credential_for(attrs, {}, False, lookup=self.lookup((44, "")), do_setup=do_setup)
+        self.assertEqual(setups, [])
+
+    def test_other_security_failures(self):
+        attrs = {"protocol": "https", "host": "github.com", "path": "vidbina/x"}
+        with self.assertRaises(gca.AgentError) as caught:
+            gca.credential_for(attrs, {}, False, lookup=self.lookup((51, "")))
+        self.assertIn("security exit 51", str(caught.exception))
+
+
+class ProgramTest(unittest.TestCase):
+    """The whole program against stubs, never in a terminal."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.stub = self.tmp / "stub"
+        (self.stub / "items").mkdir(parents=True)
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        self.security = bin_dir / "security"
+        self.security.write_text(SECURITY_STUB)
+        self.security.chmod(0o755)
+        self.gh = bin_dir / "gh"
+        self.gh.write_text(GH_STUB)
+        self.gh.chmod(0o755)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.env = {
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(self.home),
+            "USER": "tester",
+            "GCA_STUB": str(self.stub),
+            "GIT_CREDENTIAL_AGENT_SECURITY": str(self.security),
+            "GIT_CREDENTIAL_AGENT_GH": str(self.gh),
+            "GIT_CONFIG_GLOBAL": str(self.home / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        self.git("remote", "add", "origin", "git@github.com:VidBina/dotfiles.git")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def git(self, *args):
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True,
+                       stdout=subprocess.DEVNULL)
+
+    def store_token(self, owner, token=TOKEN):
+        (self.stub / "items" / f"agent-github-{owner}").write_text(token + "\n")
+
+    def run_agent(self, *args, stdin=""):
+        # A new session has no controlling terminal, so /dev/tty can't open
+        # and nothing can prompt, even when the tests run in a terminal.
+        return subprocess.run([sys.executable, "-I", str(SCRIPT), *args], input=stdin,
+                              capture_output=True, text=True, env=self.env,
+                              cwd=self.repo, timeout=30, start_new_session=True)
+
+    def calls(self):
+        path = self.stub / "calls"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def assert_no_token(self, proc):
+        self.assertNotIn(TOKEN, proc.stdout)
+        self.assertNotIn(TOKEN, proc.stderr)
+
+    GET_INPUT = "protocol=https\nhost=github.com\npath=vidbina/dotfiles.git\n\n"
+
+    def test_get_with_the_item_present(self):
+        self.store_token("vidbina")
+        proc = self.run_agent("get", stdin=self.GET_INPUT)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, f"username=x-access-token\npassword={TOKEN}\n")
+        self.assertNotIn(TOKEN, proc.stderr)
+        self.assertEqual(self.calls(),
+                         ["find-generic-password -a tester -s agent-github-vidbina -w"])
+
+    def test_get_picks_the_owner_from_path(self):
+        self.store_token("vidbina", "vidbina-token")
+        self.store_token("acme-org", "acme-token")
+        proc = self.run_agent("get", stdin="protocol=https\nhost=github.com\n"
+                                           "path=Acme-Org/site.git\n\n")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("password=acme-token\n", proc.stdout)
+        self.assertNotIn("vidbina-token", proc.stdout)
+
+    def test_get_with_the_item_missing_fails_fast(self):
+        proc = self.run_agent("get", stdin=self.GET_INPUT)
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, "quit=1\n")
+        self.assertIn("no agent token for vidbina", proc.stderr)
+        self.assertEqual(len(proc.stderr.strip().splitlines()), 1)
+        self.assertFalse(any("add-generic-password" in c for c in self.calls()))
+
+    def test_get_declines_other_hosts(self):
+        self.store_token("vidbina")
+        proc = self.run_agent("get", stdin="protocol=https\nhost=gitlab.com\npath=vidbina/x\n\n")
+        self.assertEqual((proc.returncode, proc.stdout), (0, ""))
+        self.assertEqual(self.calls(), [])
+
+    def test_store_and_erase_do_nothing(self):
+        self.store_token("vidbina")
+        for command in ("store", "erase"):
+            with self.subTest(command=command):
+                proc = self.run_agent(command, stdin=self.GET_INPUT.replace(
+                    "\n\n", f"\nusername=x-access-token\npassword={TOKEN}\n\n"))
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, "", ""))
+        self.assertEqual(self.calls(), [])
+
+    def test_setup_without_a_terminal_refuses(self):
+        proc = self.run_agent("setup", "vidbina")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("needs a terminal", proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_gh_exec_sets_gh_token_when_the_switch_is_on(self):
+        self.store_token("vidbina")
+        self.git("config", "agent.github", "true")
+        proc = self.run_agent("gh-exec", "pr", "list")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout, "stub gh ran\n")
+        self.assert_no_token(proc)
+        self.assertEqual((self.stub / "gh-token").read_text(), TOKEN)
+        self.assertEqual((self.stub / "gh-args").read_text(), "pr\nlist\n")
+
+    def test_gh_exec_follows_the_set_default_remote(self):
+        self.store_token("acme-org", "acme-token")
+        self.git("config", "agent.github", "true")
+        self.git("remote", "add", "upstream", "https://github.com/acme-org/site")
+        self.git("config", "remote.upstream.gh-resolved", "base")
+        proc = self.run_agent("gh-exec", "pr", "list")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.stub / "gh-token").read_text(), "acme-token")
+
+    def test_gh_exec_passes_through_when_the_switch_is_off(self):
+        self.store_token("vidbina")
+        proc = self.run_agent("gh-exec", "auth", "status")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.stub / "gh-token").read_text(), "<unset>")
+        self.assertEqual(self.calls(), [])
+
+    def test_gh_exec_fails_when_nothing_resolves_and_the_switch_is_on(self):
+        self.git("config", "agent.github", "true")
+        self.git("remote", "set-url", "origin", "git@tangled.org:someone/r")
+        proc = self.run_agent("gh-exec", "pr", "list")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("not a github.com repository", proc.stderr)
+        self.assertFalse((self.stub / "gh-args").exists())
+
+    def test_gh_exec_with_a_missing_token_fails_fast(self):
+        self.git("config", "agent.github", "true")
+        proc = self.run_agent("gh-exec", "pr", "list")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("no agent token for vidbina", proc.stderr)
+        self.assertFalse((self.stub / "gh-args").exists())
+
+    def test_no_command_prints_the_token(self):
+        self.store_token("vidbina")
+        self.git("config", "agent.github", "true")
+        runs = [
+            ("store", self.GET_INPUT), ("erase", self.GET_INPUT),
+            ("gh-exec", ""), ("setup", ""), ("token", ""), ("--help", ""),
+            ("", ""), ("get", "protocol=https\nhost=github.com\n\n"),
+        ]
+        for command, stdin in runs:
+            with self.subTest(command=command):
+                args = [command] if command else []
+                if command == "setup":
+                    args.append("vidbina")
+                self.assert_no_token(self.run_agent(*args, stdin=stdin))
+        # The one place it may appear: get's password= line, alone.
+        proc = self.run_agent("get", stdin=self.GET_INPUT)
+        lines = [line for line in proc.stdout.splitlines() if TOKEN in line]
+        self.assertEqual(lines, [f"password={TOKEN}"])
+
+    def test_there_is_no_token_subcommand(self):
+        self.store_token("vidbina")
+        proc = self.run_agent("token", "vidbina")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown command", proc.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

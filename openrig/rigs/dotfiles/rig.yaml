@@ -13,6 +13,15 @@ env:
   # holds deliveries. Seats only: the owner's own sessions keep suggestions.
   CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false"
 
+# Working folders (VID-872). Every cwd below is relative to this file, so
+# import this spec from the main checkout (~/Code/vidbina/dotfiles); a spec
+# imported from a linked worktree puts every seat in that worktree. Seats start
+# in the main checkout, which stays on main, and create or switch to linked
+# worktrees under its gitignored .worktrees/ folder for branch work: inside
+# their own folder, so cd holds, plain git matches the allow rules, and direnv
+# loads the repo's .envrc. host-applier works in its own named worktree,
+# .worktrees/applier (create it with `make applier-worktree` before launch);
+# no other seat uses it.
 pods:
   - id: dev
     label: Repo changes
@@ -58,6 +67,9 @@ pods:
             - "Write"
             - "NotebookEdit"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(gh pr merge *)"
@@ -83,11 +95,20 @@ pods:
             - "Bash(git add *)"
             - "Bash(git switch *)"
             - "Bash(nix develop -c git commit *)"
+            # Branch work in its own linked worktree (VID-872).
+            - "Bash(git worktree list *)"
+            - "Bash(git worktree add .worktrees/*)"
           deny:
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(make nix-darwin-switch*)"
             - "Bash(darwin-rebuild *)"
             - "Bash(git push --force*)"
+            # host-applier's worktree; removing worktrees stays the owner's.
+            - "Bash(git worktree add .worktrees/applier*)"
+            - "Bash(git worktree remove *)"
             # No gh pr merge deny (owner grant 12-22, VID-834): the builder runs
             # merges the lead has reviewed; the lead's own deny above stays.
     edges:
@@ -109,7 +130,9 @@ pods:
         agent_ref: "local:agents/applier"
         runtime: claude-code
         profile: default
-        cwd: "../../.."
+        # Its own named worktree, detached at the pinned commit (VID-872), so
+        # a builder's branch work never lands where the system is built.
+        cwd: "../../../.worktrees/applier"
         claude_permissions:
           allow:
             # Exact relative build (VID-852). Runs without sudo and writes
@@ -119,10 +142,13 @@ pods:
             - "Bash(git status *)"
             - "Bash(git log *)"
             - "Bash(git rev-parse *)"
-            # Pull this checkout on the owner's chat go (VID-852), exact
-            # command only. mpull goes over HTTPS with the gh token, so it
-            # needs no Touch ID. Supersedes the SSH-only fetch of VID-836.
-            - "Bash(git mpull --ff-only origin main)"
+            # Check out a pinned commit in its detached worktree (VID-872):
+            # fetch over HTTPS with no credential helper (no Touch ID, no
+            # Keychain dialog; the repo is public), then switch to the SHA.
+            # Replaces the `git mpull --ff-only origin main` of VID-852, which
+            # needs a branch.
+            - "Bash(git -c credential.helper= -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" fetch origin *)"
+            - "Bash(git switch --detach *)"
           deny:
             - "Edit"
             - "Write"
@@ -130,6 +156,9 @@ pods:
             - "Bash(git commit *)"
             - "Bash(git push *)"
             - "Bash(nix-collect-garbage *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
       - id: inspector
         agent_ref: "local:agents/inspector"
         runtime: claude-code
@@ -170,6 +199,9 @@ pods:
             - "Write"
             - "NotebookEdit"
             - "Bash(sudo *)"
+            # Agent GitHub tokens live in the keychain (VID-880): no seat reads them.
+            - "Bash(security *)"
+            - "Bash(*git-credential-agent*)"
             - "Bash(rm *)"
             - "Bash(git commit *)"
             - "Bash(git push *)"

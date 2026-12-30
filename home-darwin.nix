@@ -76,6 +76,14 @@ in
     pkgs.llama-cpp
     # home-darwin-packages
     pywal
+    (writeShellApplication {
+      name = "git-credential-agent";
+      text = ''
+        export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+        export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+        exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} "$@"
+      '';
+    })
     (rustPlatform.buildRustPackage {
       pname = "gref-dedup";
       version = "0.1.0";
@@ -449,9 +457,18 @@ in
         fi
       '';
     })
-    (writeShellApplication {
+    (let
+      # rigawake auto (below): python3 by its store path, -I so no PYTHON*
+      # variable, script folder or working directory changes what it imports.
+      rigawake-auto = writeShellApplication {
+        name = "rigawake-auto";
+        text = ''
+          exec ${python3}/bin/python3 -I ${./openrig/rigawake/rigawake_auto.py} "$@"
+        '';
+      };
+    in writeShellApplication {
       name = "rigawake";
-      runtimeInputs = [ jq coreutils ];
+      runtimeInputs = [ jq coreutils rigawake-auto ];
       text = builtins.readFile ./openrig/rigawake/rigawake.sh;
     })
     (writeShellApplication {
@@ -464,12 +481,12 @@ in
 
   home.file = {
     # Set global gitignore
-    ".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink ./git/ignore;
+    ".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/git/ignore";
     ".wezterm.lua".source = ./wezterm/wezterm.lua;
-    ".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink ./ghostty/config.ghostty;
+    ".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/ghostty/config.ghostty";
     ".config/borders/bordersrc".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/borders/bordersrc";
     ".emacs.d".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/emacs";
-    ".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink ./hammerspoon;
+    ".hammerspoon".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/hammerspoon";
     ".claude/skills".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/skills";
     ".claude/settings.json".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/settings.json";
     ".claude/rules".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/claude/rules";
@@ -557,10 +574,13 @@ in
           wdiff = "diff --word-diff --word-diff-regex='\\w+'";
           glog = "!git log --graph --all --format='%C(auto)%h %s%d' --color=always \"$@\" | gref-dedup | less -RF #";
           ready = "!git checkout main && git pull --ff-only";
-          # Touch ID-free aliases for remote/agent sessions
+          # Touch ID-free aliases for remote/agent sessions. mpush and mpull go over
+          # HTTPS with the gh token alone: the empty credential.helper drops the
+          # inherited helpers (osxkeychain waits on a Keychain dialog nobody sees), and
+          # GIT_TERMINAL_PROMPT=0 makes a missing token fail fast instead of hanging.
           mcommit = "-c commit.gpgsign=false commit";
-          mpush = "!git -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
-          mpull = "!git -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
+          mpush = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".pushInsteadOf=\"git@github.com:\" push \"$@\" #";
+          mpull = "!GIT_TERMINAL_PROMPT=0 git -c credential.helper= -c 'credential.helper=!gh auth git-credential' -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" pull \"$@\" #";
         };
         init = {
           defaultBranch = "main";

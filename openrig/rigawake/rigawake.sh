@@ -13,6 +13,7 @@ usage() {
 usage: rigawake status
        rigawake hold <minutes> [--reason <text>]
        rigawake release
+       rigawake auto
 
 Keep the Mac awake through Amphetamine while rig work is pending.
 
@@ -24,6 +25,8 @@ Keep the Mac awake through Amphetamine while rig work is pending.
            already covers the hold nothing changes, and if it doesn't the
            gap is reported and rigawake exits 0.
   release  End the session if rigawake started it; leave any other alone.
+  auto     Hold or release once, from what rig work is pending (VID-871).
+           A launchd agent runs it every five minutes.
 
 What rigawake starts is recorded in ~/.openrig/rigawake-state.json.
 Unlike rignap, rigawake may run inside an OpenRig seat: the kernel runs it.
@@ -202,6 +205,8 @@ case "${1:-}" in
   status) shift; [ $# -eq 0 ] || die 2 "status takes no arguments"; cmd_status ;;
   hold) shift; cmd_hold "$@" ;;
   release) shift; [ $# -eq 0 ] || die 2 "release takes no arguments"; cmd_release ;;
+  # rigawake-auto is on PATH through this package's runtimeInputs.
+  auto) shift; exec rigawake-auto "$@" ;;
   -h|--help|help) usage ;;
   "") usage >&2; exit 2 ;;
   *) echo "rigawake: unknown command: $1" >&2; usage >&2; exit 2 ;;

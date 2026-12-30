@@ -48,16 +48,16 @@ verify-parity:
 validate:
 	@echo "🔍 Validating Nix configuration..."
 	@nix flake check --no-build
-	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
+	@nix build .#darwinConfigurations.berlin26.system --dry-run
 	@echo "✅ Validation complete"
 
 # Unit tests for the repo's Python scripts (VID-862). Each folder keeps its
 # scripts with a test_*.py beside them; add a new folder here and CI's
-# hook-tests job, which runs this target, picks it up. Standard-library
+# script-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
 # A listed folder without tests fails the run, so a stale entry can't hide
 # (VID-874). "Where tests run" in README.org maps every script to its tests.
-TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security
+TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
 
 .PHONY: test
 test:
@@ -119,6 +119,23 @@ link-dotfiles:
 	ln -sfn "$$checkout" "$$HOME/.dotfiles" || exit 1; \
 	echo "🔗 $$HOME/.dotfiles -> $$checkout"
 
+# host-applier's own worktree, .worktrees/applier in the main checkout
+# (VID-872). It is detached (no branch): the applier checks out each pinned
+# commit with `git switch --detach <sha>`, so there is no branch to drift.
+# Starts at origin/main. Leaves an existing worktree alone. Building and
+# switching from it still links ~/.dotfiles to the main checkout
+# (link-dotfiles above).
+.PHONY: applier-worktree
+applier-worktree:
+	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir) || exit 1; \
+	main=$$(dirname "$$common"); \
+	if [ -e "$$main/.worktrees/applier" ]; then \
+	  echo "✅ $$main/.worktrees/applier exists; left as is"; \
+	else \
+	  git -C "$$main" worktree add --detach "$$main/.worktrees/applier" origin/main || exit 1; \
+	  echo "🌱 $$main/.worktrees/applier detached at origin/main"; \
+	fi
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
 # Use after testing with nix-darwin-build
@@ -175,6 +192,7 @@ help:
 	@echo "  make test              - Run the unit tests of the repo's Python scripts"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
+	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
 	@echo "  make nix-darwin-switch - Switch nix-darwin config"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"

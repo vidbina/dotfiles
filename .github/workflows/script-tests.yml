@@ -1,0 +1,43 @@
+name: Script Tests
+
+# Runs every script test suite in the repo, not only the hooks: a sanity check
+# that all of them pass on every PR (VID-874). Until VID-874 this job was
+# called hook-tests, after the first suite it ran.
+#
+# The suites: the Claude Code hooks in claude/hooks (VID-799, VID-798), the
+# rig tools (rigawake against a stub osascript, VID-842; rigtidy against a
+# fake herdr, VID-841; rigfit; the new-team generator against a stub rig,
+# VID-874), the security scripts, the git credential agent, and gref-dedup's
+# Rust tests. Each Python script has a test_*.py beside it, so the runner's
+# own python3 is enough: no installs, done in seconds. The folder list is
+# TEST_DIRS in the Makefile (from README.org), and this job runs `make test`,
+# so the local command and CI run the same tests (VID-862). A listed folder
+# without tests fails the run. The second step runs gref-dedup's Rust tests,
+# which have no dependencies, with the runner's own cargo. README.org's
+# "Where tests run" table maps every script to its tests and job.
+#
+# No paths filter and no changes gate: the job runs on every PR and push to
+# main, so it always reports and can be a required status check without
+# leaving PRs stuck.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  script-tests:
+    name: script-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python script tests
+        run: make test
+
+      - name: Run gref-dedup tests
+        run: cargo test --manifest-path gref-dedup/Cargo.toml --locked
