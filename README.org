@@ -7416,6 +7416,8 @@ Like =rignap=, it refuses inside a seat and asks first (=--yes= skips). With eve
 
 Amphetamine has no command to extend a session, and =start new session= ends whatever session is running, the owner's included. So =rigawake= records each session it starts in =~/.openrig/rigawake-state.json= (=started_at=, =duration=, =reason=). A session counts as ours while Amphetamine's remaining time matches what that file predicts, within 90 seconds. Every other session is the owner's, and =rigawake= never ends or shortens it. That includes sessions with no end, Trigger sessions, and sessions tied to an app or a clock time. When the owner's session is finite but shorter than a hold, =hold= leaves it, says the hold isn't covered, and exits 0 (=owner_session = leave=, the owner's choice of 2026-12-22). A shorter session of ours is replaced with a longer one. Nothing is ever shortened.
 
+Replacing our session leaves a moment with no sleep assertion: Amphetamine releases the old session's assertion before the new one takes hold. On 2026-12-30 the Mac idle-slept 5 seconds into that gap, with the display already off ([[https://linear.app/asabina/issue/VID-883][VID-883]]). So before an extend, =rigawake= starts =caffeinate -i= in the background, waits a second for it to take its assertion, starts the new session, and keeps =caffeinate= running for =RIGAWAKE_BRIDGE_SECONDS= more (default 30) before ending it. =caffeinate -t= caps it at that plus a minute, and an exit trap ends it if =rigawake= stops early, so the bridge never outlives the extend. A first start needs no bridge, since nothing was holding the Mac awake before it.
+
 It asks whether Amphetamine is running before telling it anything, since =tell application= would launch the app. With the app closed it exits 3, and with macOS refusing Automation access (=-1743=) it exits 4, each with a message saying what to do. It never runs =pmset= or =sudo=; =auto= only reads =pmset -g batt=.
 
 Unlike =rignap= and =rigwake=, it runs inside a seat: the kernel calls it from one. =rignap= calls =rigawake release= as its last step, so an intentional nap isn't kept awake. =rigwake= doesn't call it; the kernel holds again once there is work.
@@ -7432,6 +7434,11 @@ state_file="$HOME/.openrig/rigawake-state.json"
 # How far Amphetamine's remaining time may drift from what our state file
 # predicts before the session no longer counts as ours.
 tolerance=90
+# How long caffeinate keeps holding after an extend's new session starts
+# (VID-883).
+bridge_seconds="${RIGAWAKE_BRIDGE_SECONDS:-30}"
+[[ "$bridge_seconds" =~ ^[0-9]+$ ]] || bridge_seconds=30
+bridge_pid=""
 
 usage() {
   cat <<'EOF'
@@ -7527,6 +7534,23 @@ start_ours() {
   mv "$state_file.tmp" "$state_file"
 }
 
+# Hold an idle-sleep assertion of our own while Amphetamine swaps sessions.
+bridge_start() {
+  caffeinate -i -t $((bridge_seconds + 60)) &
+  bridge_pid=$!
+  trap bridge_end EXIT
+  # caffeinate takes its assertion as it starts; give it that moment.
+  sleep 1
+}
+
+bridge_end() {
+  if [ -n "$bridge_pid" ]; then
+    kill "$bridge_pid" 2>/dev/null || true
+    wait "$bridge_pid" 2>/dev/null || true
+    bridge_pid=""
+  fi
+}
+
 describe() {
   local left="$1"
   case "$left" in
@@ -7595,8 +7619,12 @@ cmd_hold() {
       echo "Covered: our session has ${left}s left; nothing changed."
       return 0
     fi
-    # "start new session" ends the current one itself: no gap in between.
+    # "start new session" releases the old assertion before the new one
+    # holds: bridge that gap with caffeinate (VID-883).
+    bridge_start
     start_ours "$minutes" "$reason"
+    sleep "$bridge_seconds"
+    bridge_end
     echo "Extended: replaced our session (${left}s left) with a ${minutes}m one ($reason)."
     return 0
   fi
