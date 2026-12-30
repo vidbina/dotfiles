@@ -2301,8 +2301,9 @@ desk and tightening rules.
    VID-882). Log out and back in only if it still shows a delay. This check is
    the one that counts: the =defaults read= value already says 0 without the
    profile, and =profiles list -all= needs root, so the daily watch doesn't
-   read it. A reinstall replaces the profile, since its identifiers and UUIDs
-   are fixed; remove it in the same pane.
+   read it. Installing a newer version replaces the old one, since its
+   =PayloadIdentifier= stays the same (see the profile below); remove it in
+   the same pane.
 
    *If it still says 300 seconds* after logging out and back in, set it by
    hand instead, as a required step on every new machine:
@@ -2356,9 +2357,17 @@ environment.etc."dotfiles/screen-lock.mobileconfig".text =
 
 The profile itself: one =com.apple.screensaver= payload ([[https://developer.apple.com/documentation/devicemanagement/screensaver][Apple: Screensaver
 payload]]). =askForPasswordDelay= must be an integer; a Nix =0= renders as
-=<integer>=, while a real number is reported not to work. Its identifiers and
-UUIDs are fixed, so installing a newer version replaces the old one rather
-than adding a second. [[file:security/test_screen_lock_profile.py]] renders it
+=<integer>=, while a real number is reported not to work.
+
+Replacing is decided by =PayloadIdentifier=: Apple's profile reference says
+the system "uses this string to determine whether to replace an existing
+profile or add it as a new profile", and of =PayloadUUID= that "the actual
+content is unimportant" ([[https://github.com/apple/device-management/blob/09f249a06e7e3289930bf6d05f38fb562f748ebf/mdm/profiles/TopLevel.yaml][apple/device-management: TopLevel.yaml]]). So
+the two reverse-DNS identifiers are the only hand-picked values, and they must
+not change. The UUIDs are derived from them: the SHA-256 of the identifier,
+formatted as a UUID with the version 8 (custom) and RFC variant bits set. That
+gives the same UUIDs on every machine and render, with nothing machine-specific
+in them. [[file:security/test_screen_lock_profile.py]] renders the profile
 with the flake's own nixpkgs and checks the result offline.
 
 #+begin_src nix :tangle security/screen-lock-profile.nix
@@ -2366,11 +2375,33 @@ with the flake's own nixpkgs and checks the result offline.
 # Screen lock configuration profile (VID-882). See "Security watch" → "Host
 # settings" in README.org.
 { lib }:
+let
+  # PayloadIdentifier decides whether an install replaces a profile, so these
+  # two strings must stay as they are.
+  profileId = "com.github.vidbina.dotfiles.screen-lock";
+  payloadId = "${profileId}.screensaver";
+
+  # A UUID derived from a name: the SHA-256 hex digest cut into 8-4-4-4-12,
+  # with the version nibble set to 8 (custom, RFC 9562) and the variant
+  # nibble to 8, 9, a or b (RFC 4122).
+  uuidFor = name:
+    let
+      h = builtins.hashString "sha256" name;
+      part = start: len: builtins.substring start len h;
+      variant = {
+        "0" = "8"; "1" = "9"; "2" = "a"; "3" = "b";
+        "4" = "8"; "5" = "9"; "6" = "a"; "7" = "b";
+        "8" = "8"; "9" = "9"; "a" = "a"; "b" = "b";
+        "c" = "8"; "d" = "9"; "e" = "a"; "f" = "b";
+      }.${part 16 1};
+    in
+    lib.toUpper "${part 0 8}-${part 8 4}-8${part 13 3}-${variant}${part 17 3}-${part 20 12}";
+in
 lib.generators.toPlist { escape = true; } {
   PayloadType = "Configuration";
   PayloadVersion = 1;
-  PayloadIdentifier = "com.github.vidbina.dotfiles.screen-lock";
-  PayloadUUID = "5B70882B-F53A-4D76-AA72-3BA21D1FB85A";
+  PayloadIdentifier = profileId;
+  PayloadUUID = uuidFor profileId;
   PayloadDisplayName = "Screen lock: ask for password immediately";
   PayloadDescription = "Requires the password (or Touch ID) as soon as the screen saver starts or the display sleeps. From vidbina/dotfiles README.org (VID-882).";
   PayloadScope = "System";
@@ -2379,8 +2410,8 @@ lib.generators.toPlist { escape = true; } {
     {
       PayloadType = "com.apple.screensaver";
       PayloadVersion = 1;
-      PayloadIdentifier = "com.github.vidbina.dotfiles.screen-lock.screensaver";
-      PayloadUUID = "3948D3EF-B255-4B88-AF98-25EEBE04E9B7";
+      PayloadIdentifier = payloadId;
+      PayloadUUID = uuidFor payloadId;
       PayloadDisplayName = "Screen saver password";
       askForPassword = true;
       askForPasswordDelay = 0;
