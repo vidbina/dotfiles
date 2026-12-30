@@ -147,7 +147,7 @@ verify-parity:
 validate:
 	@echo "🔍 Validating Nix configuration..."
 	@nix flake check --no-build
-	@nix build .#darwinConfigurations.berlin26-m5pro.system --dry-run
+	@nix build .#darwinConfigurations.berlin26.system --dry-run
 	@echo "✅ Validation complete"
 
 # Unit tests for the repo's Python scripts (VID-862). Each folder keeps its
@@ -1667,7 +1667,9 @@ primaryUser = username;
 Machine-specific configuration lives in =machines.nix= which is
 tangled from this file and imported directly by =flake.nix=.
 
-Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26-m5pro= as the representative config.
+Intel macOS is no longer supported. nixpkgs refuses to evaluate =x86_64-darwin= as of 26.11, so the =berlin-4corei7= entry was dropped <2026-08-20> (VID-713). Every remaining machine is =aarch64-darwin=, and =make validate= dry-builds =berlin26= as the representative config.
+
+Machine names leave out the Mac model (VID-881). A name is announced on every network the Mac joins, a café's or a hotel's included, through Bonjour, AirDrop and file sharing, so it should say no more than the owner wants strangers to see. macOS keeps three names: =networking.hostName= sets HostName and, by default, LocalHostName (the Bonjour =.local= name). The ComputerName that AirDrop and Sharing show is set only by =networking.computerName=, so the entry sets both. =berlin26= dropped the model from its name on <2026-12-30>. Because =make nix-darwin-switch= picks the flake entry by the Mac's current name, the first switch after a rename names the new entry: =make nix-darwin-switch HOSTNAME=berlin26=. Plain =make nix-darwin-switch= works again once that switch has set the new name.
 
 No machine names the checkout's location (VID-853). The repo can be cloned
 anywhere: the live config links (=mkOutOfStoreSymlink=) point at
@@ -1683,12 +1685,15 @@ a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
 # This is the single place to configure per-machine user settings.
 [
   {
-    name = "berlin26-m5pro";
+    name = "berlin26";
     system = "aarch64-darwin";
     username = "vidbina";
     extraModules = [
       {
-        networking.hostName = "berlin26-m5pro";
+        networking.hostName = "berlin26";
+        # hostName also sets LocalHostName, but not ComputerName, the name
+        # AirDrop and Sharing show; it defaults to null and is left as is.
+        networking.computerName = "berlin26";
         ids.gids.nixbld = 350;
         system.stateVersion = 5;
       }
@@ -1699,26 +1704,20 @@ a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
       ./security-watch.nix
     ];
   }
-  {
-    name = "tokyo23-m2";
-    system = "aarch64-darwin";
-    username = "vidbina";
-    extraModules = [ ];
-  }
 ]
 #+end_src
 
 *** Self-hosted GitHub Actions runner
 
 GitHub-hosted macOS arm64 runners sometimes have no capacity, and the required
-=validate= check then gets cancelled before it runs. berlin26-m5pro therefore
+=validate= check then gets cancelled before it runs. berlin26 therefore
 carries a self-hosted runner for this repo, and it is the default (VID-855).
 While the repo variable =LOCAL_RUNNER= is =on=, =validate= runs here for
 pushes to main and for PRs from this repo. A PR with the =run-hosted= label, a
 fork PR, and every run while the variable is unset use hosted macOS instead;
 see AGENTS.md "CI workflows and branch protection".
 
-The trade-off: while berlin26-m5pro is asleep or off, PR checks wait in the
+The trade-off: while berlin26 is asleep or off, PR checks wait in the
 queue until it wakes. Adding =run-hosted= to the PR, or deleting the variable,
 sends them to hosted macOS. GitHub cancels a job that waits more than 24 hours
 for a runner.
@@ -1736,7 +1735,7 @@ The runner comes from nix-darwin's =services.github-runners= module:
   service starts, and the runner's state (=/var/lib/github-runners/dotfiles=)
   keeps its registration. Everything =_github-runner= can write is what one job
   can leave behind for the next.
-- It only picks up jobs while berlin26-m5pro is awake, one at a time.
+- It only picks up jobs while berlin26 is awake, one at a time.
 
 The registration token lives at =/var/lib/github-runners/dotfiles.token=. That
 is outside every checkout, in the runner user's home. Only the owner writes it,
@@ -6416,7 +6415,7 @@ Signing in is a one-time step for the owner: =grok= opens a browser login on fir
 *** OpenAI
 **** ChatGPT
 
-ChatGPT is the premiere LLM tool that I've been using. On some systems (tokyo23), I installed it manually, but let's add it to my config since I'm realising how much I'm depending on the nifty Option+Space shortcut these days.
+ChatGPT is the premiere LLM tool that I've been using. On some systems, I installed it manually, but let's add it to my config since I'm realising how much I'm depending on the nifty Option+Space shortcut these days.
 
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 (if pkgs.stdenv.hostPlatform.system == "aarch64-darwin" then "chatgpt" else null)
