@@ -7,6 +7,11 @@ state_file="$HOME/.openrig/rigawake-state.json"
 # How far Amphetamine's remaining time may drift from what our state file
 # predicts before the session no longer counts as ours.
 tolerance=90
+# How long caffeinate keeps holding after an extend's new session starts
+# (VID-883).
+bridge_seconds="${RIGAWAKE_BRIDGE_SECONDS:-30}"
+[[ "$bridge_seconds" =~ ^[0-9]+$ ]] || bridge_seconds=30
+bridge_pid=""
 
 usage() {
   cat <<'EOF'
@@ -102,6 +107,23 @@ start_ours() {
   mv "$state_file.tmp" "$state_file"
 }
 
+# Hold an idle-sleep assertion of our own while Amphetamine swaps sessions.
+bridge_start() {
+  caffeinate -i -t $((bridge_seconds + 60)) &
+  bridge_pid=$!
+  trap bridge_end EXIT
+  # caffeinate takes its assertion as it starts; give it that moment.
+  sleep 1
+}
+
+bridge_end() {
+  if [ -n "$bridge_pid" ]; then
+    kill "$bridge_pid" 2>/dev/null || true
+    wait "$bridge_pid" 2>/dev/null || true
+    bridge_pid=""
+  fi
+}
+
 describe() {
   local left="$1"
   case "$left" in
@@ -170,8 +192,12 @@ cmd_hold() {
       echo "Covered: our session has ${left}s left; nothing changed."
       return 0
     fi
-    # "start new session" ends the current one itself: no gap in between.
+    # "start new session" releases the old assertion before the new one
+    # holds: bridge that gap with caffeinate (VID-883).
+    bridge_start
     start_ours "$minutes" "$reason"
+    sleep "$bridge_seconds"
+    bridge_end
     echo "Extended: replaced our session (${left}s left) with a ${minutes}m one ($reason)."
     return 0
   fi

@@ -30,11 +30,26 @@ case "$script" in
   *"is running"*) cat "$dir/running" ;;
   *"session time remaining"*) cat "$dir/remaining" ;;
   *"start new session"*)
+    if [ -f "$dir/fail_start" ]; then
+      echo "execution error: Amphetamine got an error. (-2700)" >&2
+      exit 1
+    fi
     n=$(printf '%s' "$script" | sed -E 's/.*duration:([0-9]+).*/\1/')
     echo $((n * 60)) >"$dir/remaining" ;;
   *"end session"*) echo -3 >"$dir/remaining" ;;
   *) echo "stub: unexpected script: $script" >&2; exit 1 ;;
 esac
+"""
+
+# Stands in for caffeinate: logs when it takes and drops its assertion, in
+# the same `calls` file as osascript, so a test can read the order.
+CAFFEINATE_STUB = r"""#!/usr/bin/env bash
+dir="$RIGAWAKE_STUB"
+printf 'caffeinate start %s\n' "$*" >>"$dir/calls"
+sleep 300 &
+child=$!
+trap 'kill "$child" 2>/dev/null; echo "caffeinate end" >>"$dir/calls"; exit 0' TERM
+wait "$child"
 """
 
 
@@ -50,10 +65,15 @@ class RigawakeTest(unittest.TestCase):
         osascript = bin_dir / "osascript"
         osascript.write_text(STUB)
         osascript.chmod(0o755)
+        caffeinate = bin_dir / "caffeinate"
+        caffeinate.write_text(CAFFEINATE_STUB)
+        caffeinate.chmod(0o755)
         self.env = {
             "HOME": str(self.home),
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
             "RIGAWAKE_STUB": str(self.stub),
+            # Keep the extend bridge short; its order is what's tested.
+            "RIGAWAKE_BRIDGE_SECONDS": "0",
         }
         self.state = self.home / ".openrig" / "rigawake-state.json"
         self.set_session(running=True, remaining=-3)
@@ -115,6 +135,43 @@ class RigawakeTest(unittest.TestCase):
         self.assertEqual(self.remaining(), 1800)
         self.assertEqual(json.loads(self.state.read_text())["reason"], "longer job")
         self.assertIn("Extended", r.stdout)
+
+    def test_extend_bridges_the_restart_with_caffeinate(self):
+        # VID-883: Amphetamine drops the old assertion before the new
+        # session holds, so caffeinate must hold before the restart and
+        # let go only after it. The old order (restart, nothing bridging)
+        # fails here.
+        self.write_ours(minutes=10, started_ago=300)
+        r = self.run_cmd("hold", "30", "--reason", "longer job")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        caf_start = [i for i, c in enumerate(calls) if c.startswith("caffeinate start")]
+        caf_end = [i for i, c in enumerate(calls) if c == "caffeinate end"]
+        restart = [i for i, c in enumerate(calls) if "start new session" in c]
+        self.assertEqual(len(caf_start), 1, calls)
+        self.assertEqual(len(caf_end), 1, calls)
+        self.assertEqual(len(restart), 1, calls)
+        self.assertLess(caf_start[0], restart[0], calls)
+        self.assertLess(restart[0], caf_end[0], calls)
+        self.assertIn("-i", calls[caf_start[0]].split())
+
+    def test_extend_ends_the_bridge_when_the_restart_fails(self):
+        self.write_ours(minutes=10, started_ago=300)
+        (self.stub / "fail_start").write_text("")
+        r = self.run_cmd("hold", "30")
+        self.assertEqual(r.returncode, 5)
+        self.assertIn("caffeinate end", self.calls())
+
+    def test_first_start_needs_no_bridge(self):
+        r = self.run_cmd("hold", "30")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(c.startswith("caffeinate") for c in self.calls()))
+
+    def test_owner_session_gets_no_bridge(self):
+        self.set_session(remaining=600)
+        r = self.run_cmd("hold", "30")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any(c.startswith("caffeinate") for c in self.calls()))
 
     def test_hold_leaves_a_longer_session_of_ours(self):
         self.write_ours(minutes=60, started_ago=60)  # 3540 s left
