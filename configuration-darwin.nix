@@ -187,9 +187,10 @@ with lib;
       };
     };
 
-    # Screen lock (VID-859): ask for the password immediately. This macOS ignores
-    # these keys (owner step 3 sets it); kept so the intent is on record and older
-    # macOS that still reads them gets it.
+    # Screen lock (VID-859): ask for the password immediately. macOS 27 ignores
+    # these user defaults (observed 12-30, VID-882); the profile below sets it once
+    # the owner installs it (owner step 3). Kept so the intent is on record and
+    # older macOS that still reads them gets it.
     defaults.screensaver = {
       askForPassword = true;
       askForPasswordDelay = 0;
@@ -218,6 +219,11 @@ with lib;
     enableStealthMode = true;
     allowSignedApp = false;
   };
+
+  # Screen lock profile (VID-882): the switch only places the file; the owner
+  # installs it (owner step 3).
+  environment.etc."dotfiles/screen-lock.mobileconfig".text =
+    import ./security/screen-lock-profile.nix { inherit lib; };
 
   homebrew = {
     enable = true;
