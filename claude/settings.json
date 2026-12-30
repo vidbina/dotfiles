@@ -1,10 +1,4 @@
 {
-  "env": {
-    "GIT_CONFIG_COUNT": "1",
-    "GIT_CONFIG_KEY_0": "include.path",
-    "GIT_CONFIG_VALUE_0": "~/.config/git/agent.gitconfig",
-    "GIT_TERMINAL_PROMPT": "0"
-  },
   "permissions": {
     "allow": [
       "Glob",
