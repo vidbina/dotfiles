@@ -2293,14 +2293,19 @@ desk and tightening rules.
    Then System Settings → General → Device Management: open "Screen lock: ask
    for password immediately" under Downloaded, click *Install* and enter the
    admin password. It is unsigned, so Settings calls it Unverified; that is
-   expected. Log out and back in, since macOS applies a new profile at login.
-   Check: =sysadminctl -screenLock status= says =immediate=. That check is the
-   one that counts: the =defaults read= value already says 0 without the
-   profile. A reinstall replaces the profile, since its identifiers and UUIDs
+   expected. Once installed it is listed under Device Management → *Device*,
+   since it installs at device scope.
+
+   Check: =sysadminctl -screenLock status= says =immediate=. On macOS 27.0.1
+   it did so right after the install, with no log-out (observed 12-30,
+   VID-882). Log out and back in only if it still shows a delay. This check is
+   the one that counts: the =defaults read= value already says 0 without the
+   profile, and =profiles list -all= needs root, so the daily watch doesn't
+   read it. A reinstall replaces the profile, since its identifiers and UUIDs
    are fixed; remove it in the same pane.
 
-   *If it still says 300 seconds* (the payload is documented only up to
-   macOS 26), set it by hand instead, as a required step on every new machine:
+   *If it still says 300 seconds* after logging out and back in, set it by
+   hand instead, as a required step on every new machine:
    System Settings → Lock Screen → "Require password after screen saver begins
    or display is turned off" → *Immediately*.
 4. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
