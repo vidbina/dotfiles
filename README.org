@@ -3044,12 +3044,14 @@ An agent has no one at the screen to answer a Keychain dialog or touch the senso
 
 Each runs with =GIT_CONFIG_GLOBAL= set to home-manager's =~/.config/git/config=. That variable replaces both global files, so these commands read the owner's settings (name, aliases, signing format, LFS, delta) and never =~/.gitconfig=. Git can't unset a rewrite or a helper on one command, so leaving the agent file out is the only way to opt out. =ocommit= also passes =-c commit.gpgsign=true=, since signing may be left to its default. The system file and each repo's own config still apply.
 
-=ogh= uses whatever =gh= login exists today; gating it behind Touch ID through 1Password is a follow-up. Its own git calls (=ogh pr checkout=, =ogh repo clone=) use the owner's settings too.
+=ogh= drops =GH_TOKEN= and =GITHUB_TOKEN= first, so a token in the environment can't make it act as anyone else. It uses whatever =gh= login exists today; gating it behind Touch ID through 1Password is a follow-up. Its own git calls (=ogh pr checkout=, =ogh repo clone=) use the owner's settings too.
 
 #+begin_src nix :noweb-ref home-darwin-packages
 (writeShellApplication {
   name = "ogh";
   text = ''
+    # A token in the environment would win over the owner's gh login.
+    unset GH_TOKEN GITHUB_TOKEN
     export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
     exec ${gh}/bin/gh "$@"
   '';

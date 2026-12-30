@@ -287,6 +287,8 @@ class AgentDefaultsTest(unittest.TestCase):
         script = ogh_script()
         self.assertIn("exec ${gh}/bin/gh", script)
         self.assertNotIn("gh-exec", script)
+        self.assertIn("unset GH_TOKEN GITHUB_TOKEN", script)
+        self.assertLess(script.index("unset GH_TOKEN"), script.index("exec "))
         self.assertIn('GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"', script)
 
     def test_ogh_gets_no_agent_token(self):

@@ -87,6 +87,8 @@ in
     (writeShellApplication {
       name = "ogh";
       text = ''
+        # A token in the environment would win over the owner's gh login.
+        unset GH_TOKEN GITHUB_TOKEN
         export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
         exec ${gh}/bin/gh "$@"
       '';
