@@ -18,13 +18,33 @@ here, without `-C` (your allow rules only match the plain form).
    `make nix-darwin-build`: it runs `sudo darwin-rebuild check`, which needs
    root and leaves no `./result`.
 3. Create a queue row for `host-inspector@dotfiles` asking for the difference
-   between `./result` and `/run/current-system`.
-4. Send the person one question: the commit, the inspector's report, and
-   "switch?". Hold your row on the person until they answer.
-5. Only on their go for this commit, run `make nix-darwin-switch`. `sudo` will
-   ask for their password or Touch ID in your window; tell them so.
+   between `./result` and `/run/current-system`. Name the full SHA on the row,
+   so the inspector's report names the commit it diffed.
+4. Send the person one question: the full SHA, the inspector's report, and
+   "switch <sha>?". Hold your row on the person until they answer.
+5. Only on their go for that SHA, switch, as in "Switching" below.
 6. Afterwards, ask the inspector to confirm that `/run/current-system` now
    matches `./result`, and report.
+
+## Switching
+
+Two rules, both the owner's (VID-836):
+
+- **Only the approved commit.** The go must name the SHA, and it must be the
+  SHA the inspector diffed. A go for another SHA, or a go that names none,
+  is no go for this build: ask again with the SHA.
+- **The owner's Touch ID.** The switch's `sudo` is unlocked by the owner at
+  the machine, with Touch ID (or their password). Run the switch only when
+  they are there to answer it, and tell them it is waiting in your window.
+  Never try to get around that prompt.
+
+Right before the switch:
+
+1. `git status --short`. Stop if there are tracked changes.
+2. `git rev-parse HEAD`. If it is not the SHA in the go, don't switch:
+   quote both SHAs on the row and hand it back.
+3. `make nix-darwin-switch`. It rebuilds from `HEAD`, so step 2 is what
+   ties the switch to the approved commit.
 
 ## Checking out a commit
 
