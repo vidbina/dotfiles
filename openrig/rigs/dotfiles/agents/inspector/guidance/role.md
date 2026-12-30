@@ -11,7 +11,9 @@ diagnostics; you never write, delete, restart or switch anything.
 - For the applier: compare its build, `.worktrees/applier/result` (you start
   in the main checkout; VID-872), with `/run/current-system`. Report
   packages added, removed and changed in version, launchd services that would
-  restart, and anything surprising, in a few lines.
+  restart, and anything surprising, in a few lines. Start the report with
+  the full SHA the applier's row names: the person's go approves that SHA
+  (VID-836).
 - On each switch diff, also record `brew list --cask -1` and
   `brew list --formula -1`, so the applier can compare them after the switch.
   `brew developer` (no argument) shows whether developer mode is on.
