@@ -2257,12 +2257,16 @@ desk and tightening rules.
   update between switches can undo the block; the daily check reports that,
   and the next switch blocks it again.
 - *Screen lock*: ask for the password immediately once the screen saver
-  starts or the display sleeps. This macOS ignores the
-  =com.apple.screensaver= keys below: they are written, but
-  =sysadminctl -screenLock status= still reported a 300 s delay (VID-859,
-  checked by host-inspector). The owner sets it once in System Settings (owner
-  step 3), and the daily check reports if it drifts. Activation can't set it:
-  =sysadminctl -screenLock= needs the owner's password.
+  starts or the display sleeps; Touch ID unlocks it. This macOS ignores the
+  =com.apple.screensaver= user defaults below: on macOS 27.0.1 they are
+  written, but =sysadminctl -screenLock status= still reported a 300 s delay
+  (VID-859, VID-882, checked by host-inspector on 12-30). The same keys do
+  count when they come from a configuration profile, which Apple allows
+  installing by hand, without MDM. So the switch writes
+  =/etc/dotfiles/screen-lock.mobileconfig= (VID-882), and the owner installs it
+  once (owner step 3). The switch can't install it: since macOS 11 =profiles=
+  can no longer install configuration profiles, and =sysadminctl -screenLock=
+  needs the owner's password. The daily check reports if the delay drifts.
 - *Automatic security updates*: check, download, and install security
   responses and system data files automatically. Full macOS upgrades are not
   installed automatically, since they restart the Mac.
@@ -2280,9 +2284,31 @@ desk and tightening rules.
    that =system.defaults= can write. Its system extension reads that file once
    at startup and rewrites it from memory, so a switch-time edit would need an
    extension restart and would be undone by the next change in LuLu's window.
-3. *Screen lock.* System Settings → Lock Screen → "Require password after
-   screen saver begins or display is turned off" → *Immediately*. Check:
-   =sysadminctl -screenLock status= says =immediate=.
+3. *Screen lock profile.* Install it once per machine:
+
+   #+begin_src sh :tangle no
+   open /etc/dotfiles/screen-lock.mobileconfig
+   #+end_src
+
+   Then System Settings → General → Device Management: open "Screen lock: ask
+   for password immediately" under Downloaded, click *Install* and enter the
+   admin password. It is unsigned, so Settings calls it Unverified; that is
+   expected. Once installed it is listed under Device Management → *Device*,
+   since it installs at device scope.
+
+   Check: =sysadminctl -screenLock status= says =immediate=. On macOS 27.0.1
+   it did so right after the install, with no log-out (observed 12-30,
+   VID-882). Log out and back in only if it still shows a delay. This check is
+   the one that counts: the =defaults read= value already says 0 without the
+   profile, and =profiles list -all= needs root, so the daily watch doesn't
+   read it. Installing a newer version replaces the old one, since its
+   =PayloadIdentifier= stays the same (see the profile below); remove it in
+   the same pane.
+
+   *If it still says 300 seconds* after logging out and back in, set it by
+   hand instead, as a required step on every new machine:
+   System Settings → Lock Screen → "Require password after screen saver begins
+   or display is turned off" → *Immediately*.
 4. *KnockKnock Full Disk Access.* System Settings → Privacy & Security → Full
    Disk Access → add =/Applications/KnockKnock.app=. Grant it once: the
    =security-watch-knockknock-export= job runs KnockKnock directly, so the
@@ -2322,12 +2348,83 @@ networking.applicationFirewall = {
   enableStealthMode = true;
   allowSignedApp = false;
 };
+
+# Screen lock profile (VID-882): the switch only places the file; the owner
+# installs it (owner step 3).
+environment.etc."dotfiles/screen-lock.mobileconfig".text =
+  import ./security/screen-lock-profile.nix { inherit lib; };
+#+end_src
+
+The profile itself: one =com.apple.screensaver= payload ([[https://developer.apple.com/documentation/devicemanagement/screensaver][Apple: Screensaver
+payload]]). =askForPasswordDelay= must be an integer; a Nix =0= renders as
+=<integer>=, while a real number is reported not to work.
+
+Replacing is decided by =PayloadIdentifier=: Apple's profile reference says
+the system "uses this string to determine whether to replace an existing
+profile or add it as a new profile", and of =PayloadUUID= that "the actual
+content is unimportant" ([[https://github.com/apple/device-management/blob/09f249a06e7e3289930bf6d05f38fb562f748ebf/mdm/profiles/TopLevel.yaml][apple/device-management: TopLevel.yaml]]). So
+the two reverse-DNS identifiers are the only hand-picked values, and they must
+not change. The UUIDs are derived from them: the SHA-256 of the identifier,
+formatted as a UUID with the version 8 (custom) and RFC variant bits set. That
+gives the same UUIDs on every machine and render, with nothing machine-specific
+in them. [[file:security/test_screen_lock_profile.py]] renders the profile
+with the flake's own nixpkgs and checks the result offline.
+
+#+begin_src nix :tangle security/screen-lock-profile.nix
+# Tangled from README.org
+# Screen lock configuration profile (VID-882). See "Security watch" → "Host
+# settings" in README.org.
+{ lib }:
+let
+  # PayloadIdentifier decides whether an install replaces a profile, so these
+  # two strings must stay as they are.
+  profileId = "com.github.vidbina.dotfiles.screen-lock";
+  payloadId = "${profileId}.screensaver";
+
+  # A UUID derived from a name: the SHA-256 hex digest cut into 8-4-4-4-12,
+  # with the version nibble set to 8 (custom, RFC 9562) and the variant
+  # nibble to 8, 9, a or b (RFC 4122).
+  uuidFor = name:
+    let
+      h = builtins.hashString "sha256" name;
+      part = start: len: builtins.substring start len h;
+      variant = {
+        "0" = "8"; "1" = "9"; "2" = "a"; "3" = "b";
+        "4" = "8"; "5" = "9"; "6" = "a"; "7" = "b";
+        "8" = "8"; "9" = "9"; "a" = "a"; "b" = "b";
+        "c" = "8"; "d" = "9"; "e" = "a"; "f" = "b";
+      }.${part 16 1};
+    in
+    lib.toUpper "${part 0 8}-${part 8 4}-8${part 13 3}-${variant}${part 17 3}-${part 20 12}";
+in
+lib.generators.toPlist { escape = true; } {
+  PayloadType = "Configuration";
+  PayloadVersion = 1;
+  PayloadIdentifier = profileId;
+  PayloadUUID = uuidFor profileId;
+  PayloadDisplayName = "Screen lock: ask for password immediately";
+  PayloadDescription = "Requires the password (or Touch ID) as soon as the screen saver starts or the display sleeps. From vidbina/dotfiles README.org (VID-882).";
+  PayloadScope = "System";
+  PayloadRemovalDisallowed = false;
+  PayloadContent = [
+    {
+      PayloadType = "com.apple.screensaver";
+      PayloadVersion = 1;
+      PayloadIdentifier = payloadId;
+      PayloadUUID = uuidFor payloadId;
+      PayloadDisplayName = "Screen saver password";
+      askForPassword = true;
+      askForPasswordDelay = 0;
+    }
+  ];
+}
 #+end_src
 
 #+begin_src nix :noweb-ref darwin-system
-# Screen lock (VID-859): ask for the password immediately. This macOS ignores
-# these keys (owner step 3 sets it); kept so the intent is on record and older
-# macOS that still reads them gets it.
+# Screen lock (VID-859): ask for the password immediately. macOS 27 ignores
+# these user defaults (observed 12-30, VID-882); the profile below sets it once
+# the owner installs it (owner step 3). Kept so the intent is on record and
+# older macOS that still reads them gets it.
 defaults.screensaver = {
   askForPassword = true;
   askForPasswordDelay = 0;
