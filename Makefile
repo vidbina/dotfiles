@@ -57,7 +57,7 @@ validate:
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
 # A listed folder without tests fails the run, so a stale entry can't hide
 # (VID-874). "Where tests run" in README.org maps every script to its tests.
-TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
 
 .PHONY: test
 test:
@@ -71,6 +71,31 @@ test:
 		echo "🧪 $$dir"; \
 		python3 -m unittest discover -s "$$dir" -p 'test_*.py' -v || status=1; \
 	done; \
+	exit $$status
+
+# Line coverage of all the repo's Python (VID-874): the TEST_DIRS suites run
+# under coverage.py, and every folder that holds a tracked .py file is
+# measured, so a script no test runs shows up at 0%. coverage.py comes from
+# the flake's pinned nixpkgs: run this inside `nix develop` (or the lean
+# `nix develop .#coverage`). Report only, no threshold. .coveragerc (README.org,
+# "Where tests run") holds the settings. With COVERAGE_SUMMARY set, the table
+# is also appended there as Markdown (CI's job summary).
+COVERAGE_SOURCES = $(shell git ls-files '*.py' | xargs -n1 dirname | sort -u | paste -sd, -)
+
+.PHONY: coverage
+coverage:
+	@python3 -c 'import coverage' 2>/dev/null || { echo "❌ coverage.py not found: run make coverage inside nix develop"; exit 1; }
+	@rm -f .coverage .coverage.*
+	@status=0; \
+	for dir in $(TEST_DIRS); do \
+		echo "🧪 $$dir"; \
+		python3 -m coverage run --source="$(COVERAGE_SOURCES)" -m unittest discover -s "$$dir" -p 'test_*.py' || status=1; \
+	done; \
+	python3 -m coverage combine -q; \
+	python3 -m coverage report; \
+	if [ -n "$(COVERAGE_SUMMARY)" ]; then \
+		{ echo "## Python line coverage"; echo; python3 -m coverage report --format=markdown; } >> "$(COVERAGE_SUMMARY)"; \
+	fi; \
 	exit $$status
 
 # Verify literate config integrity: tangle org sources, confirm parity
@@ -199,6 +224,7 @@ help:
 	@echo "  make validate          - Validate Nix configuration without building"
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
 	@echo "  make test              - Run the unit tests of the repo's Python scripts"
+	@echo "  make coverage          - Report line coverage of all the repo's Python (in nix develop)"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"

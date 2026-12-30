@@ -173,6 +173,8 @@ class RigtidyTest(unittest.TestCase):
             "RIGTIDY_STATE": str(self.state_file),
             "RIGTIDY_CALLS": str(self.calls_file),
         }
+        # Under `make coverage`, let the script's own process be measured too.
+        self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
         self.load(FIXTURE_1226)
 
     def tearDown(self):

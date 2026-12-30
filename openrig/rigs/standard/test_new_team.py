@@ -35,6 +35,8 @@ class NewTeamRun(unittest.TestCase):
         self.bin = base / "bin"
         self.bin.mkdir()
         self.env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(base / "home")}
+        # Under `make coverage`, let the script's own process be measured too.
+        self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
 
     def tearDown(self):
         self.tmp.cleanup()

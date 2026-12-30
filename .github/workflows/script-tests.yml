@@ -41,3 +41,20 @@ jobs:
 
       - name: Run gref-dedup tests
         run: cargo test --manifest-path gref-dedup/Cargo.toml --locked
+
+  # Line coverage of all the repo's Python (VID-874, asked on #214). A report,
+  # not a gate: no threshold, and not a required check. The table goes to the
+  # job log and the run's summary page. coverage.py comes from the flake's
+  # pinned nixpkgs through the lean `coverage` dev shell, which the flake
+  # defines for aarch64-darwin only, hence macOS. README.org's "Where tests
+  # run" says how to read it.
+  coverage:
+    name: coverage
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Report Python coverage
+        run: nix develop .#coverage --command make coverage COVERAGE_SUMMARY="$GITHUB_STEP_SUMMARY"

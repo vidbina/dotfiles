@@ -156,7 +156,7 @@ validate:
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
 # A listed folder without tests fails the run, so a stale entry can't hide
 # (VID-874). "Where tests run" in README.org maps every script to its tests.
-TEST_DIRS = claude/hooks openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit openrig/rigs/standard security git/credential-agent
 
 .PHONY: test
 test:
@@ -170,6 +170,31 @@ test:
 		echo "🧪 $$dir"; \
 		python3 -m unittest discover -s "$$dir" -p 'test_*.py' -v || status=1; \
 	done; \
+	exit $$status
+
+# Line coverage of all the repo's Python (VID-874): the TEST_DIRS suites run
+# under coverage.py, and every folder that holds a tracked .py file is
+# measured, so a script no test runs shows up at 0%. coverage.py comes from
+# the flake's pinned nixpkgs: run this inside `nix develop` (or the lean
+# `nix develop .#coverage`). Report only, no threshold. .coveragerc (README.org,
+# "Where tests run") holds the settings. With COVERAGE_SUMMARY set, the table
+# is also appended there as Markdown (CI's job summary).
+COVERAGE_SOURCES = $(shell git ls-files '*.py' | xargs -n1 dirname | sort -u | paste -sd, -)
+
+.PHONY: coverage
+coverage:
+	@python3 -c 'import coverage' 2>/dev/null || { echo "❌ coverage.py not found: run make coverage inside nix develop"; exit 1; }
+	@rm -f .coverage .coverage.*
+	@status=0; \
+	for dir in $(TEST_DIRS); do \
+		echo "🧪 $$dir"; \
+		python3 -m coverage run --source="$(COVERAGE_SOURCES)" -m unittest discover -s "$$dir" -p 'test_*.py' || status=1; \
+	done; \
+	python3 -m coverage combine -q; \
+	python3 -m coverage report; \
+	if [ -n "$(COVERAGE_SUMMARY)" ]; then \
+		{ echo "## Python line coverage"; echo; python3 -m coverage report --format=markdown; } >> "$(COVERAGE_SUMMARY)"; \
+	fi; \
 	exit $$status
 
 # Verify literate config integrity: tangle org sources, confirm parity
@@ -298,6 +323,7 @@ help:
 	@echo "  make validate          - Validate Nix configuration without building"
 	@echo "  make check-config      - Verify literate config (tangle + parity + nix validate)"
 	@echo "  make test              - Run the unit tests of the repo's Python scripts"
+	@echo "  make coverage          - Report line coverage of all the repo's Python (in nix develop)"
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
@@ -333,6 +359,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 |--------+-------+---------+----------|
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/seat_guard.py][claude/hooks/seat_guard.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_seat_guard.py][test_seat_guard.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/worklog.py][claude/hooks/worklog.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_worklog.py][test_worklog.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/scripts/brew_app_check.py][scripts/brew_app_check.py]] | [[https://github.com/vidbina/dotfiles/blob/main/scripts/test_brew_app_check.py][test_brew_app_check.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/rigawake.sh][openrig/rigawake/rigawake.sh]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/test_rigawake.py][test_rigawake.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/rigtidy.py][openrig/rigtidy/rigtidy.py]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/test_rigtidy.py][test_rigtidy.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/rigfit.py][openrig/rigfit/rigfit.py]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/test_rigfit.py][test_rigfit.py]] | =script-tests= (=make test=) | yes |
@@ -344,8 +371,10 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/screen-lock-profile.nix][security/screen-lock-profile.nix]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_screen_lock_profile.py][test_screen_lock_profile.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/common.py][security/common.py]] | none of its own: covered through the scripts above that import it | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/git_credential_agent.py][git/credential-agent/git_credential_agent.py]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_git_credential_agent.py][test_git_credential_agent.py]] (stub =security= and =gh=, throwaway repo) | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/agent.gitconfig][git/credential-agent/agent.gitconfig]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_agent_mode.py][test_agent_mode.py]] (real git, throwaway =HOME=, stubs) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/gref-dedup/src/main.rs][gref-dedup/src/main.rs]] (Rust) | =#[cfg(test)]= in the same file | =script-tests= (=cargo test= step), and the Nix build | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/.github/scripts/check-pr-title-pattern.mjs][.github/scripts/check-pr-title-pattern.mjs]] | is itself the PR-title pattern's fixture table | =Red case — PR-title pattern rejects bad subjects= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/lint-pr.yaml][lint-pr.yaml]]), every PR | no |
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/skills/dispatch/scripts/dispatch_gather.py][claude/skills/dispatch/scripts/dispatch_gather.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/skills/dispatch/tests/test_dispatch_gather.py][tests/]] (pytest through uv) | =Skill Tests= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/skill-tests.yml][skill-tests.yml]]); only when skill files change, otherwise it reports skipped; not in =make test= | no |
@@ -358,9 +387,43 @@ Not tested on purpose: [[https://github.com/vidbina/dotfiles/blob/main/ranger/co
 
 Run them locally:
 - =make test= runs everything in =TEST_DIRS= with a plain =python3=.
+- =nix develop --command make coverage= runs them under coverage.py and prints the coverage table (below).
 - =cargo test --manifest-path gref-dedup/Cargo.toml --offline= runs the Rust tests.
 - =node .github/scripts/check-pr-title-pattern.mjs= runs the PR-title fixture table.
 - The dispatch skill (=uv run pytest tests/= in its folder) and =agents/= (=pnpm install=, =pnpm test:run=) download packages first.
+
+*** Coverage
+
+How much of the repo's Python the tests run ([[https://github.com/vidbina/dotfiles/pull/214#issuecomment-8233617156][asked on #214]]). =make coverage= runs the same =TEST_DIRS= suites as =make test=, under [[https://coverage.readthedocs.io/][coverage.py]], and prints one row per file plus a total. It is a report, not a gate: no threshold fails the run, only a failing test does, as in =make test=. CI runs it in the =coverage= job ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/script-tests.yml][script-tests.yml]]), which prints the table in the job log and the run's summary page. That job isn't a required check.
+
+How to read the table:
+- =Stmts= is the file's executable lines, =Miss= the ones no test ran, =Cover= the share that ran. The rows are sorted from least to most covered.
+- Every folder that holds a tracked =.py= file is measured, so a script no test runs shows up at 0% rather than missing from the list. Today that's the ranger sample config (not tested on purpose, see above) and the dispatch skill, whose pytest tests run in =Skill Tests=, outside =make test=.
+- Scripts the tests start as their own process count too: coverage.py follows child Pythons through its =subprocess= patch. Tests that hand a child a clean environment pass the =COVERAGE_*= variables through, or that child would go unmeasured.
+- Test files and test helpers are left out: they would only inflate the number.
+- The shell (=rigawake.sh=), Nix, Rust and TypeScript are not in it. It measures Python only.
+
+coverage.py comes from the flake's pinned nixpkgs, never from pip or uv, so run it inside the dev shell: =nix develop --command make coverage=. =nix develop .#coverage= is a lean shell with only Python and coverage.py, which is what CI uses. The settings, tangled to =.coveragerc=; the folders to measure are passed by the Makefile from =git ls-files=:
+
+#+begin_src conf :tangle .coveragerc
+# Tangled from README.org ("Where tests run", Coverage). Edit there.
+[run]
+# Measure the scripts the tests start as child Pythons too.
+patch = subprocess
+# A suite that only runs its script as a child (rigtidy) collects nothing in
+# its own process; the child's data still counts.
+disable_warnings = no-data-collected
+omit =
+    */test_*.py
+    */tests/*
+    */testsupport.py
+
+[report]
+# The repo's folders have no __init__.py: still list their unrun files at 0%.
+include_namespace_packages = true
+skip_empty = true
+sort = cover
+#+end_src
 
 ** The easy way with home-manager
 
@@ -2643,7 +2706,7 @@ homebrew = {
 - *Casks whose version is =:latest=* are only upgraded with greedy, so a switch leaves them as they are.
 - *Old dependencies should go too.* With =cleanup = "uninstall"=, =brew bundle= removes formulae that the Brewfile neither declares nor needs. So when an upgrade moves a formula to a newer dependency (=mlx= from =python@3.14= to =python@3.15=, and with it =openssl@3= to =openssl@4=), the old one should be removed. We inferred this from the cleanup code and haven't watched it happen yet: the inspector's report on the first switch confirms it.
 
-*Missing apps are repaired, loudly.* Homebrew keeps a cask's record after its app has been deleted from =/Applications=, so =brew bundle= sees nothing to do. That is how =ChatGPT.app= went missing unnoticed. After the switch, =make nix-darwin-switch= runs [[file:scripts/brew_app_check.py]] as your user. For every cask this config declares and Homebrew lists as installed, it reads the app paths from =brew info --cask --json=v2=. Any app that isn't on disk gets a =🚨 MISSING= line and a =brew reinstall --cask=. If a reinstall fails, or leaves the app missing, the switch fails with a nonzero exit. To check without repairing, for example from a read-only seat, run =scripts/brew_app_check.py --flake .#$(hostname) --report-only=. [[file:scripts/test_brew_app_check.py]] tests it, and CI runs those tests in the =hook-tests= job (=make test=).
+*Missing apps are repaired, loudly.* Homebrew keeps a cask's record after its app has been deleted from =/Applications=, so =brew bundle= sees nothing to do. That is how =ChatGPT.app= went missing unnoticed. After the switch, =make nix-darwin-switch= runs [[file:scripts/brew_app_check.py]] as your user. For every cask this config declares and Homebrew lists as installed, it reads the app paths from =brew info --cask --json=v2=. Any app that isn't on disk gets a =🚨 MISSING= line and a =brew reinstall --cask=. If a reinstall fails, or leaves the app missing, the switch fails with a nonzero exit. To check without repairing, for example from a read-only seat, run =scripts/brew_app_check.py --flake .#$(hostname) --report-only=. [[file:scripts/test_brew_app_check.py]] tests it, and CI runs those tests in the =script-tests= job (=make test=).
 
 As outlined in [[https://apple.stackexchange.com/a/125471][this StackExchange answer]], brew prefers pre-compiled binaries (so called /bottles/). CLI tools are typically installed through the standard homebrews **brews** facility as demonstrated through the following snippet:
 
