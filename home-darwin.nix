@@ -76,6 +76,14 @@ in
     pkgs.llama-cpp
     # home-darwin-packages
     pywal
+    (lib.hiPrio (writeShellApplication {
+      name = "gh";
+      text = ''
+        export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+        export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+        exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
+      '';
+    }))
     (writeShellApplication {
       name = "git-credential-agent";
       text = ''
@@ -482,6 +490,8 @@ in
   home.file = {
     # Set global gitignore
     ".config/git/ignore".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/git/ignore";
+    # Agent mode for git (VID-880); claude/settings.json's env includes it.
+    ".config/git/agent.gitconfig".source = ./git/credential-agent/agent.gitconfig;
     ".wezterm.lua".source = ./wezterm/wezterm.lua;
     ".config/ghostty/config.ghostty".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/ghostty/config.ghostty";
     ".config/borders/bordersrc".source = config.lib.file.mkOutOfStoreSymlink "${dotfilesPath}/borders/bordersrc";

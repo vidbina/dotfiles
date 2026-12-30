@@ -2874,11 +2874,11 @@ alias = {
 };
 #+end_src
 
-=mcommit=, =mpush= and =mpull= stay as they are: they are the fallback for a session that isn't an agent seat, such as the owner working over SSH without Touch ID. Agent seats get their GitHub access from their own token instead (below).
+=mcommit=, =mpush= and =mpull= stay as they are, as the fallback for a session with agent mode off, such as the owner working over SSH without Touch ID. Claude sessions have agent mode on and use plain =git commit=, =git push=, =git pull= and =gh= (below).
 
 **** Agent GitHub credentials
 
-Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. The owner's own shell is unchanged: plain =git push= and =git pull= over SSH with Touch ID, signed commits, and =gh= on the owner's login. host-applier keeps SSH with Touch ID too ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
+Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. The owner's own shell is unchanged: plain =git push= and =git pull= over SSH with Touch ID, signed commits, and =gh= on the owner's login. host-applier pulls over HTTPS with the token like any other seat: Touch ID guards the =sudo= of its switch, not its git transport ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
 
 =git-credential-agent= is the one program that touches those tokens:
 
@@ -2888,9 +2888,44 @@ Agents that work while the owner is away need to push, pull and use =gh= without
 
 No subcommand prints a token, apart from =get='s =password== line, which goes to git. URLs aren't printed either, since a remote URL can carry credentials.
 
-How a seat turns this on (a nix-managed agent gitconfig, included by one switch, and a =gh= wrapper that calls =gh-exec=) is still being decided, so it isn't wired up yet. Until it is, the program is installed but nothing calls it.
-
 Creating, storing, checking and rotating the tokens is in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]], with the other secrets.
+
+***** Agent mode
+
+Agent mode is on in every Claude Code session, seats and the owner's own sessions alike, and off everywhere else. It has three parts.
+
+The agent gitconfig, [[file:git/credential-agent/agent.gitconfig]], is installed at =~/.config/git/agent.gitconfig=. Nothing includes it by default. When it is included, it:
+
+- rewrites =git@github.com:= and =ssh://git@github.com/= remotes to HTTPS, for fetch and push;
+- drops every credential helper set before it for =https://github.com= (the empty =helper==), then asks =git-credential-agent= alone, with =useHttpPath= so git sends the repo path;
+- turns commit signing off;
+- sets =agent.github=true=, which is what =gh-exec= checks.
+
+The switch is Claude Code's =env= in [[file:claude/settings.json]]: =GIT_CONFIG_COUNT=1=, =GIT_CONFIG_KEY_0=include.path= and =GIT_CONFIG_VALUE_0=~/.config/git/agent.gitconfig=, plus =GIT_TERMINAL_PROMPT=0= so a missing token fails at once. Git reads =GIT_CONFIG_*= after every config file, so the included settings win over the owner's =~/.gitconfig=, and an explicit =-c= on one command still wins over them. The switch lives in settings.json, not in the rig specs, so every Claude session gets it, whichever rig or terminal started it. Until a switch installs the file, git ignores the missing include and nothing changes.
+
+The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=. With agent mode on, =gh= gets =GH_TOKEN= for the repo it acts on; with it off, the real =gh= runs unchanged with the owner's login. Outside a GitHub repo, a =gh= call in agent mode needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
+
+A command that sets =GIT_CONFIG_COUNT= itself replaces the switch for that command. Codex sessions don't get the switch yet: the owner's =~/.codex/config.toml= isn't managed from this repo.
+
+#+begin_src nix :noweb-ref home-darwin-home-file
+# Agent mode for git (VID-880); claude/settings.json's env includes it.
+".config/git/agent.gitconfig".source = ./git/credential-agent/agent.gitconfig;
+#+end_src
+
+It is a copy in the nix store, not a link to the checkout, so a branch can't change what agents' git does before it is merged and switched.
+
+The wrapper is the same program as =git-credential-agent=, always run as =gh-exec=. =hiPrio= gives it =bin/gh=; the real =gh= keeps its man pages and completions, and =gh-exec= runs it by its store path, so the wrapper never calls itself. Every =gh= call now starts Python and one =git config= first, which adds a few tens of milliseconds.
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(lib.hiPrio (writeShellApplication {
+  name = "gh";
+  text = ''
+    export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+    export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+    exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
+  '';
+}))
+#+end_src
 
 ***** Why seats differ from the owner's shell
 
