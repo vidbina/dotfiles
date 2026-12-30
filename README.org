@@ -154,7 +154,7 @@ validate:
 # scripts with a test_*.py beside them; add a new folder here and CI's
 # hook-tests job, which runs this target, picks it up. Standard-library
 # unittest only, so a plain python3 is enough: no nix shell, no installs.
-TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security
+TEST_DIRS = claude/hooks scripts openrig/rigawake openrig/rigtidy openrig/rigfit security git/credential-agent
 
 .PHONY: test
 test:
@@ -2874,6 +2874,350 @@ alias = {
 };
 #+end_src
 
+=mcommit=, =mpush= and =mpull= stay as they are: they are the fallback for a session that isn't an agent seat, such as the owner working over SSH without Touch ID. Agent seats get their GitHub access from their own token instead (below).
+
+**** Agent GitHub credentials
+
+Agents that work while the owner is away need to push, pull and use =gh= without a Keychain dialog or Touch ID, and without the owner's own full GitHub login ([[https://linear.app/asabina/issue/VID-880][VID-880]]). They get a fine-grained token of their own, one per GitHub owner (a user or an organisation), each limited to that owner's repos, and kept in the login keychain. The owner's own shell is unchanged: plain =git push= and =git pull= over SSH with Touch ID, signed commits, and =gh= on the owner's login. host-applier keeps SSH with Touch ID too ([[https://linear.app/asabina/issue/VID-836][VID-836]]).
+
+=git-credential-agent= is the one program that touches those tokens:
+
+- =get=, =store= and =erase= speak git's credential protocol, so git uses it as =credential.helper=agent=. =get= answers only for =https://github.com=. It takes the owner from git's =path== attribute, which git sends only with =credential.useHttpPath=true=, and reads the keychain item =agent-github-<owner>=. =store= and =erase= read git's input and do nothing, because the keychain item is the only store. If the item is missing, =get= runs =setup= when it runs in a terminal; otherwise it says which owner has no token and exits 1, so a seat fails at once instead of waiting on a prompt.
+- =gh-exec <args>= runs the real =gh= with =GH_TOKEN= set to the token for the repo =gh= will act on. It finds that repo the way =gh= does: =GH_REPO=, then =-R=/=--repo=, then the remote =gh repo set-default= marked (=remote.<name>.gh-resolved=), then =origin=. It does this only when git config has =agent.github=true=; otherwise it runs the real =gh= unchanged, with no token. So a =gh= wrapper can call it everywhere and change nothing outside an agent seat.
+- =setup <owner>= stores or replaces an owner's token at =security='s typed prompt, which asks twice. The piped form in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]] is the preferred way; =setup= is the fallback, and what =get= runs when it finds no token in a terminal.
+
+No subcommand prints a token, apart from =get='s =password== line, which goes to git. URLs aren't printed either, since a remote URL can carry credentials.
+
+How a seat turns this on (a nix-managed agent gitconfig, included by one switch, and a =gh= wrapper that calls =gh-exec=) is still being decided, so it isn't wired up yet. Until it is, the program is installed but nothing calls it.
+
+Creating, storing, checking and rotating the tokens is in [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]], with the other secrets.
+
+***** Why seats differ from the owner's shell
+
+A seat has no one at the screen to answer a Keychain dialog or touch the sensor, so anything that waits on one stalls the seat until the owner comes back. The owner, at the machine, has both. So seats use HTTPS with a token limited to the owner's repos, and the owner keeps SSH, Touch ID and signing. The seat's commits are unsigned, which is the intended signal for AI-produced work. What a seat may run is still limited by its permission rules and by the rulesets on each repo's =main=: the token alone doesn't stop a push or a merge.
+
+***** The program
+
+The logic lives in small functions without side effects (parsing git's input, finding the owner in a URL, choosing the repo =gh= will use), so [[file:git/credential-agent/test_git_credential_agent.py]] can test them directly. It also runs the whole program against a stub =security=, a stub =gh= and a throwaway git repo. CI runs it in the =hook-tests= job; run it locally with =python3 -m unittest discover -s git/credential-agent -v=.
+
+#+begin_src python :tangle git/credential-agent/git_credential_agent.py
+"""git-credential-agent: GitHub access for agent seats with their own token.
+
+Tangled from README.org (VID-880); edit it there.
+
+One fine-grained token per GitHub owner lives in the login keychain as a
+generic password: service agent-github-<owner>, account $USER. The owner
+stores each one with `git-credential-agent setup <owner>`. No subcommand
+prints a token, apart from get's password= line, which only git reads.
+"""
+
+from __future__ import annotations
+
+import os
+import pwd
+import re
+import subprocess
+import sys
+from typing import Callable, Optional, Sequence
+from urllib.parse import urlsplit
+
+USAGE = """\
+usage: git-credential-agent get|store|erase   (git's credential protocol)
+       git-credential-agent setup <owner>
+       git-credential-agent gh-exec [gh arguments]
+
+  get      Answer git for https://github.com/<owner>/... with the token
+           stored for <owner>. Needs credential.useHttpPath=true.
+  store    Read git's input and do nothing; the keychain item is the store.
+  erase    The same.
+  setup    Store or replace <owner>'s token; security asks for it twice.
+  gh-exec  Run the real gh. With git config agent.github=true it sets
+           GH_TOKEN for the owner of the repo gh will act on; without it,
+           gh runs unchanged.
+
+Tokens are keychain items agent-github-<owner>. No command prints one.
+"""
+
+GITHUB_HOST = "github.com"
+SERVICE_PREFIX = "agent-github-"
+# security(1) exits 44 (errSecItemNotFound) when there is no such item.
+ITEM_NOT_FOUND = 44
+# GitHub user and organisation names: letters, digits and hyphens, at most
+# 39 characters, not starting or ending with a hyphen.
+OWNER_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$")
+# scp-like remotes: [user@]host:path, with no slash before the colon.
+SCP_RE = re.compile(r"^(?:[^@/:]+@)?([^/:]+):(.*)$")
+RESOLVED_RE = re.compile(r"^remote\.(.+)\.gh-resolved$")
+
+
+class AgentError(Exception):
+    """A failure to report on one line of stderr. Never holds a token or URL."""
+
+
+# --- Pure functions ------------------------------------------------------
+
+
+def parse_git_credential_input(text: str) -> dict[str, str]:
+    """git's key=value lines, up to the first blank line."""
+    attrs: dict[str, str] = {}
+    for line in text.splitlines():
+        if not line:
+            break
+        key, sep, value = line.partition("=")
+        if sep and key:
+            attrs[key] = value
+    return attrs
+
+
+def validate_owner(owner: str) -> str:
+    """The owner, lowercased, or ValueError if it can't be a GitHub owner."""
+    owner = owner.lower()
+    if not OWNER_RE.match(owner):
+        raise ValueError("not a GitHub owner name")
+    return owner
+
+
+def _owner_from_path(path: str) -> str:
+    return validate_owner(path.strip("/").split("/", 1)[0])
+
+
+def owner_from(value: str) -> str:
+    """The lowercased owner of a github.com repo.
+
+    Takes a remote URL (https://github.com/o/r(.git), with or without
+    userinfo or a port; ssh://git@github.com/o/r; git@github.com:o/r(.git))
+    or git's path= attribute (o/r.git). Raises ValueError for any other host
+    and for anything malformed. The message never repeats the value, since a
+    URL can carry credentials.
+    """
+    value = value.strip()
+    if not value:
+        raise ValueError("no repository location")
+    if "://" in value:
+        try:
+            parts = urlsplit(value)
+            host = (parts.hostname or "").lower()
+        except ValueError:
+            raise ValueError("malformed repository URL") from None
+        if parts.scheme not in ("https", "http", "ssh", "git"):
+            raise ValueError("unsupported URL scheme")
+        path = parts.path
+    else:
+        match = SCP_RE.match(value)
+        if not match:
+            return _owner_from_path(value)
+        host, path = match.group(1).lower(), match.group(2)
+    if host != GITHUB_HOST:
+        raise ValueError(f"not a {GITHUB_HOST} repository")
+    return _owner_from_path(path)
+
+
+def owner_from_repo_arg(value: str) -> str:
+    """The owner in gh's [HOST/]OWNER/REPO form, or in a URL."""
+    if "://" in value or SCP_RE.match(value):
+        return owner_from(value)
+    parts = value.strip("/").split("/")
+    if len(parts) == 3:
+        if parts[0].lower() != GITHUB_HOST:
+            raise ValueError(f"not a {GITHUB_HOST} repository")
+        return validate_owner(parts[1])
+    if len(parts) == 2:
+        return validate_owner(parts[0])
+    raise ValueError("expected OWNER/REPO")
+
+
+def keychain_service(owner: str) -> str:
+    return SERVICE_PREFIX + validate_owner(owner)
+
+
+def repo_flag(args: Sequence[str]) -> Optional[str]:
+    """The value of gh's -R/--repo flag, if the arguments have one."""
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        if arg in ("-R", "--repo"):
+            return args[i + 1] if i + 1 < len(args) else None
+        if arg.startswith("--repo="):
+            return arg[len("--repo="):]
+        if arg.startswith("-R") and len(arg) > 2:
+            return arg[2:]
+    return None
+
+
+def resolve_gh_owner(
+    gh_repo: Optional[str],
+    args: Sequence[str],
+    resolved_remotes: Sequence[str],
+    remote_url: Callable[[str], Optional[str]],
+) -> str:
+    """The owner of the repo gh will act on, in gh's own order: GH_REPO,
+    then -R/--repo, then the remote `gh repo set-default` marked, then
+    origin. Raises ValueError when none of them is a github.com repo."""
+    if gh_repo:
+        return owner_from_repo_arg(gh_repo)
+    flag = repo_flag(args)
+    if flag:
+        return owner_from_repo_arg(flag)
+    for name in [*resolved_remotes, "origin"]:
+        url = remote_url(name)
+        if url:
+            return owner_from(url)
+    raise ValueError(f"no {GITHUB_HOST} repository here: no GH_REPO, -R or origin")
+
+
+# --- I/O edge ------------------------------------------------------------
+
+
+def _security(env: dict[str, str]) -> str:
+    return env.get("GIT_CREDENTIAL_AGENT_SECURITY", "/usr/bin/security")
+
+
+def _account(env: dict[str, str]) -> str:
+    return env.get("USER") or pwd.getpwuid(os.getuid()).pw_name
+
+
+def find_token(owner: str, env: dict[str, str]) -> tuple[int, str]:
+    """(security's exit code, the token or "")."""
+    proc = subprocess.run(
+        [_security(env), "find-generic-password", "-a", _account(env),
+         "-s", keychain_service(owner), "-w"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, text=True, env=env)
+    token = proc.stdout.rstrip("\n") if proc.returncode == 0 else ""
+    return proc.returncode, token
+
+
+def setup(owner: str, env: dict[str, str]) -> int:
+    service = keychain_service(owner)
+    try:
+        tty = open("/dev/tty", "r+")
+    except OSError:
+        raise AgentError("setup needs a terminal; run it yourself in Terminal") from None
+    with tty:
+        print(f"Paste the agent token for {owner} (keychain item {service}).",
+              file=tty, flush=True)
+        proc = subprocess.run(
+            [_security(env), "add-generic-password", "-U", "-a", _account(env),
+             "-s", service, "-l", f"agent GitHub token: {owner}", "-w"],
+            stdin=tty, stdout=tty, stderr=tty, env=env)
+    return proc.returncode
+
+
+def token_for(owner: str, env: dict[str, str], interactive: bool,
+              lookup: Callable = find_token, do_setup: Callable = setup) -> str:
+    code, token = lookup(owner, env)
+    if code == ITEM_NOT_FOUND and interactive and do_setup(owner, env) == 0:
+        code, token = lookup(owner, env)
+    if code == ITEM_NOT_FOUND:
+        raise AgentError(f"no agent token for {owner}: run "
+                         f"`git-credential-agent setup {owner}` in a terminal")
+    if code != 0 or not token:
+        raise AgentError(f"reading keychain item {keychain_service(owner)} "
+                         f"failed (security exit {code})")
+    return token
+
+
+def credential_for(attrs: dict[str, str], env: dict[str, str],
+                   interactive: bool, **kw) -> str:
+    """git's answer for get: empty (decline) for anything but github.com."""
+    host = attrs.get("host", "").lower().split(":", 1)[0]
+    if attrs.get("protocol") != "https" or host != GITHUB_HOST:
+        return ""
+    path = attrs.get("path")
+    if not path:
+        raise AgentError("git sent no path; set "
+                         "credential.https://github.com.useHttpPath=true")
+    owner = owner_from(path)
+    token = token_for(owner, env, interactive, **kw)
+    return f"username=x-access-token\npassword={token}\n"
+
+
+def _git(args: list[str], env: dict[str, str]) -> Optional[str]:
+    proc = subprocess.run(["git", *args], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, env=env)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def agent_switch_on(env: dict[str, str]) -> bool:
+    return _git(["config", "--bool", "agent.github"], env) == "true"
+
+
+def resolved_remotes(env: dict[str, str]) -> list[str]:
+    out = _git(["config", "--get-regexp", r"^remote\..*\.gh-resolved$"], env)
+    names = []
+    for line in (out or "").splitlines():
+        match = RESOLVED_RE.match(line.split(" ", 1)[0])
+        if match:
+            names.append(match.group(1))
+    return names
+
+
+def gh_exec(args: list[str], env: dict[str, str]) -> None:
+    real_gh = env.get("GIT_CREDENTIAL_AGENT_GH", "")
+    if not os.path.isabs(real_gh):
+        raise AgentError("GIT_CREDENTIAL_AGENT_GH must name the real gh "
+                         "by absolute path")
+    child = dict(env)
+    if agent_switch_on(env):
+        owner = resolve_gh_owner(
+            env.get("GH_REPO"), args, resolved_remotes(env),
+            lambda name: _git(["remote", "get-url", name], env))
+        child["GH_TOKEN"] = token_for(owner, env, interactive=False)
+    os.execve(real_gh, [real_gh, *args], child)
+
+
+def main(argv: Sequence[str], env: dict[str, str]) -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        (sys.stdout if argv else sys.stderr).write(USAGE)
+        return 0 if argv else 2
+    command, args = argv[0], list(argv[1:])
+    try:
+        if command == "get":
+            attrs = parse_git_credential_input(sys.stdin.read())
+            try:
+                answer = credential_for(attrs, env, sys.stderr.isatty())
+            except (AgentError, ValueError):
+                # quit=1 tells git to stop instead of trying a prompt.
+                sys.stdout.write("quit=1\n")
+                raise
+            sys.stdout.write(answer)
+            return 0
+        if command in ("store", "erase"):
+            sys.stdin.read()
+            return 0
+        if command == "setup":
+            if len(args) != 1:
+                raise AgentError("setup takes one owner, e.g. setup vidbina")
+            return setup(validate_owner(args[0]), env)
+        if command == "gh-exec":
+            gh_exec(args, env)
+            return 0  # not reached: gh_exec replaces this process
+    except (AgentError, ValueError) as err:
+        print(f"git-credential-agent: {err}", file=sys.stderr)
+        return 1
+    print(f"git-credential-agent: unknown command: {command}", file=sys.stderr)
+    sys.stderr.write(USAGE)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:], dict(os.environ)))
+#+end_src
+
+The package pins =security= and the real =gh= by absolute path, so nothing on =PATH= can stand in for them, and a =gh= wrapper earlier on =PATH= can't call itself. Python runs with =-I=, so no =PYTHON*= variable or working directory changes what it imports.
+
+#+begin_src nix :noweb-ref home-darwin-packages
+(writeShellApplication {
+  name = "git-credential-agent";
+  text = ''
+    export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+    export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+    exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} "$@"
+  '';
+})
+#+end_src
+
 **** gref-dedup
 
 [[file:gref-dedup/src/main.rs][gref-dedup]] is a local Rust filter that deduplicates remote-prefix segments in
@@ -3150,6 +3494,52 @@ ours still guarantees one if devenv stops bundling it:
 #+begin_src nix :noweb-ref dev-packages
 (lib.lowPrio secretspec)
 #+end_src
+
+***** Agent GitHub tokens in the login keychain
+
+Secrets are set up so the owner can stay hands-off, apart from reviews, merges and switches. Agent seats push, pull and use =gh= with tokens of their own, so they never wait on the owner's Touch ID or a Keychain dialog. [[*Agent GitHub credentials][Agent GitHub credentials]] covers how =git-credential-agent= uses them; this covers getting them into the keychain and checking them. As everywhere in [[*Secrets across repositories][Secrets across repositories]], no vault, item or =op://= coordinates are written down here: =op://<vault>/<item>/<field>= and =<owner>= are placeholders.
+
+Only the owner runs these, in their own terminal. Seats deny =Bash(security *)=, and none of this is for an agent to run.
+
+*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, and an expiry date. Leave Workflows and Administration off: changes to workflows and repo settings stay the owner's.
+
+*Store it.* With the token in 1Password:
+
+#+begin_example
+printf 'add-generic-password -U -a %s -s agent-github-<owner> -l "agent GitHub token: <owner>" -w %s\n' "$USER" "$(op read 'op://<vault>/<item>/<field>')" | security -i
+#+end_example
+
+Or with the token copied to the clipboard, then clearing the clipboard:
+
+#+begin_example
+printf 'add-generic-password -U -a %s -s agent-github-<owner> -l "agent GitHub token: <owner>" -w %s\n' "$USER" "$(pbpaste)" | security -i
+pbcopy </dev/null
+#+end_example
+
+Why it is written this way:
+
+- *Not =security add-generic-password -w "$(pbpaste)"=.* The token would then sit in =security='s arguments, and while it runs, any process of the same user, agents included, can read those with =ps=.
+- *=printf= is a shell builtin,* so no child process carries the token in its arguments.
+- *=security -i= reads its commands from standard input,* so the token reaches it through a pipe, not through its arguments.
+- *=$(op read …)= and =$(pbpaste)= are expanded in the shell's memory.* Shell history keeps the literal =$(…)=, not the value.
+- *=-U= replaces an existing item,* which is also how to rotate. =-a $USER= and =-s agent-github-<owner>= are exactly what the helper looks up, with the owner in lowercase. =-l= is only a label.
+- *No =-A=.* It would let any app read the item without asking. The default access list lets =/usr/bin/security= read it, and that is what the helper uses.
+- *No quoting needed.* GitHub tokens use letters, digits and =_=, none of which mean anything inside the =printf= format.
+- *Not the typed =-w= prompt.* Its input limit isn't documented, and stray whitespace in a paste goes unnoticed. Fine-grained tokens are usually 93 characters: =github_pat_= plus 82. =git-credential-agent setup <owner>= uses that prompt, so it's the fallback.
+
+*Check it.* These print a count or a hash, never the token:
+
+#+begin_example
+security find-generic-password -a "$USER" -s agent-github-<owner> -w | tr -d '\n' | wc -c          # expect 93 for a fine-grained token
+security find-generic-password -a "$USER" -s agent-github-<owner> -w | tr -d '\n' | shasum -a 256
+op read 'op://<vault>/<item>/<field>' | tr -d '\n' | shasum -a 256                                   # must match the line above
+#+end_example
+
+=tr -d '\n'= drops the trailing newline that both tools add, so the count and the hashes cover the bare token. =wc -c= catches a truncated paste or stray characters. A SHA-256 of a high-entropy token gives nothing away, and equal hashes show the stored copy matches the source byte for byte. Everything stays in pipes in the owner's terminal: nothing on screen, nothing in history, nothing in a process's arguments.
+
+The piped =security -i= form hasn't been tried on this Mac yet. If the hashes differ or the item is missing, store the token with =git-credential-agent setup <owner>= instead and check again.
+
+*Rotate it.* Create the new token before the old one expires, store it with the same command (=-U= replaces the item), and check it again. Nothing else changes. To remove a token, delete its =agent-github-<owner>= item in Keychain Access.
 
 ***** Wiring a devenv repo
 

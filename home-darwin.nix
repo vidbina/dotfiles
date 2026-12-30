@@ -76,6 +76,14 @@ in
     pkgs.llama-cpp
     # home-darwin-packages
     pywal
+    (writeShellApplication {
+      name = "git-credential-agent";
+      text = ''
+        export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+        export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+        exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} "$@"
+      '';
+    })
     (rustPlatform.buildRustPackage {
       pname = "gref-dedup";
       version = "0.1.0";
