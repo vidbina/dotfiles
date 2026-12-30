@@ -89,6 +89,7 @@ in
       text = ''
         # A token in the environment would win over the owner's gh login.
         unset GH_TOKEN GITHUB_TOKEN
+        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
         export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
         exec ${gh}/bin/gh "$@"
       '';
@@ -564,8 +565,15 @@ in
       };
     };
   };
-  # No git process waits on a username/password prompt (VID-880).
-  home.sessionVariables.GIT_TERMINAL_PROMPT = "0";
+  home.sessionVariables = {
+    # No git process waits on a username/password prompt (VID-880).
+    GIT_TERMINAL_PROMPT = "0";
+    # Unsigned even where a repo's own .git/config sets commit.gpgsign=true:
+    # git reads GIT_CONFIG_* after every file. git ocommit's -c still wins.
+    GIT_CONFIG_COUNT = "1";
+    GIT_CONFIG_KEY_0 = "commit.gpgsign";
+    GIT_CONFIG_VALUE_0 = "false";
+  };
   programs.bat = {
     enable = true;
     config = {
@@ -599,9 +607,10 @@ in
           # The owner, on purpose (VID-880). Plain git uses the agent defaults in
           # ~/.gitconfig; these read only home-manager's file instead, so they keep
           # SSH with the owner's 1Password key, the owner's helpers and signing.
-          ocommit = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
-          opush = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
-          opull = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
+          # They also clear the session's GIT_CONFIG_COUNT/KEY_0/VALUE_0 override.
+          ocommit = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
+          opush = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
+          opull = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
           # Kept so existing habits, rules and seat permissions still work: plain
           # commit, push and pull now do what these used to.
           mcommit = "commit";

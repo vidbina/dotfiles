@@ -74,6 +74,17 @@ def nix_alias(name: str, xdg_config_home: Path) -> str:
     return re.sub(r"\\(.)", r"\1", value)
 
 
+def session_vars() -> dict[str, str]:
+    """home.sessionVariables as tangled into home-darwin.nix."""
+    match = re.search(r"home\.sessionVariables = \{(.*?)\};", HOME_DARWIN.read_text(), re.S)
+    if not match:
+        raise AssertionError("home.sessionVariables not found in home-darwin.nix")
+    return dict(re.findall(r'^\s*(\w+) = "([^"]*)";', match.group(1), re.M))
+
+
+SESSION_GIT_KEYS = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
+
+
 def ogh_script() -> str:
     """The text of the ogh program in the tangled home-darwin.nix."""
     match = re.search(r'name = "ogh";\s*text = \'\'(.*?)\'\';', HOME_DARWIN.read_text(), re.S)
@@ -134,7 +145,8 @@ class AgentDefaultsTest(unittest.TestCase):
             "XDG_CONFIG_HOME": str(self.xdg),
             "USER": "tester",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_TERMINAL_PROMPT": "0",
+            # What a login shell gets from home-manager.
+            **session_vars(),
             "GCA_STUB": str(self.stub),
             "GIT_CREDENTIAL_AGENT_SECURITY": str(self.security),
             "GIT_CREDENTIAL_AGENT_GH": str(self.gh),
@@ -164,8 +176,21 @@ class AgentDefaultsTest(unittest.TestCase):
                               input=stdin, capture_output=True, text=True,
                               timeout=30, start_new_session=True)
 
+    def drop_session_override(self):
+        for key in SESSION_GIT_KEYS:
+            self.env.pop(key, None)
+
     def owner_git(self, *args, stdin=None):
-        return self.git(*args, stdin=stdin, env={"GIT_CONFIG_GLOBAL": str(self.owner_config)})
+        """What the o-commands run: the session override cleared, the owner's file only."""
+        env = {k: v for k, v in self.env.items() if k not in SESSION_GIT_KEYS}
+        return subprocess.run(["git", *args], cwd=self.repo,
+                              env={**env, "GIT_CONFIG_GLOBAL": str(self.owner_config)},
+                              input=stdin, capture_output=True, text=True,
+                              timeout=30, start_new_session=True)
+
+    def repo_signs(self):
+        """The repo's own .git/config turns signing on, as several of the owner's do."""
+        self.git("config", "--local", "commit.gpgsign", "true")
 
     def config(self, *args) -> str:
         return self.git("config", *args).stdout.strip()
@@ -228,8 +253,52 @@ class AgentDefaultsTest(unittest.TestCase):
         self.assertFalse((self.stub / "signed").exists())
 
     def test_red_without_the_default_commits_are_signed(self):
+        self.drop_session_override()
         self.without("\tgpgsign = false")
         self.assertTrue(self.commit("commit"))
+
+    def test_session_has_the_override(self):
+        self.assertEqual({k: session_vars().get(k) for k in SESSION_GIT_KEYS}, {
+            "GIT_CONFIG_COUNT": "1",
+            "GIT_CONFIG_KEY_0": "commit.gpgsign",
+            "GIT_CONFIG_VALUE_0": "false",
+        })
+        self.assertEqual(session_vars().get("GIT_TERMINAL_PROMPT"), "0")
+
+    def test_commits_are_unsigned_even_where_the_repo_signs(self):
+        self.repo_signs()
+        self.assertFalse(self.commit("commit"))
+        self.assertFalse((self.stub / "signed").exists())
+
+    def test_red_without_the_session_override_the_repo_signs(self):
+        self.repo_signs()
+        self.drop_session_override()
+        self.assertTrue(self.commit("commit"))
+
+    def test_ocommit_signs_where_the_repo_signs(self):
+        self.repo_signs()
+        self.assertTrue(self.commit("ocommit"))
+
+    def test_ocommit_clears_the_session_override(self):
+        # Without its -c, ocommit still signs from the owner's own
+        # commit.gpgsign=true, because it drops the session override.
+        text = self.owner_config.read_text()
+        self.owner_config.write_text(text.replace(" -c commit.gpgsign=true", ""))
+        self.assertTrue(self.commit("ocommit"))
+
+    def test_red_ocommit_without_the_clear_does_not_sign(self):
+        text = self.owner_config.read_text()
+        text = text.replace(" -c commit.gpgsign=true", "")
+        text = text.replace("unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; ", "")
+        self.owner_config.write_text(text)
+        self.assertFalse(self.commit("ocommit"))
+
+    def test_every_owner_command_clears_the_session_override(self):
+        for name in ("ocommit", "opush", "opull"):
+            with self.subTest(alias=name):
+                self.assertTrue(nix_alias(name, self.xdg).startswith(
+                    "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; "))
+        self.assertIn("unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0", ogh_script())
 
     def test_mcommit_is_plain_commit(self):
         self.assertFalse(self.commit("mcommit"))
@@ -309,7 +378,7 @@ class InstallTest(unittest.TestCase):
     def test_the_defaults_are_installed_as_the_home_gitconfig(self):
         text = HOME_DARWIN.read_text()
         self.assertIn('".gitconfig".source = ./git/credential-agent/agent.gitconfig;', text)
-        self.assertIn('home.sessionVariables.GIT_TERMINAL_PROMPT = "0";', text)
+        self.assertEqual(session_vars()["GIT_TERMINAL_PROMPT"], "0")
 
     def test_claude_settings_no_longer_carry_a_switch(self):
         settings = (REPO_ROOT / "claude" / "settings.json").read_text()

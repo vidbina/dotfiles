@@ -2964,9 +2964,10 @@ alias = {
   # The owner, on purpose (VID-880). Plain git uses the agent defaults in
   # ~/.gitconfig; these read only home-manager's file instead, so they keep
   # SSH with the owner's 1Password key, the owner's helpers and signing.
-  ocommit = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
-  opush = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
-  opull = "!GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
+  # They also clear the session's GIT_CONFIG_COUNT/KEY_0/VALUE_0 override.
+  ocommit = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git -c commit.gpgsign=true commit \"$@\" #";
+  opush = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git push \"$@\" #";
+  opull = "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; GIT_CONFIG_GLOBAL=\"${config.xdg.configHome}/git/config\" git pull \"$@\" #";
   # Kept so existing habits, rules and seat permissions still work: plain
   # commit, push and pull now do what these used to.
   mcommit = "commit";
@@ -3002,6 +3003,8 @@ The scoped token is the default for every process on this Mac, not just one tool
 
 =GIT_TERMINAL_PROMPT=0= in the session variables makes a missing credential fail at once instead of waiting on a prompt. That covers processes started from a login shell; launchd jobs don't get it, but the helper itself never prompts outside a terminal.
 
+The owner commands (=ocommit=, =opush=, =opull=, =ogh=) clear =GIT_CONFIG_COUNT=, =GIT_CONFIG_KEY_0= and =GIT_CONFIG_VALUE_0= before they run, so the override below doesn't reach them; =ocommit= signs through its own =-c= as well.
+
 #+begin_src nix :noweb-ref home-darwin-home-file
 # Agent defaults for git (VID-880): read after home-manager's
 # ~/.config/git/config, so they win.
@@ -3009,13 +3012,20 @@ The scoped token is the default for every process on this Mac, not just one tool
 #+end_src
 
 #+begin_src nix :noweb-ref home-darwin
-# No git process waits on a username/password prompt (VID-880).
-home.sessionVariables.GIT_TERMINAL_PROMPT = "0";
+home.sessionVariables = {
+  # No git process waits on a username/password prompt (VID-880).
+  GIT_TERMINAL_PROMPT = "0";
+  # Unsigned even where a repo's own .git/config sets commit.gpgsign=true:
+  # git reads GIT_CONFIG_* after every file. git ocommit's -c still wins.
+  GIT_CONFIG_COUNT = "1";
+  GIT_CONFIG_KEY_0 = "commit.gpgsign";
+  GIT_CONFIG_VALUE_0 = "false";
+};
 #+end_src
 
 It is a copy in the nix store, not a link to the checkout, so a branch can't change what everyone's git does before it is merged and switched.
 
-What can still beat the defaults: a repo's own =.git/config= (git reads it after the global files), an explicit =-c= on one command, and =GIT_CONFIG_*= in the environment. A repo-local =commit.gpgsign=true= keeps that repo's commits signed.
+A repo's own =.git/config= is read after the global files, so it beats them. Several of the owner's repos set =commit.gpgsign=true= there (this one among them; checked 12-30), which would keep their commits signed and waiting on Touch ID. So the session variables also set =commit.gpgsign=false= through =GIT_CONFIG_COUNT=/=KEY_0=/=VALUE_0=, which git reads after every file. Nothing edits the repos' own config. An explicit =-c= on one command (as in =git ocommit=) still wins, and a tool that sets =GIT_CONFIG_COUNT= itself replaces this for its own git calls. Like =GIT_TERMINAL_PROMPT=, it reaches processes started from a login shell, not launchd jobs. A repo-local rewrite or credential helper would also beat the defaults; none is known.
 
 The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
 
@@ -3052,6 +3062,7 @@ Each runs with =GIT_CONFIG_GLOBAL= set to home-manager's =~/.config/git/config=.
   text = ''
     # A token in the environment would win over the owner's gh login.
     unset GH_TOKEN GITHUB_TOKEN
+    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
     export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
     exec ${gh}/bin/gh "$@"
   '';
