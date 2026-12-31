@@ -374,6 +374,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/security/screen-lock-profile.nix][security/screen-lock-profile.nix]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_screen_lock_profile.py][test_screen_lock_profile.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/common.py][security/common.py]] | none of its own: covered through the scripts above that import it | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/git_credential_agent.py][git/credential-agent/git_credential_agent.py]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_git_credential_agent.py][test_git_credential_agent.py]] (stub =security= and =gh=, throwaway repo) | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/owner_gh.py][git/credential-agent/owner_gh.py]] (=ogh=) | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_owner_gh.py][test_owner_gh.py]] (stub =op= and =gh=, a pty for the terminal) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/agent.gitconfig][git/credential-agent/agent.gitconfig]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_agent_mode.py][test_agent_mode.py]] (real git, throwaway =HOME=, stubs) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/gref-dedup/src/main.rs][gref-dedup/src/main.rs]] (Rust) | =#[cfg(test)]= in the same file | =script-tests= (=cargo test= step), and the Nix build | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/.github/scripts/check-pr-title-pattern.mjs][.github/scripts/check-pr-title-pattern.mjs]] | is itself the PR-title pattern's fixture table | =Red case — PR-title pattern rejects bad subjects= ([[https://github.com/vidbina/dotfiles/blob/main/.github/workflows/lint-pr.yaml][lint-pr.yaml]]), every PR | no |
@@ -3185,21 +3186,30 @@ An agent has no one at the screen to answer a Keychain dialog or touch the senso
 |---|---|
 | =git ocommit= | a signed commit (SSH signing through 1Password, Touch ID) |
 | =git opush=, =git opull= | push and pull over SSH with the owner's 1Password key and the owner's helpers |
-| =ogh= | the real =gh=, on the owner's own =gh= login; for merges and admin work |
+| =ogh= | the real =gh=, on the owner's own GitHub token from 1Password (Touch ID); for merges and admin work |
 
 Each runs with =GIT_CONFIG_GLOBAL= set to home-manager's =~/.config/git/config=. That variable replaces both global files, so these commands read the owner's settings (name, aliases, signing format, LFS, delta) and never =~/.gitconfig=. Git can't unset a rewrite or a helper on one command, so leaving the agent file out is the only way to opt out. =ocommit= also passes =-c commit.gpgsign=true=, since signing may be left to its default. The system file and each repo's own config still apply.
 
-=ogh= drops =GH_TOKEN= and =GITHUB_TOKEN= first, so a token in the environment can't make it act as anyone else. It uses whatever =gh= login exists today; gating it behind Touch ID through 1Password is a follow-up. Its own git calls (=ogh pr checkout=, =ogh repo clone=) use the owner's settings too.
+=ogh= needs the owner at the Mac ([[https://linear.app/asabina/issue/VID-885][VID-885]]). The owner's GitHub token is a personal access token kept in 1Password, not a =gh= login. =gh auth login= keeps its token "in the system credential store" ([[https://cli.github.com/manual/gh_auth_login][gh auth login]]), the login keychain here, where any process running as the owner could likely reach it, wrapper or not. So the owner logs =gh= out once (see [[*The owner's GitHub token in 1Password][The owner's GitHub token in 1Password]]), and nothing stays stored for an agent to fall back on. Each =ogh= call then:
+
+- reads the =op://= reference of the token from =~/.config/ogh/token-ref= (or =$XDG_CONFIG_HOME/ogh/token-ref=), a local file the repo doesn't track, so no vault or item name is written down here;
+- fails at once when stdin isn't a terminal, which is how an agent or a script runs it: nobody is there to touch the sensor;
+- otherwise runs =op read=, which asks for Touch ID, and gives up after 60 seconds with "ogh needs the owner at the Mac (Touch ID)";
+- runs nix's =gh= with the token as =GH_TOKEN=, after dropping =GITHUB_TOKEN=, the enterprise tokens and the =GIT_CONFIG_*= override, so nothing in the environment can make it act as anyone else.
+
+How often Touch ID is asked is 1Password's choice, not ours: an approval "establishes a 10-minute session that automatically refreshes on each use", is "confined to a terminal session" (one window or tab), and has "a hard limit of 12 hours" ([[https://www.1password.dev/cli/app-integration-security][1Password app integration security]]). =op --help= offers no setting for that window. A longer one would mean caching the token ourselves, in a file, a variable or a keychain item, which any process of the owner's could read: the hole this closes. So =ogh= keeps no cache of its own. Whether an agent's tmux pane counts as the same terminal session as the window it runs in isn't documented; =ogh= fails without a terminal on stdin either way.
+
+=ogh='s own git calls (=ogh pr checkout=, =ogh repo clone=) use the owner's settings too. =git ocommit=, =git opush= and =git opull= go through 1Password's SSH agent, which has its own approval setting in the 1Password app, so this gate doesn't change them. The script is [[file:git/credential-agent/owner_gh.py]], tested by [[file:git/credential-agent/test_owner_gh.py]] against a stub =op= and a stub =gh= only.
 
 #+begin_src nix :noweb-ref home-darwin-packages
 (writeShellApplication {
   name = "ogh";
   text = ''
-    # A token in the environment would win over the owner's gh login.
-    unset GH_TOKEN GITHUB_TOKEN
-    unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-    export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
-    exec ${gh}/bin/gh "$@"
+    # The 1Password CLI, from the 1password-cli cask.
+    export OGH_OP=/opt/homebrew/bin/op
+    export OGH_GH=${gh}/bin/gh
+    export OGH_GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
+    exec ${python3}/bin/python3 -I ${./git/credential-agent/owner_gh.py} "$@"
   '';
 })
 #+end_src
@@ -3954,6 +3964,36 @@ op read 'op://<vault>/<item>/<field>' | tr -d '\n' | shasum -a 256              
 The piped =security -i= form hasn't been tried on this Mac yet. If the hashes differ or the item is missing, store the token with =git-credential-agent setup <owner>= instead and check again.
 
 *Rotate it.* Create the new token before the old one expires, store it with the same command (=-U= replaces the item), and check it again. Nothing else changes. To remove a token, delete its =agent-github-<owner>= item in Keychain Access.
+
+***** The owner's GitHub token in 1Password
+
+=ogh= reads the owner's own token from 1Password behind Touch ID (see [[*The owner, on purpose][The owner, on purpose]]), and =gh= keeps no login of the owner's at all ([[https://linear.app/asabina/issue/VID-885][VID-885]]). Only the owner runs these, once, in their own terminal, after the switch that brings in the new =ogh=. Until the last step, =gh='s old stored login is still there for any process to reach.
+
+*Create the token.* A personal access token on GitHub, with an expiry date. A classic token reaches every owner and organisation the account can; =repo=, =workflow= and =read:org= cover merges and the repo work =ogh= does. A fine-grained token is narrower but covers one resource owner only. Add scopes when a command asks for them, not before.
+
+*Store it in 1Password,* in any vault, as its own item. Copy its secret reference (=op://<vault>/<item>/<field>=) from the field's menu in the 1Password app, then write it where =ogh= looks. The file holds a reference, not the token:
+
+#+begin_example
+mkdir -p ~/.config/ogh
+printf '%s\n' 'op://<vault>/<item>/<field>' > ~/.config/ogh/token-ref
+#+end_example
+
+*Check it.* Touch ID is asked once, then =gh= reports the account and that the token comes from =GH_TOKEN=:
+
+#+begin_example
+ogh auth status
+#+end_example
+
+*Log =gh= out.* Plain =gh= is the agent wrapper, so run it with the owner's own git config: without =agent.github=true= it runs the real =gh= unchanged, with no token. Then check that no login is left:
+
+#+begin_example
+env -u GH_TOKEN -u GITHUB_TOKEN GIT_CONFIG_GLOBAL="$HOME/.config/git/config" gh auth logout --hostname github.com
+env -u GH_TOKEN -u GITHUB_TOKEN GIT_CONFIG_GLOBAL="$HOME/.config/git/config" gh auth status
+#+end_example
+
+=gh auth logout= asks which account when there are several; repeat it until =gh auth status= finds none. From then on, a =gh= without =GH_TOKEN= has nothing to fall back on.
+
+*Rotate it.* Create the new token, replace the field's value in the same 1Password item, and run =ogh auth status=. The reference stays the same.
 
 ***** Wiring a devenv repo
 
@@ -4920,9 +4960,13 @@ Two ways in, narrowest first.
 
 1. *HTTPS with a GitHub token (preferred).* The documented =github= secret "gives the agent access to the =gh= CLI inside the sandbox", without any SSH key. Use HTTPS remotes in the sandbox. This is all the agent needs for =git push= and =git pull= to GitHub. The trade-off is that the token reaches every GitHub repo it's scoped to, so give it the narrowest scope you can. Commits stay unsigned.
 
+   A sandbox runs agents, so it gets an agent token: the =agent-github-<owner>= token of the owner whose repos it works on (see [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]]), never the owner's own token ([[https://linear.app/asabina/issue/VID-885][VID-885]]). =gh auth token= no longer works for this: =gh= keeps no login of the owner's. The owner sets the secret in their own terminal; agents don't touch tokens:
+
    #+begin_src sh :eval no
-   sbx secret set github --command 'gh auth token'
+   sbx secret set github --command 'security find-generic-password -s agent-github-<owner> -w'
    #+end_src
+
+   The command has no =$USER=, since it isn't documented whether sbx runs it through a shell; the item's service name alone finds it.
 
 2. *Turn SSH forwarding on for a while.* There's no per-sandbox or per-run flag: neither =sbx run= nor =sbx create= has one. The setting is global and applies to every sandbox once the daemon restarts ("Restarting the daemon applies the change to existing forwarders"). By default sbx forwards whatever =SSH_AUTH_SOCK= the client has. Our 1Password agent is set through =IdentityAgent= in =~/.ssh/config=, so =SSH_AUTH_SOCK= may be unset. Name the socket explicitly:
 
