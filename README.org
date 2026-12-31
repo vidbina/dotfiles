@@ -3045,16 +3045,22 @@ It is a copy in the nix store, not a link to the checkout, so a branch can't cha
 
 A repo's own =.git/config= is read after the global files, so it beats them. Several of the owner's repos set =commit.gpgsign=true= there (this one among them; checked 12-30), which would keep their commits signed and waiting on Touch ID. So the session variables also set =commit.gpgsign=false= through =GIT_CONFIG_COUNT=/=KEY_0=/=VALUE_0=, which git reads after every file. Nothing edits the repos' own config. An explicit =-c= on one command (as in =git ocommit=) still wins, and a tool that sets =GIT_CONFIG_COUNT= itself replaces this for its own git calls. Like =GIT_TERMINAL_PROMPT=, it reaches processes started from a login shell, not launchd jobs. A repo-local rewrite or credential helper would also beat the defaults; none is known.
 
-The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
+The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. A =gh= from mise's shims would come first, so a folder holding only the wrapper goes ahead of them (see [[*mise and rustup][mise and rustup]]). Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
 
-The wrapper is the same program as =git-credential-agent=, always run as =gh-exec=. =hiPrio= gives it =bin/gh=; the real =gh= keeps its man pages and completions, and =gh-exec= runs it by its store path, so the wrapper never calls itself. Every =gh= call now starts Python and one =git config= first, which adds a few tens of milliseconds.
+The wrapper is the same program as =git-credential-agent=, always run as =gh-exec=. =hiPrio= gives it =bin/gh=; the real =gh= keeps its man pages and completions.
+
+=gh-exec= runs the next =gh= on =PATH= after the wrapper, so a repo that pins =gh= with mise gets its own version; nix's =gh= runs only when there is no other. It skips anything that resolves to the wrapper itself. For a mise shim it asks =mise which gh= instead of running the shim: with no version active here, a shim fails or runs the next =gh= on =PATH=, which could be the wrapper again. The real =gh= starts without the agent-gh folder on =PATH= and with =GIT_CREDENTIAL_AGENT_IN_GH= set. A =gh= it starts that reaches the wrapper again goes straight to nix's =gh= (with the token), so nothing loops. Every =gh= call now starts Python and one =git config= first, which adds a few tens of milliseconds.
 
 #+begin_src nix :noweb-ref home-darwin-packages
 (lib.hiPrio (writeShellApplication {
   name = "gh";
   text = ''
     export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+    # nix's gh, run only when no other gh is on PATH.
     export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+    # This wrapper, and the folder that holds only it, are skipped in the search.
+    export GIT_CREDENTIAL_AGENT_SELF="$0"
+    export GIT_CREDENTIAL_AGENT_GH_DIR="${config.home.homeDirectory}/.local/share/agent-gh/bin"
     exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
   '';
 }))
@@ -3346,12 +3352,79 @@ def resolved_remotes(env: dict[str, str]) -> list[str]:
     return names
 
 
-def gh_exec(args: list[str], env: dict[str, str]) -> None:
-    real_gh = env.get("GIT_CREDENTIAL_AGENT_GH", "")
-    if not os.path.isabs(real_gh):
+SELF_ENV = "GIT_CREDENTIAL_AGENT_SELF"      # set by the gh wrapper: its own path
+GH_DIR_ENV = "GIT_CREDENTIAL_AGENT_GH_DIR"  # the folder that holds only the wrapper
+GUARD_ENV = "GIT_CREDENTIAL_AGENT_IN_GH"    # set for the real gh and its children
+
+
+def path_ghs(path_value: str, skip: set[str]) -> list[str]:
+    """Executable gh files on PATH, in order, leaving out those resolving into skip."""
+    found = []
+    for folder in path_value.split(os.pathsep):
+        candidate = os.path.join(folder, "gh")
+        if (folder and os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+                and os.path.realpath(candidate) not in skip):
+            found.append(candidate)
+    return found
+
+
+def without_folder(path_value: str, folder: str) -> str:
+    gone = os.path.realpath(folder)
+    return os.pathsep.join(p for p in path_value.split(os.pathsep)
+                           if p and os.path.realpath(p) != gone)
+
+
+def is_mise_shim(path: str) -> bool:
+    """mise's shims are links to the mise binary, which reads argv[0]."""
+    return os.path.basename(os.path.realpath(path)) == "mise"
+
+
+def mise_which(mise: str, env: dict[str, str]) -> Optional[str]:
+    """The gh that mise has active for this folder, or None."""
+    proc = subprocess.run([mise, "which", "gh"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, env=env)
+    path = proc.stdout.strip()
+    if proc.returncode == 0 and os.path.isabs(path) and os.access(path, os.X_OK):
+        return path
+    return None
+
+
+def choose_gh(env: dict[str, str],
+              which: Callable[[str, dict[str, str]], Optional[str]] = mise_which) -> str:
+    """The real gh to run: the next gh on PATH after the wrapper, else nix's.
+
+    A mise shim is asked which gh it has active here instead of being run:
+    with none, a shim either fails or runs the next gh on PATH, which can be
+    the wrapper again. Once the guard is set, the wrapper always runs nix's gh.
+    """
+    fallback = env.get("GIT_CREDENTIAL_AGENT_GH", "")
+    if not os.path.isabs(fallback):
         raise AgentError("GIT_CREDENTIAL_AGENT_GH must name the real gh "
                          "by absolute path")
+    me = env.get(SELF_ENV, "")
+    if not os.path.isabs(me) or env.get(GUARD_ENV):
+        return fallback
+    skip = {os.path.realpath(me)}
+    path_value = env.get("PATH", "")
+    if env.get(GH_DIR_ENV):
+        path_value = without_folder(path_value, env[GH_DIR_ENV])
+    for candidate in path_ghs(path_value, skip):
+        if not is_mise_shim(candidate):
+            return candidate
+        active = which(os.path.realpath(candidate), env)
+        if active and os.path.realpath(active) not in skip:
+            return active
+    return fallback
+
+
+def gh_exec(args: list[str], env: dict[str, str]) -> None:
+    real_gh = choose_gh(env)
     child = dict(env)
+    child[GUARD_ENV] = "1"
+    child.pop(SELF_ENV, None)
+    if env.get(GH_DIR_ENV):
+        child["PATH"] = without_folder(env.get("PATH", ""), env[GH_DIR_ENV])
     if agent_switch_on(env):
         owner = resolve_gh_owner(
             env.get("GH_REPO"), args, resolved_remotes(env),
@@ -3398,7 +3471,7 @@ if __name__ == "__main__":
     sys.exit(main(sys.argv[1:], dict(os.environ)))
 #+end_src
 
-The package pins =security= and the real =gh= by absolute path, so nothing on =PATH= can stand in for them, and a =gh= wrapper earlier on =PATH= can't call itself. Python runs with =-I=, so no =PYTHON*= variable or working directory changes what it imports.
+The package pins =security= and nix's =gh= by absolute path, so nothing on =PATH= can stand in for =security=. Run as =git-credential-agent gh-exec=, it always uses nix's =gh=. Only the =gh= wrapper, which sets =GIT_CREDENTIAL_AGENT_SELF=, looks on =PATH= first (see above). Python runs with =-I=, so no =PYTHON*= variable or working directory changes what it imports.
 
 #+begin_src nix :noweb-ref home-darwin-packages
 (writeShellApplication {
@@ -3696,7 +3769,7 @@ Only the owner runs these, in their own terminal. Seats deny =Bash(security *)=,
 
 *Before the switch that brings in the agent defaults:* store and check a token for every GitHub owner whose repos this Mac pushes to (=vidbina= for this repo), as below. The defaults drop every other GitHub credential, so after that switch a plain =git push= or =gh= call for an owner with no token fails ("no agent token for <owner>"). =git opush=, =git opull= and =ogh= still work without one.
 
-*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, and an expiry date. Leave Workflows and Administration off: changes to workflows and repo settings stay the owner's.
+*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, Administration read, and an expiry date. Administration read lets agents read branch protection and the required checks before they call a PR ready to merge (on since 12-31). Leave Workflows off and Administration at read: changes to workflows and repo settings stay the owner's.
 
 *Store it.* With the token in 1Password:
 
@@ -8576,8 +8649,16 @@ The rustup formula is keg-only: Homebrew doesn't link it into =/opt/homebrew/bin
 
 =home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not. The script runs once per environment: it exports =__HM_SESS_VARS_SOURCED= and skips itself whenever that's already set. A tmux server keeps the environment it started with, marker included, so every agent seat's shell would skip the script and miss these entries. [[file:tmux.conf]] unsets the marker in tmux's global environment, so each new pane sources the script afresh.
 
+The shims directory holds a shim for every tool mise has installed, whichever repo asked for it, and it comes before the nix profile on =PATH=. A repo outside dotfiles had mise install =gh=, so plain =gh= ran mise's copy on the owner's stored login instead of the agent wrapper from [[*Agent GitHub credentials][Agent GitHub credentials]] (found in the live check after the switch, 12-31; [[https://linear.app/asabina/issue/VID-880][VID-880]]). Dotfiles doesn't own that install, so removing it wouldn't stick. Instead a folder that holds only =gh=, linked to the profile's =gh= (the wrapper), goes ahead of the shims. The other nix tools stay behind them, so the repos' mise pins still win for those. Inside a repo whose =mise.toml= pins =gh=, an interactive shell's =mise activate= still puts that =gh= first.
+
+#+begin_src nix :noweb-ref home-darwin-home-file
+".local/share/agent-gh/bin/gh".source = config.lib.file.mkOutOfStoreSymlink "${config.home.profileDirectory}/bin/gh";
+#+end_src
+
 #+begin_src nix :noweb-ref home-darwin
 home.sessionPath = [
+  # Only gh, ahead of the mise shims: plain gh must be the agent wrapper.
+  "${config.home.homeDirectory}/.local/share/agent-gh/bin"
   "${config.home.homeDirectory}/.local/share/mise/shims"
   "/opt/homebrew/opt/rustup/bin"
 ];
