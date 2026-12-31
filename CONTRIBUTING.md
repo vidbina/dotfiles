@@ -81,7 +81,7 @@ Scripts the repo adds are **Python 3 with unit tests**. Python is easier to revi
 - **Pure functions, thin entry point.** Keep parsing and decisions in functions that take values and return values. Leave a small `main()` to read the environment, stdin and argv and to do the I/O. The tests cover the functions, plus one or two runs of `main()` against stubs (a stub command on `PATH`, a temp dir as `HOME`).
 - **Tests sit beside the script** as `test_<name>.py` and use `unittest`, which every folder already uses (`claude/hooks/test_worklog.py`, `openrig/rigtidy/test_rigtidy.py`). They never touch the real system: no real sockets, no real queue rows, no `sudo`.
 - **Nix runs the file; nothing is inlined.** A module points at the script by path (`ProgramArguments = [ "${pkgs.python3}/bin/python3" "${./security/daily.py}" ]`) or wraps it as a command (`pkgs.writers.writePython3Bin`). Avoid long `writeShellScript` or `''…''` bodies: if a few lines of shell grow logic, they become a Python file.
-- **How tests run:** `make test` runs every `test_*.py` in the folders listed in `TEST_DIRS` in the Makefile (defined in `README.org`). CI's `hook-tests` job (`.github/workflows/hook-tests.yml`) runs `make test` on every PR. To cover a new folder, add it to `TEST_DIRS`.
+- **How tests run:** `make test` runs every `test_*.py` in the folders listed in `TEST_DIRS` in the Makefile (defined in `README.org`). CI's `script-tests` job (`.github/workflows/script-tests.yml`) runs `make test` on every PR: every script suite, not only the hooks. To cover a new folder, add it to `TEST_DIRS`.
 
 This applies to **new or changed scripts**. Existing shell scripts are not rewritten for this rule; a shell script is converted when a change would add real logic to it.
 
