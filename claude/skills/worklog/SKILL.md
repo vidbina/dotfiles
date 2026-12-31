@@ -166,7 +166,7 @@ CREATE INDEX IF NOT EXISTS idx_hb ON heartbeats(project, flushed);
 
 Everything else is `human`, including the owner's own messages to a seat in the pane where they typed them, and slash commands typed by hand. The prompt text itself is never stored.
 
-`claude/hooks/test_worklog.py` covers the hook; CI runs it in the `hook-tests` job.
+`claude/hooks/test_worklog.py` covers the hook; CI runs it in the `script-tests` job.
 
 ### Lifecycle
 

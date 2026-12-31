@@ -1,0 +1,60 @@
+name: Script Tests
+
+# Runs every script test suite in the repo, not only the hooks: a sanity check
+# that all of them pass on every PR (VID-874). Until VID-874 this job was
+# called hook-tests, after the first suite it ran.
+#
+# The suites: the Claude Code hooks in claude/hooks (VID-799, VID-798), the
+# rig tools (rigawake against a stub osascript, VID-842; rigtidy against a
+# fake herdr, VID-841; rigfit; the new-team generator against a stub rig,
+# VID-874), the security scripts, the git credential agent, and gref-dedup's
+# Rust tests. Each Python script has a test_*.py beside it, so the runner's
+# own python3 is enough: no installs, done in seconds. The folder list is
+# TEST_DIRS in the Makefile (from README.org), and this job runs `make test`,
+# so the local command and CI run the same tests (VID-862). A listed folder
+# without tests fails the run. The second step runs gref-dedup's Rust tests,
+# which have no dependencies, with the runner's own cargo. README.org's
+# "Where tests run" table maps every script to its tests and job.
+#
+# No paths filter and no changes gate: the job runs on every PR and push to
+# main, so it always reports and can be a required status check without
+# leaving PRs stuck.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  script-tests:
+    name: script-tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Python script tests
+        run: make test
+
+      - name: Run gref-dedup tests
+        run: cargo test --manifest-path gref-dedup/Cargo.toml --locked
+
+  # Line coverage of all the repo's Python (VID-874, asked on #214). A report,
+  # not a gate: no threshold, and not a required check. The table goes to the
+  # job log and the run's summary page. coverage.py comes from the flake's
+  # pinned nixpkgs through the lean `coverage` dev shell, which the flake
+  # defines for aarch64-darwin only, hence macOS. README.org's "Where tests
+  # run" says how to read it.
+  coverage:
+    name: coverage
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+
+      - name: Report Python coverage
+        run: nix develop .#coverage --command make coverage COVERAGE_SUMMARY="$GITHUB_STEP_SUMMARY"

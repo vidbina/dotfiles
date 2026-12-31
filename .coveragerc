@@ -1,0 +1,17 @@
+# Tangled from README.org ("Where tests run", Coverage). Edit there.
+[run]
+# Measure the scripts the tests start as child Pythons too.
+patch = subprocess
+# A suite that only runs its script as a child (rigtidy) collects nothing in
+# its own process; the child's data still counts.
+disable_warnings = no-data-collected
+omit =
+    */test_*.py
+    */tests/*
+    */testsupport.py
+
+[report]
+# The repo's folders have no __init__.py: still list their unrun files at 0%.
+include_namespace_packages = true
+skip_empty = true
+sort = cover

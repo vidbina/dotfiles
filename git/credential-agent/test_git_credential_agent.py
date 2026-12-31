@@ -274,6 +274,8 @@ class ProgramTest(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": str(self.home / "gitconfig"),
             "GIT_CONFIG_NOSYSTEM": "1",
         }
+        # Under `make coverage`, let the script's own process be measured too.
+        self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         self.git("init", "-q")

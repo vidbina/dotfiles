@@ -26,7 +26,7 @@ Each script has a `test_<name>.py` beside it (unittest, standard library only). 
 
 ```sh
 python3 -m unittest discover -s security -v   # this folder
-make test                                     # every folder in TEST_DIRS; CI's hook-tests job runs this
+make test                                     # every folder in TEST_DIRS; CI's script-tests job runs this
 ```
 
 ## What the daily check looks at

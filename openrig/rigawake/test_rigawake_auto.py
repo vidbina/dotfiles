@@ -241,7 +241,9 @@ class Tick(unittest.TestCase):
                     "PATH": os.environ["PATH"],
                     "RIG": bins["rig"], "RIGAWAKE": bins["rigawake"],
                     "PMSET": bins["pmset"]}
-        self.log = self.home / ".openrig/workspace/kernel/rigawake.log"
+        # Under `make coverage`, let the script's own process be measured too.
+        self.env.update({k: v for k, v in os.environ.items() if k.startswith("COVERAGE_")})
+        self.log =self.home / ".openrig/workspace/kernel/rigawake.log"
         self.state = self.home / ".openrig/rigawake-auto.json"
         self.set_rig(rows=[], nodes=[])
         self.set_power("Now drawing from 'AC Power'")

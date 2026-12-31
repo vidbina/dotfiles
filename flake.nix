@@ -71,6 +71,10 @@
       system:
       let
         pkgs = nixpkgs.legacyPackages.${system};
+        # Python with coverage.py for `make coverage` (README.org, "Where
+        # tests run"). The tests start scripts with sys.executable, so the
+        # interpreter itself has to carry coverage.py.
+        python = pkgs.python3.withPackages (ps: [ ps.coverage ]);
         pre-commit-check = git-hooks.lib.${system}.run {
           src = ./.;
           hooks.gitleaks = {
@@ -86,9 +90,13 @@
       {
         checks.pre-commit-check = pre-commit-check;
         devShells.default = pkgs.mkShell {
-          packages = [ pkgs.emacs pkgs.gitleaks pkgs.cargo pkgs.rustc pkgs.python3 pkgs.uv ];
+          packages = [ pkgs.emacs pkgs.gitleaks pkgs.cargo pkgs.rustc python pkgs.uv ];
           inherit (pre-commit-check) shellHook;
           buildInputs = pre-commit-check.enabledPackages;
+        };
+        # Only what `make coverage` needs, so CI doesn't fetch emacs for it.
+        devShells.coverage = pkgs.mkShell {
+          packages = [ python pkgs.git ];
         };
       }
     )

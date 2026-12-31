@@ -66,6 +66,10 @@ claude/skills/framer-code-components/
 # Python bytecode
 __pycache__/
 
+# coverage.py data from `make coverage` (.coveragerc itself is tracked)
+/.coverage
+/.coverage.*
+
 # Ollama model recipes — models are installed ad hoc per machine, not declaratively
 ollama/
 

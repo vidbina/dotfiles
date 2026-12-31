@@ -11,7 +11,7 @@ This repo uses literate config — `README.org` is the system config. Editing it
 Details in [`CONTRIBUTING.md`](CONTRIBUTING.md) ("What belongs in README.org", "Scripts: Python with tests").
 
 1. **`README.org` holds system config only.** That means nix-darwin, launchd, pf and the firewall, and system defaults. Repo tooling (CI, the runner), per-user tools and app settings each get their own folder (`ci/`, `security/`, `local-hardening/`, …) with a `.nix` module, Python scripts and tests, imported from the flake. A launchd job or firewall rule stays system config, but the script it runs is a file in the concern's folder, never an inline body.
-2. **Scripts are Python 3 with unit tests.** Use the standard library where possible, keep the logic in pure functions behind a thin `main()`, and put `test_<name>.py` (unittest) beside the script. Nix points at the file or wraps it (`writers.writePython3Bin`); no inlined shell. Run the tests with `make test` (folders listed in `TEST_DIRS`); CI's `hook-tests` job runs the same target.
+2. **Scripts are Python 3 with unit tests.** Use the standard library where possible, keep the logic in pure functions behind a thin `main()`, and put `test_<name>.py` (unittest) beside the script. Nix points at the file or wraps it (`writers.writePython3Bin`); no inlined shell. Run the tests with `make test` (folders listed in `TEST_DIRS`); CI's `script-tests` job runs the same target on every PR, as a sanity check that every script suite passes (not only the hooks).
 
 Both rules apply to new or changed code. Don't rewrite existing shell or move existing sections unless the change is already touching them.
 
