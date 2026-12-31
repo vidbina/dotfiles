@@ -162,12 +162,40 @@ class GhResolutionTest(unittest.TestCase):
         self.assertEqual(self.resolve(None, ["pr", "list"]), "origin-owner")
 
     def test_nothing_on_github_fails(self):
-        with self.assertRaises(ValueError):
-            self.resolve(urls={})
-        with self.assertRaises(ValueError):
-            self.resolve(urls={"origin": self.URLS["tangled"]})
-        with self.assertRaises(ValueError):
+        for urls in ({}, {"origin": self.URLS["tangled"]}):
+            with self.subTest(urls=urls), self.assertRaises(gca.NoGitHubRepo) as caught:
+                self.resolve(urls=urls)
+            for way in ("-R owner/repo", "GH_REPO=", "GH_OWNER="):
+                self.assertIn(way, str(caught.exception))
+        # An explicit repo on another host is an error, not "no repo here".
+        with self.assertRaises(ValueError) as caught:
             self.resolve("gitlab.com/o/r")
+        self.assertNotIsInstance(caught.exception, gca.NoGitHubRepo)
+
+    def test_a_remote_on_another_host_is_passed_over(self):
+        self.assertEqual(self.resolve(None, ["pr", "list"], ["tangled"]), "origin-owner")
+
+    def token_owner(self, gh_owner, gh_repo=None, args=(), urls=None):
+        urls = self.URLS if urls is None else urls
+        return gca.gh_token_owner(gh_repo, list(args), [], urls.get, gh_owner)
+
+    def test_gh_owner_is_used_only_outside_a_repo(self):
+        self.assertEqual(self.token_owner("Acme-Org", urls={}), "acme-org")
+        self.assertEqual(self.token_owner("acme-org"), "origin-owner")
+        self.assertEqual(self.token_owner("acme-org", args=["-R", "flag-owner/r"], urls={}),
+                         "flag-owner")
+
+    def test_outside_a_repo_without_gh_owner_fails_closed(self):
+        for gh_owner in (None, ""):
+            with self.subTest(gh_owner=gh_owner), self.assertRaises(gca.NoGitHubRepo):
+                self.token_owner(gh_owner, urls={})
+
+    def test_a_bad_gh_owner_or_repo_never_falls_back(self):
+        with self.assertRaises(ValueError) as caught:
+            self.token_owner("not/an owner", urls={})
+        self.assertIn("GH_OWNER", str(caught.exception))
+        with self.assertRaises(ValueError):
+            self.token_owner("acme-org", gh_repo="gitlab.com/o/r")
 
     def test_repo_flag(self):
         self.assertIsNone(gca.repo_flag(["pr", "list"]))
@@ -358,7 +386,7 @@ class ProgramTest(unittest.TestCase):
         self.git("remote", "set-url", "origin", "git@tangled.org:someone/r")
         proc = self.run_agent("gh-exec", "pr", "list")
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("not a github.com repository", proc.stderr)
+        self.assertIn("no github.com repository here", proc.stderr)
         self.assertFalse((self.stub / "gh-args").exists())
 
     def test_gh_exec_with_a_missing_token_fails_fast(self):
@@ -392,6 +420,97 @@ class ProgramTest(unittest.TestCase):
         proc = self.run_agent("token", "vidbina")
         self.assertEqual(proc.returncode, 2)
         self.assertIn("unknown command", proc.stderr)
+
+
+class OutsideARepoTest(unittest.TestCase):
+    """gh-exec from a plain folder, with the agent defaults on (VID-884).
+
+    Borrows ProgramTest's stubs and helpers without rerunning its tests."""
+
+    REPO_LESS = (["search", "prs", "--author", "@me"], ["api", "rate_limit"])
+
+    tearDown = ProgramTest.tearDown
+    git = ProgramTest.git
+    store_token = ProgramTest.store_token
+    run_agent = ProgramTest.run_agent
+    calls = ProgramTest.calls
+    assert_no_token = ProgramTest.assert_no_token
+
+    def setUp(self):
+        ProgramTest.setUp(self)
+        self.plain = self.tmp / "plain"
+        self.plain.mkdir()
+        # The agent defaults, as ~/.gitconfig sets them for everyone.
+        (self.home / "gitconfig").write_text("[agent]\n\tgithub = true\n")
+        # git must not find a repo above the test folder.
+        self.env["GIT_CEILING_DIRECTORIES"] = str(self.tmp)
+        self.store_token("vidbina")
+        self.store_token("acme-org", "acme-token")
+
+    def run_plain(self, *args, **env):
+        saved = dict(self.env)
+        self.env.update(env)
+        try:
+            return subprocess.run([sys.executable, "-I", str(SCRIPT), "gh-exec", *args],
+                                  capture_output=True, text=True, env=self.env,
+                                  cwd=self.plain, timeout=30, start_new_session=True)
+        finally:
+            self.env = saved
+
+    def assert_fails_closed(self, proc):
+        """gh never ran, so it can't have used the owner's stored login."""
+        self.assertNotEqual(proc.returncode, 0, "gh-exec succeeded outside a repo")
+        self.assertFalse((self.stub / "gh-args").exists(), "gh ran outside a repo")
+
+    def test_with_gh_owner_gh_gets_that_owners_token(self):
+        for args in self.REPO_LESS:
+            with self.subTest(args=args):
+                proc = self.run_plain(*args, GH_OWNER="Acme-Org")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assert_no_token(proc)
+                self.assertEqual((self.stub / "gh-token").read_text(), "acme-token")
+                self.assertEqual((self.stub / "gh-args").read_text().split(), args)
+
+    def test_without_gh_owner_it_fails_with_the_hint(self):
+        for args in self.REPO_LESS:
+            with self.subTest(args=args):
+                proc = self.run_plain(*args)
+                self.assert_fails_closed(proc)
+                self.assertEqual(proc.returncode, 1)
+                for way in ("-R owner/repo", "GH_REPO=owner/repo", "GH_OWNER=<owner>"):
+                    self.assertIn(way, proc.stderr)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_callers_own_gh_token_does_not_open_it(self):
+        proc = self.run_plain("api", "rate_limit", GH_TOKEN="caller-token")
+        self.assert_fails_closed(proc)
+
+    def test_a_gh_owner_with_no_token_fails(self):
+        proc = self.run_plain("api", "rate_limit", GH_OWNER="nobody")
+        self.assert_fails_closed(proc)
+        self.assertIn("no agent token for nobody", proc.stderr)
+        self.assertFalse(any("add-generic-password" in c for c in self.calls()))
+
+    def test_a_malformed_gh_owner_fails(self):
+        proc = self.run_plain("api", "rate_limit", GH_OWNER="not/an owner")
+        self.assert_fails_closed(proc)
+        self.assertIn("GH_OWNER is not a GitHub owner name", proc.stderr)
+
+    def test_in_a_repo_gh_owner_changes_nothing(self):
+        self.env["GH_OWNER"] = "acme-org"
+        proc = self.run_agent("gh-exec", "pr", "list")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.stub / "gh-token").read_text(), TOKEN)
+
+    def test_red_a_fallback_to_the_stored_login_would_be_caught(self):
+        # With the switch off, gh runs as it would on the owner's own login:
+        # no GH_TOKEN, exit 0. The check above must reject exactly that.
+        (self.home / "gitconfig").write_text("")
+        proc = self.run_plain("api", "rate_limit")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.stub / "gh-token").read_text(), "<unset>")
+        with self.assertRaises(AssertionError):
+            self.assert_fails_closed(proc)
 
 
 # The gh wrapper as home-darwin.nix writes it, pointed at this checkout.
