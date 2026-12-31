@@ -27,6 +27,7 @@ from pathlib import Path
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 from test_git_credential_agent import GH_STUB, SECURITY_STUB, TOKEN  # noqa: E402
+import owner_gh  # noqa: E402
 
 REPO_ROOT = HERE.parents[1]
 AGENT_GITCONFIG = HERE / "agent.gitconfig"
@@ -298,7 +299,10 @@ class AgentDefaultsTest(unittest.TestCase):
             with self.subTest(alias=name):
                 self.assertTrue(nix_alias(name, self.xdg).startswith(
                     "!unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; "))
-        self.assertIn("unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0", ogh_script())
+        # ogh clears them in owner_gh.py, before it runs gh (VID-885).
+        self.assertIn("owner_gh.py", ogh_script())
+        self.assertTrue({"GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0",
+                         "GIT_CONFIG_VALUE_0"} <= set(owner_gh.DROPPED))
 
     def test_mcommit_is_plain_commit(self):
         self.assertFalse(self.commit("mcommit"))
@@ -353,12 +357,15 @@ class AgentDefaultsTest(unittest.TestCase):
         self.assertIn("git@github.com", (self.stub / "ssh-args").read_text())
 
     def test_ogh_runs_the_real_gh_with_the_owners_config(self):
+        # ogh is owner_gh.py on nix's gh and op by absolute path (VID-885);
+        # test_owner_gh.py covers what it does with them.
         script = ogh_script()
-        self.assertIn("exec ${gh}/bin/gh", script)
+        self.assertIn("export OGH_GH=${gh}/bin/gh", script)
+        self.assertIn("export OGH_OP=/opt/homebrew/bin/op", script)
+        self.assertIn('export OGH_GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"', script)
+        self.assertIn("exec ${python3}/bin/python3 -I ${./git/credential-agent/owner_gh.py}", script)
         self.assertNotIn("gh-exec", script)
-        self.assertIn("unset GH_TOKEN GITHUB_TOKEN", script)
-        self.assertLess(script.index("unset GH_TOKEN"), script.index("exec "))
-        self.assertIn('GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"', script)
+        self.assertTrue({"GH_TOKEN", "GITHUB_TOKEN"} <= set(owner_gh.DROPPED))
 
     def test_ogh_gets_no_agent_token(self):
         # Even if ogh went through the wrapper, the owner's config has no

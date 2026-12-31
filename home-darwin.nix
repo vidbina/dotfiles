@@ -91,11 +91,11 @@ in
     (writeShellApplication {
       name = "ogh";
       text = ''
-        # A token in the environment would win over the owner's gh login.
-        unset GH_TOKEN GITHUB_TOKEN
-        unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
-        export GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
-        exec ${gh}/bin/gh "$@"
+        # The 1Password CLI, from the 1password-cli cask.
+        export OGH_OP=/opt/homebrew/bin/op
+        export OGH_GH=${gh}/bin/gh
+        export OGH_GIT_CONFIG_GLOBAL="${config.xdg.configHome}/git/config"
+        exec ${python3}/bin/python3 -I ${./git/credential-agent/owner_gh.py} "$@"
       '';
     })
     (writeShellApplication {
