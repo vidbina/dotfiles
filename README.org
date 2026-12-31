@@ -4960,9 +4960,13 @@ Two ways in, narrowest first.
 
 1. *HTTPS with a GitHub token (preferred).* The documented =github= secret "gives the agent access to the =gh= CLI inside the sandbox", without any SSH key. Use HTTPS remotes in the sandbox. This is all the agent needs for =git push= and =git pull= to GitHub. The trade-off is that the token reaches every GitHub repo it's scoped to, so give it the narrowest scope you can. Commits stay unsigned.
 
+   A sandbox runs agents, so it gets an agent token: the =agent-github-<owner>= token of the owner whose repos it works on (see [[*Agent GitHub tokens in the login keychain][Agent GitHub tokens in the login keychain]]), never the owner's own token ([[https://linear.app/asabina/issue/VID-885][VID-885]]). =gh auth token= no longer works for this: =gh= keeps no login of the owner's. The owner sets the secret in their own terminal; agents don't touch tokens:
+
    #+begin_src sh :eval no
-   sbx secret set github --command 'gh auth token'
+   sbx secret set github --command 'security find-generic-password -s agent-github-<owner> -w'
    #+end_src
+
+   The command has no =$USER=, since it isn't documented whether sbx runs it through a shell; the item's service name alone finds it.
 
 2. *Turn SSH forwarding on for a while.* There's no per-sandbox or per-run flag: neither =sbx run= nor =sbx create= has one. The setting is global and applies to every sandbox once the daemon restarts ("Restarting the daemon applies the change to existing forwarders"). By default sbx forwards whatever =SSH_AUTH_SOCK= the client has. Our 1Password agent is set through =IdentityAgent= in =~/.ssh/config=, so =SSH_AUTH_SOCK= may be unset. Name the socket explicitly:
 
