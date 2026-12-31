@@ -29,8 +29,8 @@ usage: git-credential-agent get|store|erase   (git's credential protocol)
   erase    The same.
   setup    Store or replace <owner>'s token; security asks for it twice.
   gh-exec  Run the real gh. With git config agent.github=true it sets
-           GH_TOKEN for the owner of the repo gh will act on; without it,
-           gh runs unchanged.
+           GH_TOKEN for the owner of the repo gh will act on, or outside a
+           repo for GH_OWNER (else it fails); without it, gh runs unchanged.
 
 Tokens are keychain items agent-github-<owner>. No command prints one.
 """
@@ -141,6 +141,14 @@ def repo_flag(args: Sequence[str]) -> Optional[str]:
     return None
 
 
+class NoGitHubRepo(ValueError):
+    """No github.com repo to act on: no GH_REPO, no -R, no github.com remote."""
+
+
+NO_REPO_HINT = (f"no {GITHUB_HOST} repository here: pass -R owner/repo, "
+                "set GH_REPO=owner/repo, or set GH_OWNER=<owner>")
+
+
 def resolve_gh_owner(
     gh_repo: Optional[str],
     args: Sequence[str],
@@ -149,7 +157,9 @@ def resolve_gh_owner(
 ) -> str:
     """The owner of the repo gh will act on, in gh's own order: GH_REPO,
     then -R/--repo, then the remote `gh repo set-default` marked, then
-    origin. Raises ValueError when none of them is a github.com repo."""
+    origin. A remote on another host is passed over. A GH_REPO or -R that
+    isn't a github.com repo raises ValueError; finding none at all raises
+    NoGitHubRepo."""
     if gh_repo:
         return owner_from_repo_arg(gh_repo)
     flag = repo_flag(args)
@@ -158,8 +168,32 @@ def resolve_gh_owner(
     for name in [*resolved_remotes, "origin"]:
         url = remote_url(name)
         if url:
-            return owner_from(url)
-    raise ValueError(f"no {GITHUB_HOST} repository here: no GH_REPO, -R or origin")
+            try:
+                return owner_from(url)
+            except ValueError:
+                continue
+    raise NoGitHubRepo(NO_REPO_HINT)
+
+
+def gh_token_owner(
+    gh_repo: Optional[str],
+    args: Sequence[str],
+    resolved_remotes: Sequence[str],
+    remote_url: Callable[[str], Optional[str]],
+    gh_owner: Optional[str],
+) -> str:
+    """The owner whose scoped token gh gets. Inside a github.com repo that
+    repo's owner, whatever GH_OWNER says. Outside one, GH_OWNER's owner, or
+    NoGitHubRepo: it never falls back to the owner's own gh login."""
+    try:
+        return resolve_gh_owner(gh_repo, args, resolved_remotes, remote_url)
+    except NoGitHubRepo:
+        if not gh_owner:
+            raise
+    try:
+        return validate_owner(gh_owner)
+    except ValueError:
+        raise ValueError("GH_OWNER is not a GitHub owner name") from None
 
 
 # --- I/O edge ------------------------------------------------------------
@@ -324,9 +358,10 @@ def gh_exec(args: list[str], env: dict[str, str]) -> None:
     if env.get(GH_DIR_ENV):
         child["PATH"] = without_folder(env.get("PATH", ""), env[GH_DIR_ENV])
     if agent_switch_on(env):
-        owner = resolve_gh_owner(
+        owner = gh_token_owner(
             env.get("GH_REPO"), args, resolved_remotes(env),
-            lambda name: _git(["remote", "get-url", name], env))
+            lambda name: _git(["remote", "get-url", name], env),
+            env.get("GH_OWNER"))
         child["GH_TOKEN"] = token_for(owner, env, interactive=False)
     os.execve(real_gh, [real_gh, *args], child)
 
