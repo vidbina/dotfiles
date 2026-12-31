@@ -250,12 +250,79 @@ def resolved_remotes(env: dict[str, str]) -> list[str]:
     return names
 
 
-def gh_exec(args: list[str], env: dict[str, str]) -> None:
-    real_gh = env.get("GIT_CREDENTIAL_AGENT_GH", "")
-    if not os.path.isabs(real_gh):
+SELF_ENV = "GIT_CREDENTIAL_AGENT_SELF"      # set by the gh wrapper: its own path
+GH_DIR_ENV = "GIT_CREDENTIAL_AGENT_GH_DIR"  # the folder that holds only the wrapper
+GUARD_ENV = "GIT_CREDENTIAL_AGENT_IN_GH"    # set for the real gh and its children
+
+
+def path_ghs(path_value: str, skip: set[str]) -> list[str]:
+    """Executable gh files on PATH, in order, leaving out those resolving into skip."""
+    found = []
+    for folder in path_value.split(os.pathsep):
+        candidate = os.path.join(folder, "gh")
+        if (folder and os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+                and os.path.realpath(candidate) not in skip):
+            found.append(candidate)
+    return found
+
+
+def without_folder(path_value: str, folder: str) -> str:
+    gone = os.path.realpath(folder)
+    return os.pathsep.join(p for p in path_value.split(os.pathsep)
+                           if p and os.path.realpath(p) != gone)
+
+
+def is_mise_shim(path: str) -> bool:
+    """mise's shims are links to the mise binary, which reads argv[0]."""
+    return os.path.basename(os.path.realpath(path)) == "mise"
+
+
+def mise_which(mise: str, env: dict[str, str]) -> Optional[str]:
+    """The gh that mise has active for this folder, or None."""
+    proc = subprocess.run([mise, "which", "gh"], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          text=True, env=env)
+    path = proc.stdout.strip()
+    if proc.returncode == 0 and os.path.isabs(path) and os.access(path, os.X_OK):
+        return path
+    return None
+
+
+def choose_gh(env: dict[str, str],
+              which: Callable[[str, dict[str, str]], Optional[str]] = mise_which) -> str:
+    """The real gh to run: the next gh on PATH after the wrapper, else nix's.
+
+    A mise shim is asked which gh it has active here instead of being run:
+    with none, a shim either fails or runs the next gh on PATH, which can be
+    the wrapper again. Once the guard is set, the wrapper always runs nix's gh.
+    """
+    fallback = env.get("GIT_CREDENTIAL_AGENT_GH", "")
+    if not os.path.isabs(fallback):
         raise AgentError("GIT_CREDENTIAL_AGENT_GH must name the real gh "
                          "by absolute path")
+    me = env.get(SELF_ENV, "")
+    if not os.path.isabs(me) or env.get(GUARD_ENV):
+        return fallback
+    skip = {os.path.realpath(me)}
+    path_value = env.get("PATH", "")
+    if env.get(GH_DIR_ENV):
+        path_value = without_folder(path_value, env[GH_DIR_ENV])
+    for candidate in path_ghs(path_value, skip):
+        if not is_mise_shim(candidate):
+            return candidate
+        active = which(os.path.realpath(candidate), env)
+        if active and os.path.realpath(active) not in skip:
+            return active
+    return fallback
+
+
+def gh_exec(args: list[str], env: dict[str, str]) -> None:
+    real_gh = choose_gh(env)
     child = dict(env)
+    child[GUARD_ENV] = "1"
+    child.pop(SELF_ENV, None)
+    if env.get(GH_DIR_ENV):
+        child["PATH"] = without_folder(env.get("PATH", ""), env[GH_DIR_ENV])
     if agent_switch_on(env):
         owner = resolve_gh_owner(
             env.get("GH_REPO"), args, resolved_remotes(env),

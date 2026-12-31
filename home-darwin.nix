@@ -80,7 +80,11 @@ in
       name = "gh";
       text = ''
         export GIT_CREDENTIAL_AGENT_SECURITY=/usr/bin/security
+        # nix's gh, run only when no other gh is on PATH.
         export GIT_CREDENTIAL_AGENT_GH=${gh}/bin/gh
+        # This wrapper, and the folder that holds only it, are skipped in the search.
+        export GIT_CREDENTIAL_AGENT_SELF="$0"
+        export GIT_CREDENTIAL_AGENT_GH_DIR="${config.home.homeDirectory}/.local/share/agent-gh/bin"
         exec ${python3}/bin/python3 -I ${./git/credential-agent/git_credential_agent.py} gh-exec "$@"
       '';
     }))

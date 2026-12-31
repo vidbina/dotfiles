@@ -392,5 +392,173 @@ class ProgramTest(unittest.TestCase):
         self.assertIn("unknown command", proc.stderr)
 
 
+# The gh wrapper as home-darwin.nix writes it, pointed at this checkout.
+WRAPPER = """#!/bin/sh
+export GIT_CREDENTIAL_AGENT_SELF="$0"
+exec "{python}" -I "{script}" gh-exec "$@"
+"""
+
+# A gh that records that it ran, and the GH_TOKEN it got, in files.
+NAMED_GH = r"""#!/usr/bin/env bash
+set -eu
+echo {name} >>"$GCA_STUB/ran"
+printf '%s' "${{GH_TOKEN-<unset>}}" >"$GCA_STUB/{name}-token"
+"""
+
+# Stands in for mise. Its shims are links to it; `mise which gh` prints the
+# gh named in FAKE_MISE_GH, or fails the way mise does when none is active.
+FAKE_MISE = r"""#!/usr/bin/env bash
+if [ "${1-}" = which ] && [ "${2-}" = gh ]; then
+  if [ -n "${FAKE_MISE_GH-}" ]; then echo "$FAKE_MISE_GH"; exit 0; fi
+  echo "mise ERROR gh is a mise bin however it is not currently active" >&2
+  exit 1
+fi
+echo shim >>"$GCA_STUB/ran"
+exit 97
+"""
+
+# Like a mise shim with no version set: runs the next gh on PATH after its
+# own folder. Counts how deep it goes, so a loop fails instead of hanging.
+PASS_ON_GH = r"""#!/usr/bin/env bash
+set -eu
+echo pass-on >>"$GCA_STUB/ran"
+depth=$(( ${GCA_DEPTH:-0} + 1 )); export GCA_DEPTH=$depth
+if [ "$depth" -gt 5 ]; then echo runaway >>"$GCA_STUB/ran"; exit 9; fi
+here="${0%/*}"
+IFS=:
+for dir in $PATH; do
+  if [ "$dir" != "$here" ] && [ -x "$dir/gh" ]; then exec "$dir/gh" "$@"; fi
+done
+exit 8
+"""
+
+
+class PathHandoffTest(unittest.TestCase):
+    """The gh wrapper runs the next gh on PATH, mise's included, without looping."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.stub = self.tmp / "stub"
+        (self.stub / "items").mkdir(parents=True)
+        (self.stub / "items" / "agent-github-vidbina").write_text(TOKEN + "\n")
+        security = self.write(self.tmp / "bin" / "security", SECURITY_STUB)
+        self.nix_gh = self.write(self.tmp / "nix" / "gh", NAMED_GH.format(name="nix"))
+        wrapper = self.write(self.tmp / "store" / "gh-wrapper",
+                             WRAPPER.format(python=sys.executable, script=SCRIPT))
+        self.agent_dir = self.tmp / "agent-gh"
+        self.link(self.agent_dir / "gh", wrapper)
+        self.profile = self.tmp / "profile"
+        self.link(self.profile / "gh", wrapper)
+        # Only what the stubs and the program need: a real system folder could
+        # hold a gh (GitHub's runners have /usr/bin/gh).
+        self.tools = self.tmp / "tools"
+        for tool in ("git", "bash", "env", "cat"):
+            self.link(self.tools / tool, Path(shutil.which(tool)))
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.env = {
+            "HOME": str(self.home),
+            "USER": "tester",
+            "GCA_STUB": str(self.stub),
+            "GIT_CREDENTIAL_AGENT_SECURITY": str(security),
+            "GIT_CREDENTIAL_AGENT_GH": str(self.nix_gh),
+            "GIT_CREDENTIAL_AGENT_GH_DIR": str(self.agent_dir),
+            "GIT_CONFIG_GLOBAL": str(self.home / "gitconfig"),
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        for args in (["init", "-q"],
+                     ["remote", "add", "origin", "git@github.com:vidbina/dotfiles.git"],
+                     ["config", "agent.github", "true"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True,
+                           env={**self.env, "PATH": str(self.tools)})
+
+    def write(self, path, text):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755)
+        return path
+
+    def link(self, path, target):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.symlink_to(target)
+
+    def mise(self, active_gh=None):
+        """A mise and a shims folder whose gh links to it."""
+        mise = self.write(self.tmp / "mise-bin" / "mise", FAKE_MISE)
+        self.link(self.tmp / "shims" / "gh", mise)
+        if active_gh:
+            self.env["FAKE_MISE_GH"] = str(active_gh)
+        return self.tmp / "shims"
+
+    def gh(self, *folders):
+        """Run plain gh, the way a shell finds it: the agent-gh folder comes first."""
+        path = [self.agent_dir, *folders, self.profile, self.tools]
+        env = {**self.env, "PATH": os.pathsep.join(map(str, path))}
+        proc = subprocess.run(["gh", "pr", "list"], env=env, cwd=self.repo,
+                              capture_output=True, text=True, timeout=30,
+                              start_new_session=True,
+                              executable=str(self.agent_dir / "gh"))
+        self.assertNotIn(TOKEN, proc.stdout + proc.stderr)
+        return proc
+
+    def ran(self):
+        path = self.stub / "ran"
+        return path.read_text().split() if path.exists() else []
+
+    def token_of(self, name):
+        return (self.stub / f"{name}-token").read_text()
+
+    def test_the_gh_mise_has_active_runs_with_the_token(self):
+        mise_gh = self.write(self.tmp / "mise-installs" / "gh", NAMED_GH.format(name="mise"))
+        proc = self.gh(self.mise(active_gh=mise_gh))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.ran(), ["mise"])
+        self.assertEqual(self.token_of("mise"), TOKEN)
+
+    def test_a_gh_later_on_path_runs_with_the_token(self):
+        self.write(self.tmp / "other" / "gh", NAMED_GH.format(name="other"))
+        proc = self.gh(self.tmp / "other")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.ran(), ["other"])
+        self.assertEqual(self.token_of("other"), TOKEN)
+
+    def test_with_no_other_gh_nix_gh_runs(self):
+        proc = self.gh()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.ran(), ["nix"])
+        self.assertEqual(self.token_of("nix"), TOKEN)
+
+    def test_a_mise_shim_with_no_gh_active_is_passed_over(self):
+        proc = self.gh(self.mise())
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.ran(), ["nix"])  # never "shim"
+
+    def test_a_gh_that_runs_gh_again_does_not_loop(self):
+        self.write(self.tmp / "pass-on" / "gh", PASS_ON_GH)
+        proc = self.gh(self.tmp / "pass-on")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        # pass-on reaches the wrapper again through the profile; the guard
+        # sends that second call straight to nix's gh.
+        self.assertEqual(self.ran(), ["pass-on", "nix"])
+        self.assertEqual(self.token_of("nix"), TOKEN)
+
+    def test_red_without_the_guard_it_would_loop(self):
+        self.write(self.tmp / "pass-on" / "gh", PASS_ON_GH)
+        env = {**self.env, "PATH": os.pathsep.join(
+            map(str, [self.tmp / "pass-on", self.profile, self.tools])),
+            gca.SELF_ENV: str(self.profile / "gh")}
+        # Second time round, a wrapper with no guard picks pass-on again.
+        self.assertEqual(gca.choose_gh(env), str(self.tmp / "pass-on" / "gh"))
+        self.assertEqual(gca.choose_gh({**env, gca.GUARD_ENV: "1"}), str(self.nix_gh))
+
+    def test_run_as_git_credential_agent_it_uses_nix_gh(self):
+        self.write(self.tmp / "other" / "gh", NAMED_GH.format(name="other"))
+        env = {**self.env, "PATH": os.pathsep.join(map(str, [self.tmp / "other", self.tools]))}
+        self.assertEqual(gca.choose_gh(env), str(self.nix_gh))
+
+
 if __name__ == "__main__":
     unittest.main()
