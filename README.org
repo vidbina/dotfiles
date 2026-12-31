@@ -3045,7 +3045,7 @@ It is a copy in the nix store, not a link to the checkout, so a branch can't cha
 
 A repo's own =.git/config= is read after the global files, so it beats them. Several of the owner's repos set =commit.gpgsign=true= there (this one among them; checked 12-30), which would keep their commits signed and waiting on Touch ID. So the session variables also set =commit.gpgsign=false= through =GIT_CONFIG_COUNT=/=KEY_0=/=VALUE_0=, which git reads after every file. Nothing edits the repos' own config. An explicit =-c= on one command (as in =git ocommit=) still wins, and a tool that sets =GIT_CONFIG_COUNT= itself replaces this for its own git calls. Like =GIT_TERMINAL_PROMPT=, it reaches processes started from a login shell, not launchd jobs. A repo-local rewrite or credential helper would also beat the defaults; none is known.
 
-The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
+The =gh= wrapper below shadows the real =gh= on =PATH= and runs =git-credential-agent gh-exec=, so plain =gh= gets =GH_TOKEN= for the repo it acts on. A =gh= from mise's shims would come first, so a folder holding only the wrapper goes ahead of them (see [[*mise and rustup][mise and rustup]]). Outside a GitHub repo, a =gh= call needs =-R owner/repo= (or =GH_REPO=), since there is no repo to pick the token from.
 
 The wrapper is the same program as =git-credential-agent=, always run as =gh-exec=. =hiPrio= gives it =bin/gh=; the real =gh= keeps its man pages and completions, and =gh-exec= runs it by its store path, so the wrapper never calls itself. Every =gh= call now starts Python and one =git config= first, which adds a few tens of milliseconds.
 
@@ -3696,7 +3696,7 @@ Only the owner runs these, in their own terminal. Seats deny =Bash(security *)=,
 
 *Before the switch that brings in the agent defaults:* store and check a token for every GitHub owner whose repos this Mac pushes to (=vidbina= for this repo), as below. The defaults drop every other GitHub credential, so after that switch a plain =git push= or =gh= call for an owner with no token fails ("no agent token for <owner>"). =git opush=, =git opull= and =ogh= still work without one.
 
-*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, and an expiry date. Leave Workflows and Administration off: changes to workflows and repo settings stay the owner's.
+*Create the token.* One per GitHub owner (a user or an organisation), on GitHub: a fine-grained personal access token with that owner as resource owner, access to that owner's repos, Contents read/write, Pull requests read/write, Metadata read, Administration read, and an expiry date. Administration read lets agents read branch protection and the required checks before they call a PR ready to merge (on since 12-31). Leave Workflows off and Administration at read: changes to workflows and repo settings stay the owner's.
 
 *Store it.* With the token in 1Password:
 
@@ -8576,8 +8576,16 @@ The rustup formula is keg-only: Homebrew doesn't link it into =/opt/homebrew/bin
 
 =home.sessionPath= lands in =hm-session-vars.sh=, which home-manager's =~/.zshenv= sources for every zsh, interactive or not. The script runs once per environment: it exports =__HM_SESS_VARS_SOURCED= and skips itself whenever that's already set. A tmux server keeps the environment it started with, marker included, so every agent seat's shell would skip the script and miss these entries. [[file:tmux.conf]] unsets the marker in tmux's global environment, so each new pane sources the script afresh.
 
+The shims directory holds a shim for every tool mise has installed, whichever repo asked for it, and it comes before the nix profile on =PATH=. A repo outside dotfiles had mise install =gh=, so plain =gh= ran mise's copy on the owner's stored login instead of the agent wrapper from [[*Agent GitHub credentials][Agent GitHub credentials]] (found in the live check after the switch, 12-31; [[https://linear.app/asabina/issue/VID-880][VID-880]]). Dotfiles doesn't own that install, so removing it wouldn't stick. Instead a folder that holds only =gh=, linked to the profile's =gh= (the wrapper), goes ahead of the shims. The other nix tools stay behind them, so the repos' mise pins still win for those. Inside a repo whose =mise.toml= pins =gh=, an interactive shell's =mise activate= still puts that =gh= first.
+
+#+begin_src nix :noweb-ref home-darwin-home-file
+".local/share/agent-gh/bin/gh".source = config.lib.file.mkOutOfStoreSymlink "${config.home.profileDirectory}/bin/gh";
+#+end_src
+
 #+begin_src nix :noweb-ref home-darwin
 home.sessionPath = [
+  # Only gh, ahead of the mise shims: plain gh must be the agent wrapper.
+  "${config.home.homeDirectory}/.local/share/agent-gh/bin"
   "${config.home.homeDirectory}/.local/share/mise/shims"
   "/opt/homebrew/opt/rustup/bin"
 ];
