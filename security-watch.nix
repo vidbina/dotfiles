@@ -51,7 +51,7 @@ in
     echo "blocking incoming connections for Skydive..." >&2
     ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
     echo "releasing Claude Code's cask binary from quarantine, if Anthropic signed it..." >&2
-    ${python} ${scripts}/claude_quarantine.py ${lib.escapeShellArg claudeCaskroom} || true
+    ${python} ${scripts}/claude_quarantine.py ${lib.escapeShellArgs [ claudeCaskroom username ]} || true
   '';
 
   # Root, so the list includes every account's listeners (root daemons,

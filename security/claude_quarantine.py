@@ -2,7 +2,8 @@
 """Release Claude Code's cask binary from quarantine, after checking it (VID-888).
 
 Run as root by nix-darwin's activation on every switch, after the Homebrew
-step, with the claude-code@latest Caskroom folder as its argument.
+step, with the claude-code@latest Caskroom folder and the owner's user name
+as its arguments.
 
 Homebrew quarantines every cask download and no longer has a way to skip that
 (it removed --no-quarantine). For a cask that installs an app it carries the
@@ -16,8 +17,9 @@ For each <version>/claude in the folder, and nothing else in it:
 - quarantined, `codesign --verify` passes and the TeamIdentifier is
   Anthropic's: the quarantine attribute is removed;
 - quarantined and the check fails: left quarantined, with a WARNING line.
-Then `claude --version` must answer within a few seconds, or a WARNING says
-that seats will hang. Any WARNING makes it exit 1. Activation runs it with
+Then `claude --version`, run as the owner with the owner's HOME (never as
+root), must answer within a few seconds, or a WARNING says that seats will
+hang. Any WARNING makes it exit 1. Activation runs it with
 `|| true`, so the switch still succeeds and the line is in its output.
 """
 
@@ -43,15 +45,18 @@ def team_of(codesign: str, binary: Path) -> str | None:
     return found.group(1).strip() if found else "not set"
 
 
-def starts(binary: Path) -> bool:
+def starts(binary: Path, owner: str, sudo: str) -> bool:
+    # As the owner with the owner's HOME, never as root: a root claude could
+    # leave root-owned files in ~/.claude or ~/.claude.json that every seat
+    # then fails to write.
     try:
-        result = common.run([str(binary), "--version"], timeout=STARTUP_TIMEOUT)
+        result = common.run([sudo, "-u", owner, "-H", str(binary), "--version"], timeout=STARTUP_TIMEOUT)
     except subprocess.TimeoutExpired:
         return False
     return result.returncode == 0
 
 
-def release(caskroom: Path, xattr: str, codesign: str) -> tuple[list[str], bool]:
+def release(caskroom: Path, owner: str, xattr: str, codesign: str, sudo: str) -> tuple[list[str], bool]:
     """(one line per binary, whether every binary is released and starts)."""
     binaries = sorted(caskroom.glob("*/claude"))
     if not binaries:
@@ -69,7 +74,7 @@ def release(caskroom: Path, xattr: str, codesign: str) -> tuple[list[str], bool]
             status = "WARNING: removing the quarantine attribute failed"
         else:
             status = f"released from quarantine (signed by team {TEAM})"
-        if not status.startswith("WARNING") and not starts(binary):
+        if not status.startswith("WARNING") and not starts(binary, owner, sudo):
             ok = False
             status += f"; WARNING: `claude --version` did not answer within {STARTUP_TIMEOUT}s"
         lines.append(f"claude-quarantine {binary}: {status}")
@@ -77,7 +82,14 @@ def release(caskroom: Path, xattr: str, codesign: str) -> tuple[list[str], bool]
 
 
 def main(argv: list[str], env) -> int:
-    lines, ok = release(Path(argv[0]), env.get("XATTR", "/usr/bin/xattr"), env.get("CODESIGN", "/usr/bin/codesign"))
+    caskroom, owner = argv
+    lines, ok = release(
+        Path(caskroom),
+        owner,
+        env.get("XATTR", "/usr/bin/xattr"),
+        env.get("CODESIGN", "/usr/bin/codesign"),
+        env.get("SUDO", "/usr/bin/sudo"),
+    )
     for line in lines:
         print(line, file=sys.stderr)
     return 0 if ok else 1

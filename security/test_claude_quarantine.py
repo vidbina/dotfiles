@@ -33,6 +33,15 @@ print("Identifier=com.anthropic.claude-code", file=sys.stderr)
 print(f"TeamIdentifier={team}", file=sys.stderr)
 """
 
+# A fake sudo: logs its arguments, then runs the command after `-u <user> -H`.
+SUDO_STUB = """
+import os
+with (fix / "calls").open("a") as log:
+    log.write("sudo " + " ".join(args) + "\\n")
+command = args[3:]
+os.execv(command[0], command)
+"""
+
 # The claude binary itself: answers --version, or hangs when fix/hang exists,
 # as a binary held at a Gatekeeper dialog does.
 CLAUDE_STUB = """
@@ -53,6 +62,7 @@ class ClaudeQuarantine(unittest.TestCase):
         self.env = {
             "XATTR": write_stub(root / "bin", "xattr", XATTR_STUB),
             "CODESIGN": write_stub(root / "bin", "codesign", CODESIGN_STUB),
+            "SUDO": write_stub(root / "bin", "sudo", SUDO_STUB),
         }
         self.caskroom = root / "Caskroom/claude-code@latest"
         version = self.caskroom / "2.1.358"
@@ -75,7 +85,7 @@ class ClaudeQuarantine(unittest.TestCase):
     def run_main(self):
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
-            code = claude_quarantine.main([str(self.caskroom)], self.env)
+            code = claude_quarantine.main([str(self.caskroom), "someone"], self.env)
         return code, err.getvalue().splitlines()
 
     def calls(self):
@@ -134,6 +144,24 @@ class ClaudeQuarantine(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("released from quarantine", lines[0])
         self.assertIn("`claude --version` did not answer within 2s", lines[0])
+
+    def test_the_startup_check_runs_as_the_owner_never_as_root(self):
+        # 01-01 review: a root `claude --version` with the owner's HOME could
+        # leave root-owned files in ~/.claude that every seat then can't write.
+        for quarantined in (True, False):
+            with self.subTest(quarantined=quarantined):
+                (self.fix / "calls").unlink(missing_ok=True)
+                if quarantined:
+                    self.quarantine(self.binary)
+                code, _ = self.run_main()
+                self.assertEqual(code, 0)
+                self.assertIn(f"sudo -u someone -H {self.binary} --version", self.calls())
+
+    def test_no_startup_check_for_a_binary_left_quarantined(self):
+        self.quarantine(self.binary)
+        (self.fix / "broken").write_text("")
+        self.run_main()
+        self.assertFalse(any(call.startswith("sudo") for call in self.calls()))
 
     def test_only_each_versions_claude_is_touched(self):
         other = self.caskroom / "2.1.358/helper"
