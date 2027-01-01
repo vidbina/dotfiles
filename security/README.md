@@ -13,6 +13,7 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
 | `skydive_block.py` | nix-darwin activation, as root, on every switch | adds every present Skydive copy to the app firewall, then blocks each, then reads the result from `--listapps` (the copies share one firewall entry, keyed to the path added first, and `--add` resets it to Allow, VID-859; a copy with no entry of its own counts as blocked when the other copy's entry blocks); changes nothing when every present copy has its own blocking entry, skips a missing one, prints FAILED and exits 1 if a copy is still allowed (activation runs it with `\|\| true`, so the switch still succeeds) |
+| `unlock_path.py` | `daily.py`, and the owner at a terminal | reads the unlock path (authorization rights, SecurityAgentPlugins, the Computer Use socket folder) and compares it with the owner's baseline. `show` prints it, and `accept` records it after the owner types `accept`. It refuses without a terminal, so no job or agent shell can accept a baseline. |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
@@ -34,11 +35,22 @@ make test                                     # every folder in TEST_DIRS; CI's 
 - **Listeners.** One line per protocol, program, bind scope (`loopback`, `all`, or `addr` for one interface address) and port, from `lsof` for TCP listeners and UDP sockets. Ports from 49152 up count as `eph`, so a WebRTC client picking new ports every session isn't a change. The list comes from the root job, so root daemons and service accounts such as `_github-runner` are in view; the owner's own `lsof` only sees the owner's processes. If the root file is missing, the daily job falls back to the owner's `lsof` and reports a FAIL. A root file older than 26 hours is a FAIL too.
 - **The owner's ChatGPT choices** (VID-858). The `chatgpt` cask updates itself outside darwin-rebuild (`auto_updates`, and `onActivation.upgrade = false`), so an update could undo them silently:
   1. the app firewall still blocks incoming connections for both Skydive copies (`~/.codex/skydive` and the one inside `ChatGPT.app`), via `socketfilterfw --listapps` (the copies share one firewall entry, keyed to one copy's path, so a copy with no entry of its own counts as blocked when the other copy's entry blocks);
-  2. Codex Computer Use stays off: no `SkyComputerUseService` process, and no `/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock` (checked by name; nothing connects to it);
-  3. `/Library/Security/SecurityAgentPlugins` holds no OpenAI, Sky or CUA bundle;
-  4. the `ChatGPT.app` version, read from its `Info.plist`, so a version change explains a new finding.
+  2. the unlock path still matches the baseline the owner accepted (VID-887, `unlock_path.py`). It covers three things:
+     - the lock screen's authorization rights (`system.login.screensaver`, `use-login-window-ui`, `system.login.console`, `authenticate-session-owner-or-admin` and `authenticate-session-owner`), read with `security authorizationdb read`. The `created` and `modified` timestamps don't count.
+     - every file in `/Library/Security/SecurityAgentPlugins`, hashed per plugin.
+     - the mode and owner of the Computer Use socket folder `/private/tmp/com.openai.sky.CUAService`.
+
+     The owner has accepted Codex Computer Use, so a running `SkyComputerUseService` or Skydive, the socket inside the folder, or the folder missing after a restart is no finding. The check fails only when one of the three differs from the baseline in `~/.local/state/security-watch/unlock-baseline.json`. It never writes that file itself. Until the owner accepts a baseline, it reports `FAIL (no baseline yet)` once.
+  3. the `ChatGPT.app` version, read from its `Info.plist`, so a version change explains a new finding.
 - **Host settings** (VID-859), read-only: the app firewall is on (`socketfilterfw --getglobalstate`), stealth mode is on (`--getstealthmode`), the screen asks for a password immediately (`sysadminctl -screenLock status`), and the four `com.apple.SoftwareUpdate` keys nix-darwin sets are still true. An answer the script can't parse is reported as `unknown`, not FAIL.
 - **Monthly summaries**, one line each from the mSCP and KnockKnock jobs.
+
+To accept the unlock path as it is now (after checking a change, or the first time), the owner runs this at a terminal:
+
+```sh
+python3 ~/.dotfiles/security/unlock_path.py show     # read-only: now, the baseline, what differs
+python3 ~/.dotfiles/security/unlock_path.py accept   # type "accept" to record it
+```
 
 A row goes out on the first run (the baseline) and whenever any of that changes. A failing check that stays failing isn't sent again. If the row can't be created, the old state is kept and the next run tries again.
 

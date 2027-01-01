@@ -29,8 +29,7 @@ CONTENT_POLICY = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'
 HOST_CHECKS = ("check firewall:", "check firewall-stealth:", "check screen-lock:", "check auto-update:")
 WATCH_CHECKS = (
     "check firewall-skydive",
-    "check computer-use-",
-    "check security-agent-plugins:",
+    "check unlock-path:",
     "info chatgpt-version:",
 )
 

@@ -17,12 +17,10 @@ from pathlib import Path
 import common
 import listeners
 import secreport
+import unlock_path
 
 # The root job runs daily; a list older than this means it has stopped.
 ROOT_LIST_MAX_AGE_SECONDS = 26 * 3600
-
-PLUGIN_PATTERN = re.compile(r"openai|sky|cua", re.IGNORECASE)
-
 
 # --- the checks, each a pure function of what was observed --------------------
 
@@ -49,26 +47,6 @@ def firewall_check(binary: str, exists: bool, blocked_by: str | None) -> str:
     if blocked_by:
         return f"check firewall-skydive {binary}: ok (shares the entry of {blocked_by})"
     return f"check firewall-skydive {binary}: FAIL (incoming not blocked)"
-
-
-def computer_use_process_check(running: bool) -> str:
-    if running:
-        return "check computer-use-process: FAIL (SkyComputerUseService running)"
-    return "check computer-use-process: ok"
-
-
-def computer_use_socket_check(socket_path: str, present: bool) -> str:
-    if present:
-        return f"check computer-use-socket: FAIL ({socket_path} present)"
-    return "check computer-use-socket: ok"
-
-
-def plugins_check(names: list[str]) -> str:
-    """No OpenAI or CUA authorization plugin in the login window."""
-    found = sorted(n for n in names if PLUGIN_PATTERN.search(n))
-    if found:
-        return f"check security-agent-plugins: FAIL ({' '.join(found)})"
-    return "check security-agent-plugins: ok"
 
 
 def on_off(output: str) -> bool | None:
@@ -220,11 +198,6 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
         f"{app}/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
     )
     firewall = env.get("SOCKETFILTERFW", "/usr/libexec/ApplicationFirewall/socketfilterfw")
-    pgrep = env.get("PGREP", "/usr/bin/pgrep")
-    cua_sock = env.get(
-        "CUA_SOCK", "/private/tmp/com.openai.sky.CUAService/LockScreenLoginAuthorization.sock"
-    )
-    plugins_dir = Path(env.get("PLUGINS_DIR", "/Library/Security/SecurityAgentPlugins"))
     sysadminctl = env.get("SYSADMINCTL", "/usr/sbin/sysadminctl")
     update_prefs = Path(env.get("SOFTWAREUPDATE_PLIST", "/Library/Preferences/com.apple.SoftwareUpdate.plist"))
 
@@ -250,18 +223,12 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
     blocked_by = common.blocking_entries(present, entries)
     for binary in copies:
         checks.append(firewall_check(binary, binary in blocked_by, blocked_by.get(binary)))
-    # 2. Codex Computer Use stays off: no process, and no socket (checked by
-    #    name only; nothing connects to it).
-    running = common.run([pgrep, "-x", "SkyComputerUseService"]).returncode == 0
-    checks.append(computer_use_process_check(running))
-    checks.append(computer_use_socket_check(cua_sock, os.path.lexists(cua_sock)))
-    # 3. No OpenAI or CUA authorization plugin in the login window.
-    try:
-        names = os.listdir(plugins_dir)
-    except OSError:
-        names = []
-    checks.append(plugins_check(names))
-    # 4. The ChatGPT version, so a self-update explains a new finding.
+    # 2. The unlock path matches the baseline the owner accepted (VID-887):
+    #    the lock screen's authorization rights, SecurityAgentPlugins, and the
+    #    Computer Use socket folder's mode and owner. Computer Use running is
+    #    accepted and is no finding; this never writes the baseline.
+    checks.append(unlock_path.check(env, state))
+    # 3. The ChatGPT version, so a self-update explains a new finding.
     checks.append(f"info chatgpt-version: {chatgpt_version(Path(app) / 'Contents/Info.plist')}")
     # Monthly results, written by the mSCP daemon and the KnockKnock agent.
     for summary in (monthly / "mscp-latest.summary", state / "knockknock-latest.summary"):

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import daily
 import listeners
+import unlock_path
+from test_unlock_path import SCREENSAVER, SECURITY_STUB, FakeTerminal
 from testsupport import RIG_STUB, mode_of, sent_rows, write_stub
 
 TCP = """\
@@ -55,19 +57,6 @@ class Checks(unittest.TestCase):
         self.assertTrue(daily.firewall_check("/x", True, "/x").endswith(": ok"))
         self.assertTrue(daily.firewall_check("/y", True, "/x").endswith(": ok (shares the entry of /x)"))
         self.assertIn("FAIL", daily.firewall_check("/x", True, None))
-
-    def test_computer_use(self):
-        self.assertIn("FAIL", daily.computer_use_process_check(True))
-        self.assertTrue(daily.computer_use_process_check(False).endswith(": ok"))
-        self.assertIn("FAIL (/s present)", daily.computer_use_socket_check("/s", True))
-        self.assertTrue(daily.computer_use_socket_check("/s", False).endswith(": ok"))
-
-    def test_plugins(self):
-        self.assertTrue(daily.plugins_check(["DiskUnlock.bundle"]).endswith(": ok"))
-        self.assertEqual(
-            daily.plugins_check(["OpenAIAuth.bundle", "Disk.bundle", "cuaLogin.bundle"]),
-            "check security-agent-plugins: FAIL (OpenAIAuth.bundle cuaLogin.bundle)",
-        )
 
     def test_global_firewall_and_stealth(self):
         self.assertEqual(daily.firewall_global_check("Firewall is enabled. (State = 1)"), "check firewall: ok")
@@ -147,8 +136,11 @@ class DailyRun(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = self.root = Path(self.tmp.name)
-        for d in ("bin", "fix", "home", "monthly", "plugins", "app/Contents"):
+        for d in ("bin", "fix/rights", "home", "monthly", "plugins", "app/Contents"):
             (root / d).mkdir(parents=True)
+        self.socket_dir = root / "cua"
+        self.socket_dir.mkdir()
+        self.socket_dir.chmod(0o700)
         self.fix = root / "fix"
         (self.fix / "tcp").write_text(TCP)
         (self.fix / "udp").write_text(UDP)
@@ -167,15 +159,24 @@ class DailyRun(unittest.TestCase):
             "SOCKETFILTERFW": write_stub(bin_dir, "socketfilterfw", FIREWALL_STUB),
             "SYSADMINCTL": write_stub(bin_dir, "sysadminctl", SYSADMINCTL_STUB),
             "SOFTWAREUPDATE_PLIST": str(root / "SoftwareUpdate.plist"),
-            "PGREP": write_stub(bin_dir, "pgrep", "sys.exit(0 if (fix / 'cua-running').exists() else 1)"),
             "RIG": write_stub(bin_dir, "rig", RIG_STUB),
             "CHATGPT_APP": str(root / "app"),
             "SKYDIVE_BINS": f"{self.skydive}:{root}/absent/Skydive",
-            "CUA_SOCK": str(root / "cua.sock"),
+            "SECURITY": write_stub(bin_dir, "security", SECURITY_STUB),
+            "UNLOCK_RIGHTS": "system.login.screensaver",
             "PLUGINS_DIR": str(root / "plugins"),
+            "CUA_SOCK_DIR": str(self.socket_dir),
         }
         self.state = root / "state"
+        self.set_right(SCREENSAVER)
         self.set_updates(UPDATES_ON)
+
+    def set_right(self, definition):
+        (self.fix / "rights/system.login.screensaver.plist").write_bytes(plistlib.dumps(definition))
+
+    def owner_accepts(self):
+        code = unlock_path.main(["accept"], self.env, FakeTerminal("accept\n"), FakeTerminal())
+        self.assertEqual(code, 0)
 
     def set_updates(self, prefs):
         (self.root / "SoftwareUpdate.plist").write_bytes(plistlib.dumps(prefs))
@@ -259,9 +260,6 @@ class DailyRun(unittest.TestCase):
             ("screen lock", lambda: (self.fix / "lock-delay").write_text("5 seconds"), "check screen-lock: FAIL (delay 5 seconds)"),
             ("auto-update", lambda: self.set_updates({**UPDATES_ON, "CriticalUpdateInstall": False}), "check auto-update: FAIL (CriticalUpdateInstall not on)"),
             ("unblocked", lambda: (self.fix / "unblocked").write_text(""), f"check firewall-skydive {self.skydive}: FAIL"),
-            ("socket", lambda: (self.root / "cua.sock").write_text(""), "check computer-use-socket: FAIL"),
-            ("process", lambda: (self.fix / "cua-running").write_text(""), "check computer-use-process: FAIL"),
-            ("plugin", lambda: (self.root / "plugins/OpenAIAuth.bundle").mkdir(), "check security-agent-plugins: FAIL (OpenAIAuth.bundle)"),
             ("version", lambda: self.set_version("2.0"), "> info chatgpt-version: 2.0"),
             ("mscp", lambda: (self.root / "monthly/mscp-latest.summary").write_text("mscp 2026-12-01 exit=0 3 report=r\n"), "> info mscp 2026-12-01"),
             ("knockknock", lambda: (self.state / "knockknock-latest.summary").write_text("knockknock 2026-12-01 items=5 added=1 removed=0\n"), "> info knockknock 2026-12-01"),
@@ -271,6 +269,66 @@ class DailyRun(unittest.TestCase):
                 change()
                 self.run_daily()
                 self.assert_new_row(count, expected)
+
+    def test_unlock_path_without_a_baseline_fails_once_and_waits_for_the_owner(self):
+        self.run_daily()
+        self.assert_new_row(0, "check unlock-path: FAIL (no baseline yet")
+        self.run_daily()
+        self.assert_silent(1)
+        self.assertFalse((self.state / unlock_path.BASELINE_NAME).exists())
+        self.owner_accepts()
+        self.run_daily()
+        self.assert_new_row(1, "> check unlock-path: ok")
+
+    def test_unlock_path_rows_only_for_real_changes(self):
+        self.owner_accepts()
+        self.run_daily()
+        rows = 1
+        self.assertIn("check unlock-path: ok", (self.state / "state.txt").read_text())
+        baseline = (self.state / unlock_path.BASELINE_NAME).read_bytes()
+
+        # Unchanged, then Computer Use running (its socket inside the folder),
+        # then stopped, then the folder gone after a restart: no row at all.
+        self.run_daily()
+        self.assert_silent(rows)
+        sock = self.socket_dir / "LockScreenLoginAuthorization.sock"
+        sock.write_text("")
+        self.run_daily()
+        self.assert_silent(rows)
+        sock.unlink()
+        self.run_daily()
+        self.assert_silent(rows)
+        self.socket_dir.rmdir()
+        self.run_daily()
+        self.assert_silent(rows)
+        self.socket_dir.mkdir()
+        self.socket_dir.chmod(0o700)
+
+        cases = [
+            ("right", lambda: self.set_right({**SCREENSAVER, "rule": ["allow"]}),
+             lambda: self.set_right(SCREENSAVER),
+             "check unlock-path: FAIL (right system.login.screensaver changed)"),
+            ("plugin", lambda: (self.root / "plugins/Evil.bundle").mkdir(),
+             lambda: (self.root / "plugins/Evil.bundle").rmdir(),
+             "check unlock-path: FAIL (plugin Evil.bundle added)"),
+            ("socket folder", lambda: self.socket_dir.chmod(0o777),
+             lambda: self.socket_dir.chmod(0o700),
+             "check unlock-path: FAIL (socket folder was dir 0700"),
+        ]
+        for name, change, undo, expected in cases:
+            with self.subTest(name):
+                change()
+                self.run_daily()
+                rows += 1
+                self.assert_new_row(rows - 1, expected)
+                # It stays failing, quietly, and never accepts the change itself.
+                self.run_daily()
+                self.assert_silent(rows)
+                self.assertEqual((self.state / unlock_path.BASELINE_NAME).read_bytes(), baseline)
+                undo()
+                self.run_daily()
+                rows += 1
+                self.assert_new_row(rows - 1, "> check unlock-path: ok")
 
     def test_failed_notify_keeps_state_and_retries(self):
         self.run_daily()
