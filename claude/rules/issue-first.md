@@ -18,3 +18,5 @@ Typos, small edits in a PR that already has an issue, and read-only investigatio
 ## Repos without a Linear project
 
 Some repos have no Linear project. The blog is one. Track their work in the repo's `docs/TODO.md` and tag the PR title `[noticket]`. `/pr` still opens the PR.
+
+Small changes that belong to no project need no Linear issue either: keep their context in the PR's own threads and tag the title `[noticket]` (owner, 2027-01-02).
