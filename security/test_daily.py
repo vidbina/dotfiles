@@ -252,6 +252,32 @@ class DailyRun(unittest.TestCase):
         self.assertIn(f"check firewall-skydive {self.skydive}: FAIL", state)
         self.assertIn(f"check firewall-skydive {chatgpt}: FAIL", state)
 
+    def test_helper_is_its_own_group(self):
+        # 01-02 (VID-887): SkydiveHelper is signed com.openai.sky.dive.agent,
+        # so Skydive's blocking entry says nothing about it. With no entry of
+        # its own it fails; with one that blocks, it passes.
+        helper = self.root / "home/.codex/SkydiveHelper"
+        helper.write_text("")
+        self.env["SKYDIVE_HELPER_BINS"] = f"{helper}:{self.root}/absent/SkydiveHelper"
+        self.run_daily()
+        state = (self.state / "state.txt").read_text()
+        self.assertIn(f"check firewall-skydive {self.skydive}: ok\n", state)
+        self.assertIn(f"check firewall-skydive {helper}: FAIL (incoming not blocked)", state)
+        self.assertIn(f"check firewall-skydive {self.root}/absent/SkydiveHelper: n/a (absent)", state)
+
+        (self.fix / "listapps.json").write_text(json.dumps([str(self.skydive), str(helper)]))
+        self.run_daily()
+        state = (self.state / "state.txt").read_text()
+        self.assertIn(f"check firewall-skydive {helper}: ok\n", state)
+
+    def test_helper_default_paths_sit_inside_each_skydive_copy(self):
+        self.env.pop("SKYDIVE_HELPER_BINS", None)
+        self.run_daily()
+        state = (self.state / "state.txt").read_text()
+        inside = "Skydive.app/Contents/SharedSupport/SkydiveHelper.app/Contents/MacOS/SkydiveHelper"
+        self.assertIn(f"check firewall-skydive {self.root}/home/.codex/skydive/{inside}: n/a (absent)", state)
+        self.assertIn(f"check firewall-skydive {self.root}/app/Contents/Resources/{inside}: n/a (absent)", state)
+
     def test_each_check_that_turns_bad_sends_a_row(self):
         self.run_daily()
         cases = [
