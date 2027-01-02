@@ -147,9 +147,9 @@ link-dotfiles:
 # host-applier's own worktree, .worktrees/applier in the main checkout
 # (VID-872). It is detached (no branch): the applier checks out each pinned
 # commit with `git switch --detach <sha>`, so there is no branch to drift.
-# Starts at origin/main. Leaves an existing worktree alone. Building and
-# switching from it still links ~/.dotfiles to the main checkout
-# (link-dotfiles above).
+# Starts at origin/main. Leaves an existing worktree alone. It is for builds
+# and the inspector's diff; the real switch runs in the main checkout, and
+# switch-preflight below refuses one from here.
 .PHONY: applier-worktree
 applier-worktree:
 	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir) || exit 1; \
@@ -161,11 +161,22 @@ applier-worktree:
 	  echo "🌱 $$main/.worktrees/applier detached at origin/main"; \
 	fi
 
+# Refuse a real switch outside the main checkout, or off origin/main (or
+# SWITCH_COMMIT), before anything else runs. The live links read the main
+# checkout through ~/.dotfiles, so switching from a worktree or a stale
+# checkout builds one tree while the links read another, and reports success
+# (01-02). nix-darwin-build has no preflight, so test builds run anywhere.
+# SWITCH_PREFLIGHT=skip overrides it, loudly.
+.PHONY: switch-preflight
+switch-preflight:
+	@python3 scripts/switch_preflight.py "$(CURDIR)"
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
-# Use after testing with nix-darwin-build
+# Use after testing with nix-darwin-build, from the main checkout only
 .PHONY: nix-darwin-switch
-nix-darwin-switch: link-dotfiles trust-taps
+nix-darwin-switch: switch-preflight
+	@$(MAKE) --no-print-directory link-dotfiles trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
 	@$(MAKE) --no-print-directory brew-app-check
 
@@ -228,7 +239,8 @@ help:
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
-	@echo "  make nix-darwin-switch - Switch nix-darwin config"
+	@echo "  make nix-darwin-switch - Switch nix-darwin config (main checkout at origin/main only)"
+	@echo "  make switch-preflight  - Check this folder may run a real switch (switch runs it)"
 	@echo "  make brew-app-check    - Reinstall Homebrew cask apps missing from disk"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"

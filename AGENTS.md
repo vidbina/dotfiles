@@ -113,7 +113,7 @@ Run `make` with no arguments to see all available targets with descriptions. Key
 
 - `make tangle` — regenerate tangled output files from `README.org`
 - `make verify-parity` — check that tangled outputs match `README.org` (must pass before committing)
-- `make nix-darwin-switch` — build and apply the nix-darwin configuration (the de facto validation step)
+- `make nix-darwin-switch` — build and apply the nix-darwin configuration (the de facto validation step); main checkout at `origin/main` only (see "Session discipline")
 
 ## ✅ Validation
 
@@ -180,6 +180,7 @@ git worktree list
 
 - Start the Claude session in the main checkout; `cd` into the worktree for the branch you're on
 - Never switch the main checkout's branch: `~/.dotfiles` points at it, so it is the live config
+- **Test in a worktree, switch from the main checkout.** Test builds (`make nix-darwin-build`, `darwin-rebuild build --flake .`) run in any worktree. A real `make nix-darwin-switch` runs only in the main checkout, after fast-forwarding it to `origin/main`: the live links read the main checkout through `~/.dotfiles`, so a switch from a worktree builds one commit while the links read another, and still reports success (01-02). The switch refuses otherwise (`scripts/switch_preflight.py`); to switch a pinned commit that is the main checkout's `HEAD`, pass `SWITCH_COMMIT=<sha>`. `SWITCH_PREFLIGHT=skip` overrides it and is the owner's call.
 - Removing a worktree (`git worktree remove`) is the owner's call
 
 ### Linear tickets as handover context
