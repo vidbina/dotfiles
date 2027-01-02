@@ -18,9 +18,7 @@ DAILY = [
     "check screen-lock: ok",
     "check auto-update: ok",
     "check firewall-skydive /a/Skydive: ok",
-    "check computer-use-process: ok",
-    "check computer-use-socket: ok",
-    "check security-agent-plugins: ok",
+    "check unlock-path: ok",
     "info chatgpt-version: 1.2",
 ]
 

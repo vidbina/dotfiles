@@ -369,6 +369,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/security/knockknock_monthly.py][security/knockknock_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_knockknock_monthly.py][test_knockknock_monthly.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/mscp_monthly.py][security/mscp_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_mscp_monthly.py][test_mscp_monthly.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/unlock_path.py][security/unlock_path.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_unlock_path.py][test_unlock_path.py]] (stub =security=, temp folders) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/claude_quarantine.py][security/claude_quarantine.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_claude_quarantine.py][test_claude_quarantine.py]] (stub =xattr=, =codesign= and =claude=) | =script-tests= (=make test=) | yes |
@@ -2312,7 +2313,7 @@ only when something changed, hands the owner a queue row to
 | Job | Schedule | Runs as | What it does | Reports to |
 |-----+----------+---------+--------------+------------|
 | =security-watch-listeners= | daily 09:45, and at load | root | =lsof= of every account's listeners, nothing else | =/Library/Logs/security-watch/listeners.txt= (mode 644), read by the daily job |
-| =security-watch-daily= | daily 10:00 | owner | listener diff, ChatGPT/Skydive checks, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
+| =security-watch-daily= | daily 10:00 | owner | listener diff, ChatGPT/Skydive checks, the unlock path against the owner's baseline, picks up the monthly summaries | a row on change; state in =~/.local/state/security-watch= |
 | =security-watch-weekly= | Mondays 11:00 | owner | =brew vulns=, =vulnxscan= on =/run/current-system=, =osv-scanner= on npm and pip globals | =reports/weekly-<date>.md=; a row only for new high/critical findings |
 | =security-watch-knockknock-export= | 1st of the month 11:50 | owner | runs KnockKnock itself, the only job that needs Full Disk Access | =knockknock-export.json= in the state folder |
 | =security-watch-knockknock= | 1st of the month 12:00 | owner | reads that export: everything that starts on its own, and what changed | =reports/knockknock-<date>.txt=; the daily job reports the summary |
@@ -2430,7 +2431,23 @@ desk and tightening rules.
    launchctl kickstart gui/$(id -u)/org.nixos.security-watch-knockknock-export
    launchctl kickstart gui/$(id -u)/org.nixos.security-watch-knockknock
    #+end_src
-5. *Confirm a row arrives.* The first daily run sends a baseline row to
+5. *Accept the unlock-path baseline* ([[https://linear.app/asabina/issue/VID-887][VID-887]]). The daily check compares
+   the unlock path with a baseline that only the owner records. The unlock
+   path is the lock screen's authorization rights, the contents of
+   =/Library/Security/SecurityAgentPlugins=, and the mode and owner of the
+   Computer Use socket folder. Computer Use running is accepted and is no
+   finding. Until there is a baseline, the check reports =FAIL (no baseline
+   yet)= once. After checking the output, record it at a terminal:
+
+   #+begin_src sh :tangle no
+   python3 ~/.dotfiles/security/unlock_path.py show
+   python3 ~/.dotfiles/security/unlock_path.py accept
+   #+end_src
+
+   Do the same after a reported change has been checked and is wanted. The
+   check never accepts a change by itself, and =accept= refuses without a
+   terminal, so no job or agent shell can run it.
+6. *Confirm a row arrives.* The first daily run sends a baseline row to
    =operator-agent@kernel=. To run it now instead of at 10:00:
 
    #+begin_src sh :tangle no
