@@ -1,0 +1,166 @@
+# comms-reader@kernel (VID-886): the one seat that reads Granola, Slack, Gmail
+# and Google Drive/Docs/Sheets/Slides for the other seats.
+#
+# Not a rig spec on its own. The kernel rig's spec lives outside this repo, so
+# this file holds only the pod to add to it. After the owner approves the seat,
+# operator-agent@kernel:
+# 1. creates the seat's cwd, ~/.openrig/workspace/comms-reader (a cwd that
+#    doesn't exist stays a literal path);
+# 2. adds the pod below to the kernel rig's spec and launches the seat.
+# Changes to the seat go through this file and agents/comms-reader/, never by
+# hand in the live spec.
+#
+# Design rule (as in the research rig): no seat holds untrusted content, the
+# owner's private data and outward writes together. This seat reads private,
+# untrusted content (mail, messages, meeting notes) but has no web, no comms or
+# Linear writes, and no publishing. Its only output is the text it hands back.
+#
+# It opens only the item whose link or ID it is sent. So it gets the tools
+# that fetch one item by ID, and every search, list and browse tool on those
+# servers is denied, as is every write. Deny beats allow, so the denies below
+# name each other tool (or a prefix) rather than the whole server.
+pods:
+  - id: comms
+    label: Comms reader (opens one linked item, returns its text, never browses)
+    members:
+      - id: reader
+        agent_ref: "path:/Users/vidbina/Code/vidbina/dotfiles/openrig/rigs/kernel/agents/comms-reader"
+        runtime: claude-code
+        profile: default
+        cwd: "~/.openrig/workspace/comms-reader"
+        # No team-default allowances (broad `rig` commands): the queue verbs
+        # below are its whole allow list for the rig CLI.
+        permission_policy: none
+        env:
+          CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "false"
+        claude_permissions:
+          allow:
+            # Get by ID, one item at a time. Nothing else on these servers.
+            - "mcp__claude_ai_Granola__get_meetings"
+            - "mcp__claude_ai_Granola__get_meeting_transcript"
+            - "mcp__claude_ai_Slack__slack_read_thread"
+            - "mcp__claude_ai_Slack__slack_read_file"
+            - "mcp__claude_ai_Slack__slack_read_canvas"
+            - "mcp__claude_ai_Gmail__get_thread"
+            - "mcp__claude_ai_Gmail__get_message"
+            - "mcp__claude_ai_Google_Drive__get_file_metadata"
+            - "mcp__claude_ai_Google_Drive__read_file_content"
+            - "mcp__claude_ai_Google_Drive__download_file_content"
+            - "mcp__claude_ai_Google_Docs__read_doc"
+            - "mcp__claude_ai_Google_Sheets__get_values"
+            - "mcp__claude_ai_Google_Sheets__get_spreadsheet"
+            - "mcp__claude_ai_Google_Slides__read_presentation"
+            # Its own folder, for a text too long for a queue row.
+            - "Read(~/.openrig/workspace/comms-reader/**)"
+            - "Write(~/.openrig/workspace/comms-reader/**)"
+            - "Edit(~/.openrig/workspace/comms-reader/**)"
+            # Take a row, hand back the text.
+            - "Bash(rig whoami *)"
+            - "Bash(rig queue *)"
+          deny:
+            # Granola: search, list, browse and profile reads; every write.
+            - "mcp__claude_ai_Granola__search_*"
+            - "mcp__claude_ai_Granola__list_*"
+            - "mcp__claude_ai_Granola__get_account_info"
+            - "mcp__claude_ai_Granola__get_agent_brief"
+            - "mcp__claude_ai_Granola__get_meeting_attachment"
+            - "mcp__claude_ai_Granola__create_*"
+            - "mcp__claude_ai_Granola__update_*"
+            - "mcp__claude_ai_Granola__share_meeting"
+            - "mcp__claude_ai_Granola__add_note_to_folder"
+            - "mcp__claude_ai_Granola__remove_note_from_folder"
+            - "mcp__claude_ai_Granola__generate_summary"
+            - "mcp__claude_ai_Granola__give_feedback"
+            - "mcp__claude_ai_Granola__sign_out"
+            # Slack: search, channel and profile browsing; every write.
+            - "mcp__claude_ai_Slack__slack_search_*"
+            - "mcp__claude_ai_Slack__slack_list_*"
+            - "mcp__claude_ai_Slack__slack_get_*"
+            - "mcp__claude_ai_Slack__slack_read_channel"
+            - "mcp__claude_ai_Slack__slack_read_user_profile"
+            - "mcp__claude_ai_Slack__slack_send_*"
+            - "mcp__claude_ai_Slack__slack_schedule_message"
+            - "mcp__claude_ai_Slack__slack_create_*"
+            - "mcp__claude_ai_Slack__slack_update_*"
+            - "mcp__claude_ai_Slack__slack_add_reaction"
+            # Gmail: search, lists, drafts and attachments; every write.
+            - "mcp__claude_ai_Gmail__search_*"
+            - "mcp__claude_ai_Gmail__list_*"
+            - "mcp__claude_ai_Gmail__get_draft"
+            - "mcp__claude_ai_Gmail__download_gmail_attachment"
+            - "mcp__claude_ai_Gmail__send_*"
+            - "mcp__claude_ai_Gmail__reply"
+            - "mcp__claude_ai_Gmail__forward"
+            - "mcp__claude_ai_Gmail__create_*"
+            - "mcp__claude_ai_Gmail__update_*"
+            - "mcp__claude_ai_Gmail__delete_*"
+            - "mcp__claude_ai_Gmail__trash_*"
+            - "mcp__claude_ai_Gmail__untrash_*"
+            - "mcp__claude_ai_Gmail__label_*"
+            - "mcp__claude_ai_Gmail__unlabel_*"
+            - "mcp__claude_ai_Gmail__mark_*"
+            - "mcp__claude_ai_Gmail__unmark_*"
+            - "mcp__claude_ai_Gmail__apply_*"
+            # Drive: search, lists, permissions and shared drives; every write.
+            - "mcp__claude_ai_Google_Drive__search_*"
+            - "mcp__claude_ai_Google_Drive__list_*"
+            - "mcp__claude_ai_Google_Drive__get_file_permissions"
+            - "mcp__claude_ai_Google_Drive__get_shared_drive_metadata"
+            - "mcp__claude_ai_Google_Drive__create_file"
+            - "mcp__claude_ai_Google_Drive__copy_file"
+            - "mcp__claude_ai_Google_Drive__update_file"
+            - "mcp__claude_ai_Google_Drive__share_file"
+            - "mcp__claude_ai_Google_Drive__trash_file"
+            - "mcp__claude_ai_Google_Drive__request_access"
+            # Docs, Sheets, Slides: every write, and Slides' page browsing.
+            - "mcp__claude_ai_Google_Docs__update_*"
+            - "mcp__claude_ai_Google_Sheets__update_*"
+            - "mcp__claude_ai_Google_Sheets__append_values"
+            - "mcp__claude_ai_Google_Sheets__batch_clear_values"
+            - "mcp__claude_ai_Google_Sheets__copy_sheet_to_another_spreadsheet"
+            - "mcp__claude_ai_Google_Sheets__insert_dimension"
+            - "mcp__claude_ai_Google_Slides__read_slide_*"
+            - "mcp__claude_ai_Google_Slides__update_*"
+            # Every other owner-data server, and every publishing surface.
+            - "mcp__claude_ai_Google_Calendar__*"
+            - "mcp__claude_ai_Linear__*"
+            - "mcp__claude_ai_Twenty__*"
+            - "mcp__claude_ai_Notion__*"
+            - "mcp__claude_ai_Spinnable_ID__*"
+            - "mcp__claude_ai_Fibery__*"
+            - "mcp__claude_ai_Figma__*"
+            - "mcp__claude_ai_Claude_Docs__*"
+            - "mcp__claude-artifacts__*"
+            - "mcp__posthog__*"
+            - "mcp__plugin_figma_figma__*"
+            - "mcp__github__*"
+            - "mcp__mobbin__*"
+            - "ReadMcpResourceTool"
+            - "ListMcpResourcesTool"
+            - "ReadMcpResourceDirTool"
+            # No web, not even by proxy (subagents and workflows fetch pages).
+            - "WebSearch"
+            - "WebFetch"
+            - "mcp__exa__*"
+            - "mcp__context7__*"
+            - "mcp__claude-in-chrome__*"
+            - "Agent"
+            - "Workflow"
+            - "Bash(curl *)"
+            - "Bash(wget *)"
+            # Nothing outward or stateful on the machine.
+            - "Bash(rig send *)"
+            - "Bash(open *)"
+            - "Bash(git push *)"
+            - "Bash(gh *)"
+            - "Bash(sudo *)"
+            - "Bash(rm *)"
+            - "Bash(security *)"
+            - "Bash(op *)"
+            - "Bash(*git-credential-agent*)"
+            - "Bash(env)"
+            - "Bash(env *)"
+            - "Bash(printenv*)"
+            - "PushNotification"
+            - "Bash(afplay *)"
+            - "Bash(say *)"

@@ -24,13 +24,14 @@ file to the seat's topology folder at `rig up`. Add lessons below as they come.
     Linear, Twenty (record fields included), Notion, Slack, Spinnable
     (identity only).
   - Outputs: Artifact create, update and asset upload; Linear issues,
-    comments and documents; Google Docs and Slides create and update in the
-    owner's Drive.
+    comments and documents. (Google Docs and Slides outputs were removed in
+    VID-886.)
 - **Denied:**
   - WebSearch, WebFetch, exa, Context7, the browser, `curl`, `wget`. Ask
     `web-scout@research` instead.
   - Gmail send, reply and forward, and every other mail change. Calendar,
-    Sheets, Granola, Twenty, Notion and Slack writes. Sharing in Drive or
+    Sheets, Granola, Twenty, Notion and Slack writes. Drive, Docs and Slides
+    writes (VID-886). Sharing in Drive or
     Linear. Deleting artifacts or Linear content. Spinnable sends,
     `ask_worker` (it can act), `remember` and `share_context`.
   - Reads of `~/.ssh`, `~/.gnupg`, keychains, `~/.netrc`, gh and 1Password
