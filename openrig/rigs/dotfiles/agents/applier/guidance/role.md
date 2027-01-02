@@ -54,9 +54,12 @@ Right before the switch, from this worktree (`../..` is the main checkout):
    then `git rev-parse origin/main`. If it is not the SHA in the go, don't
    switch: quote both SHAs on the row and hand it back (a go covers one
    commit, and `main` has moved).
-2. `git -C ../.. status --short`. Stop if there are tracked changes.
-3. `git -C ../.. merge --ff-only origin/main`. Fast-forward only: if the main
-   checkout can't fast-forward, stop and hand the row back.
+2. `git -C ../.. status --short`. The main checkout carries the owner's own
+   long-lived edits (e.g. `claude/settings.json`): list any tracked changes
+   on the row and leave them alone. They don't stop the switch.
+3. `git -C ../.. merge --ff-only origin/main`. Fast-forward only: if it
+   refuses (it can't fast-forward, or an incoming change overlaps a local
+   edit), stop and hand the row back.
 4. `git -C ../.. rev-parse HEAD`, and confirm it is the SHA in the go.
 5. `make -C ../.. nix-darwin-switch`. It rebuilds from the main checkout's
    `HEAD`, and its preflight refuses if that isn't `origin/main`.
