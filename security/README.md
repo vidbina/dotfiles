@@ -13,11 +13,12 @@ Nothing here fixes anything. Every script reads, writes a report and, only when 
 | `knockknock_monthly.py` | owner agent `security-watch-knockknock`, 1st of the month 12:00 | reads that export; saves it and a one-line summary |
 | `mscp_monthly.py` | root daemon `security-watch-mscp`, 1st of the month 09:30 | mSCP CIS Level 1, `--check` only |
 | `skydive_block.py` | nix-darwin activation, as root, on every switch | adds every present Skydive copy to the app firewall, then blocks each, then reads the result from `--listapps` (the copies share one firewall entry, keyed to the path added first, and `--add` resets it to Allow, VID-859; a copy with no entry of its own counts as blocked when the other copy's entry blocks); changes nothing when every present copy has its own blocking entry, skips a missing one, prints FAILED and exits 1 if a copy is still allowed (activation runs it with `\|\| true`, so the switch still succeeds) |
-| `unlock_path.py` | `daily.py`, and the owner at a terminal | reads the unlock path (authorization rights, SecurityAgentPlugins, the Computer Use socket folder) and compares it with the owner's baseline. `show` prints it, and `accept` records it after the owner types `accept`. It refuses without a terminal, so no job or agent shell can accept a baseline. |
+| `unlock_path.py` | `daily.py`, and the owner at a terminal through `security-unlock-path` | reads the unlock path (authorization rights, SecurityAgentPlugins, the Computer Use socket folder) and compares it with the owner's baseline. `show` prints it, and `accept` records it after the owner types `accept`. It refuses without a terminal, so no job or agent shell can accept a baseline. |
 | `secreport.py` | the owner jobs above when they finish, and the `secreport` command | rewrites the local HTML report (see below) |
 | `common.py` | the scripts above | state folder, atomic file writes, run records, the queue row |
 | `mscp.nix` | `security-watch.nix` | builds the mSCP compliance script from a pinned commit |
 | `secreport.nix` | `home-darwin.nix` (from `README.org`) | puts `secreport` on PATH |
+| `unlock-path.nix` | `home-darwin.nix` (from `README.org`) | puts `security-unlock-path` on PATH, which runs `unlock_path.py` from the switched system's store copy of this folder |
 
 State and reports go to `~/.local/state/security-watch` (mode 700). The root jobs write to `/Library/Logs/security-watch`.
 
@@ -48,9 +49,11 @@ make test                                     # every folder in TEST_DIRS; CI's 
 To accept the unlock path as it is now (after checking a change, or the first time), the owner runs this at a terminal:
 
 ```sh
-python3 ~/.dotfiles/security/unlock_path.py show     # read-only: now, the baseline, what differs
-python3 ~/.dotfiles/security/unlock_path.py accept   # type "accept" to record it
+security-unlock-path show     # read-only: now, the baseline, what differs
+security-unlock-path accept   # type "accept" to record it
 ```
+
+`security-unlock-path` runs `unlock_path.py` from the store copy of this folder that the jobs run, so it matches the switched system even when `~/.dotfiles` has another commit checked out.
 
 A row goes out on the first run (the baseline) and whenever any of that changes. A failing check that stays failing isn't sent again. If the row can't be created, the old state is kept and the next run tries again.
 

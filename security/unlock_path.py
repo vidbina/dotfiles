@@ -17,10 +17,11 @@ compares them with <state>/unlock-baseline.json. It fails when they differ,
 and it never writes the baseline, so it can't accept a change by itself.
 Whether the service or Skydive is running plays no part.
 
-Only the owner writes the baseline, at a terminal:
+Only the owner writes the baseline, at a terminal, with the command that
+unlock-path.nix puts on PATH (it runs this file from the switched system):
 
-    python3 ~/.dotfiles/security/unlock_path.py show     # read-only
-    python3 ~/.dotfiles/security/unlock_path.py accept   # asks to type "accept"
+    security-unlock-path show     # read-only
+    security-unlock-path accept   # asks to type "accept"
 
 `accept` refuses unless stdin and stdout are a terminal, so a scheduled job
 or an agent's shell can't run it.
@@ -144,9 +145,9 @@ def changes(baseline: dict, observed: dict) -> list[str]:
 
 def check_line(baseline_status: str, baseline: dict | None, observed: dict) -> str:
     if baseline_status == "missing":
-        return "check unlock-path: FAIL (no baseline yet; the owner runs unlock_path.py accept)"
+        return "check unlock-path: FAIL (no baseline yet; the owner runs security-unlock-path accept)"
     if baseline_status != "ok" or baseline is None:
-        return "check unlock-path: FAIL (baseline unreadable; the owner runs unlock_path.py accept)"
+        return "check unlock-path: FAIL (baseline unreadable; the owner runs security-unlock-path accept)"
     found = changes(baseline, observed)
     if found:
         return f"check unlock-path: FAIL ({'; '.join(found)})"
@@ -211,7 +212,7 @@ def describe(status: str, baseline: dict | None, observed: dict) -> list[str]:
 
 def main(argv: list[str], env, stdin=sys.stdin, out=sys.stdout) -> int:
     if argv not in (["show"], ["accept"]):
-        print("usage: unlock_path.py show | accept", file=out)
+        print("usage: security-unlock-path show | accept", file=out)
         return 2
     state = common.state_dir(env)
     path = baseline_path(state)

@@ -10,6 +10,7 @@ in
   imports = [
     ./vim.nix
     ./security/secreport.nix
+    ./security/unlock-path.nix
 
     ./emacs/hm.nix
     ./openrig/rigfit/default.nix

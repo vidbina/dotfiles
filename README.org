@@ -370,6 +370,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/security/mscp_monthly.py][security/mscp_monthly.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_mscp_monthly.py][test_mscp_monthly.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/unlock_path.py][security/unlock_path.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_unlock_path.py][test_unlock_path.py]] (stub =security=, temp folders) | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/unlock-path.nix][security/unlock-path.nix]] (=security-unlock-path=) | [[https://github.com/vidbina/dotfiles/blob/main/security/test_unlock_path_command.py][test_unlock_path_command.py]] (builds it offline; skips without nix) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/claude_quarantine.py][security/claude_quarantine.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_claude_quarantine.py][test_claude_quarantine.py]] (stub =xattr=, =codesign= and =claude=) | =script-tests= (=make test=) | yes |
@@ -2334,9 +2335,14 @@ check and what changed since the run before
 file 600). =secreport= rewrites it and opens it in the browser with =file://=.
 No server, no port, and the page loads nothing from anywhere. The command's
 module lives in [[file:security/secreport.nix][security/secreport.nix]]; this only imports it.
+=security-unlock-path= (owner step 5) comes from
+[[file:security/unlock-path.nix][security/unlock-path.nix]] the same way. It runs =unlock_path.py= from the
+store copy of =security/= that the jobs run, so it matches the switched
+system, whatever commit =~/.dotfiles= has checked out.
 
 #+begin_src nix :noweb-ref home-darwin-imports
 ./security/secreport.nix
+./security/unlock-path.nix
 #+end_src
 
 **** LuLu
@@ -2443,11 +2449,12 @@ desk and tightening rules.
    =/Library/Security/SecurityAgentPlugins=, and the mode and owner of the
    Computer Use socket folder. Computer Use running is accepted and is no
    finding. Until there is a baseline, the check reports =FAIL (no baseline
-   yet)= once. After checking the output, record it at a terminal:
+   yet)= once. After the switch, check the output and record it at a
+   terminal (type =accept= when asked):
 
    #+begin_src sh :tangle no
-   python3 ~/.dotfiles/security/unlock_path.py show
-   python3 ~/.dotfiles/security/unlock_path.py accept
+   security-unlock-path show
+   security-unlock-path accept
    #+end_src
 
    Do the same after a reported change has been checked and is wanted. The
