@@ -14,6 +14,12 @@ let
     "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
     "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
   ];
+  # SkydiveHelper is signed com.openai.sky.dive.agent, not com.openai.sky.dive,
+  # so the firewall gives it an entry of its own (VID-887). It is a separate
+  # group: a helper must never count as blocked through Skydive's entry.
+  skydiveHelperBins = map
+    (skydive: "${lib.removeSuffix "/MacOS/Skydive" skydive}/SharedSupport/SkydiveHelper.app/Contents/MacOS/SkydiveHelper")
+    skydiveBins;
   # Claude Code's cask binary (VID-888): released from quarantine at every
   # switch once its signature checks out. See "Claude Code" in README.org.
   claudeCaskroom = "/opt/homebrew/Caskroom/claude-code@latest";
@@ -39,17 +45,22 @@ in
   launchd.user.agents.security-watch-daily =
     userJob "daily.py" { Hour = 10; Minute = 0; } {
       SKYDIVE_BINS = lib.concatStringsSep ":" skydiveBins;
+      SKYDIVE_HELPER_BINS = lib.concatStringsSep ":" skydiveHelperBins;
     };
 
   # nix-darwin's firewall options have no per-app block, so activation blocks
-  # incoming connections for each Skydive copy that exists. Already blocked or
-  # missing copies are left alone, and nothing here can fail the switch.
+  # incoming connections for each Skydive copy that exists, then for each
+  # SkydiveHelper copy: one run per signature, since copies share one firewall
+  # entry only within a signature (VID-887). Already blocked or missing copies
+  # are left alone, and nothing here can fail the switch. Both run after the
+  # Homebrew step, so a ChatGPT reinstall in the same switch is covered.
   # postActivation runs after the Homebrew step, so the claude binary it
   # checks is the one this switch installed (VID-888); it can't fail the
   # switch either.
   system.activationScripts.postActivation.text = lib.mkAfter ''
     echo "blocking incoming connections for Skydive..." >&2
     ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+    ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveHelperBins} || true
     echo "releasing Claude Code's cask binary from quarantine, if Anthropic signed it..." >&2
     ${python} ${scripts}/claude_quarantine.py ${lib.escapeShellArgs [ claudeCaskroom username ]} || true
   '';

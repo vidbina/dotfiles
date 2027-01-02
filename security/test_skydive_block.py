@@ -157,6 +157,25 @@ class SkydiveBlock(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("FAILED", lines[0])
 
+    def test_helper_run_blocks_the_helper_despite_a_blocked_skydive(self):
+        # 01-02 (VID-887): the switch runs once for Skydive and once for
+        # SkydiveHelper, which has a signature of its own. Skydive's blocking
+        # entry must not make the helper run skip the helper.
+        self.run_main(str(self.present))
+        helper = self.root / "Skydive.app/Contents/SharedSupport/SkydiveHelper.app/Contents/MacOS/SkydiveHelper"
+        helper.parent.mkdir(parents=True)
+        helper.write_text("")
+        (self.fix / "calls").unlink()
+        code, lines = self.run_main(str(helper))
+        self.assertEqual(code, 0)
+        self.assertEqual(lines, [f"skydive-block {helper}: blocked"])
+        self.assertIn(f"--add {helper}", self.calls())
+        self.assertIn(f"--blockapp {helper}", self.calls())
+        entries = common.listapps_entries(
+            "\n".join(f"1 : {e['path']}\n  (" + ("Block" if e["blocked"] else "Allow") + " incoming connections)"
+                      for e in json.loads((self.fix / "entries.json").read_text()).values()))
+        self.assertEqual(entries, {str(self.present): True, str(helper): True})
+
     def test_nothing_present_is_a_quiet_success(self):
         code, lines = self.run_main(self.absent)
         self.assertEqual(code, 0)

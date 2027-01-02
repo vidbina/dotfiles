@@ -197,6 +197,10 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
         f"{home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive:"
         f"{app}/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
     )
+    helper = "Skydive.app/Contents/SharedSupport/SkydiveHelper.app/Contents/MacOS/SkydiveHelper"
+    helper_bins = env.get("SKYDIVE_HELPER_BINS") or (
+        f"{home}/.codex/skydive/{helper}:{app}/Contents/Resources/{helper}"
+    )
     firewall = env.get("SOCKETFILTERFW", "/usr/libexec/ApplicationFirewall/socketfilterfw")
     sysadminctl = env.get("SYSADMINCTL", "/usr/sbin/sysadminctl")
     update_prefs = Path(env.get("SOFTWAREUPDATE_PLIST", "/Library/Preferences/com.apple.SoftwareUpdate.plist"))
@@ -217,12 +221,16 @@ def gather_checks(env, state: Path, monthly: Path) -> list[str]:
     #    copy. Read from --listapps, not --getappblocked: copies that share a
     #    signature share one entry, and --getappblocked answers "permitted"
     #    for every copy but the one that entry is keyed to (VID-859, 12-27).
-    copies = common.split_paths(bins)
-    present = [b for b in copies if os.path.exists(b)]
-    entries = common.listapps_entries(output_of([firewall, "--listapps"])) if present else {}
-    blocked_by = common.blocking_entries(present, entries)
-    for binary in copies:
-        checks.append(firewall_check(binary, binary in blocked_by, blocked_by.get(binary)))
+    #    SkydiveHelper has a signature of its own, so it is a group of its own
+    #    and never counts as blocked through Skydive's entry (VID-887).
+    groups = [common.split_paths(bins), common.split_paths(helper_bins)]
+    anything = any(os.path.exists(b) for group in groups for b in group)
+    entries = common.listapps_entries(output_of([firewall, "--listapps"])) if anything else {}
+    for copies in groups:
+        present = [b for b in copies if os.path.exists(b)]
+        blocked_by = common.blocking_entries(present, entries)
+        for binary in copies:
+            checks.append(firewall_check(binary, binary in blocked_by, blocked_by.get(binary)))
     # 2. The unlock path matches the baseline the owner accepted (VID-887):
     #    the lock screen's authorization rights, SecurityAgentPlugins, and the
     #    Computer Use socket folder's mode and owner. Computer Use running is
