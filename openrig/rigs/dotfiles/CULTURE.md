@@ -22,10 +22,19 @@ person says go.
    (`nix store diff-closures`) and reports what a switch would add, remove or
    restart.
 4. The person reads that report and says go for that SHA, or not.
-5. **applier** confirms `HEAD` is still the SHA in the go, then runs
-   `make nix-darwin-switch`. Its `sudo` needs the person's Touch ID (or
-   password) in the applier's window. This is the person's one visit: the
-   pull, build and diff before it need nobody.
+5. **applier** fast-forwards the main checkout to `origin/main`, confirms its
+   `HEAD` is the SHA in the go, then runs `make nix-darwin-switch` there.
+   Its `sudo` needs the person's Touch ID (or password) in the applier's
+   window. This is the person's one visit: the pull, build and diff before
+   it need nobody.
+
+Test builds and diffs run in a worktree; **real switches run only in the
+main checkout, after a fast-forward** (owner, 01-02). The live links read the
+main checkout through `~/.dotfiles`, so a switch from a worktree builds one
+commit while the links read another, and still reports success. So
+`make nix-darwin-switch` refuses to run in a linked worktree or off
+`origin/main` (`scripts/switch_preflight.py`); `make nix-darwin-build` and
+`darwin-rebuild build` still run anywhere.
 
 The switch rule (VID-836): only the SHA named in the person's go, the one the
 inspector diffed, is switched, and only with their Touch ID for `sudo`. A

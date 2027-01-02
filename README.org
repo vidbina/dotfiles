@@ -246,9 +246,9 @@ link-dotfiles:
 # host-applier's own worktree, .worktrees/applier in the main checkout
 # (VID-872). It is detached (no branch): the applier checks out each pinned
 # commit with `git switch --detach <sha>`, so there is no branch to drift.
-# Starts at origin/main. Leaves an existing worktree alone. Building and
-# switching from it still links ~/.dotfiles to the main checkout
-# (link-dotfiles above).
+# Starts at origin/main. Leaves an existing worktree alone. It is for builds
+# and the inspector's diff; the real switch runs in the main checkout, and
+# switch-preflight below refuses one from here.
 .PHONY: applier-worktree
 applier-worktree:
 	@common=$$(git -C "$(CURDIR)" rev-parse --path-format=absolute --git-common-dir) || exit 1; \
@@ -260,11 +260,22 @@ applier-worktree:
 	  echo "🌱 $$main/.worktrees/applier detached at origin/main"; \
 	fi
 
+# Refuse a real switch outside the main checkout, or off origin/main (or
+# SWITCH_COMMIT), before anything else runs. The live links read the main
+# checkout through ~/.dotfiles, so switching from a worktree or a stale
+# checkout builds one tree while the links read another, and reports success
+# (01-02). nix-darwin-build has no preflight, so test builds run anywhere.
+# SWITCH_PREFLIGHT=skip overrides it, loudly.
+.PHONY: switch-preflight
+switch-preflight:
+	@python3 scripts/switch_preflight.py "$(CURDIR)"
+
 # Deploy nix-darwin configuration (builds and activates)
 # Actually switches your system to the new configuration
-# Use after testing with nix-darwin-build
+# Use after testing with nix-darwin-build, from the main checkout only
 .PHONY: nix-darwin-switch
-nix-darwin-switch: link-dotfiles trust-taps
+nix-darwin-switch: switch-preflight
+	@$(MAKE) --no-print-directory link-dotfiles trust-taps
 	${DARWIN_REBUILD} switch --flake .#${HOSTNAME}
 	@$(MAKE) --no-print-directory brew-app-check
 
@@ -327,7 +338,8 @@ help:
 	@echo "  make nix-darwin-build  - Build nix-darwin config"
 	@echo "  make link-dotfiles     - Point ~/.dotfiles at this checkout (switch runs it)"
 	@echo "  make applier-worktree  - Create host-applier's .worktrees/applier (VID-872)"
-	@echo "  make nix-darwin-switch - Switch nix-darwin config"
+	@echo "  make nix-darwin-switch - Switch nix-darwin config (main checkout at origin/main only)"
+	@echo "  make switch-preflight  - Check this folder may run a real switch (switch runs it)"
 	@echo "  make brew-app-check    - Reinstall Homebrew cask apps missing from disk"
 	@echo "  make ollama-sync       - Report drift between ollama-models.txt and ollama list"
 	@echo "  make ollama-pull       - Pull/update every declared ollama model (idempotent)"
@@ -360,6 +372,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/seat_guard.py][claude/hooks/seat_guard.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_seat_guard.py][test_seat_guard.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/worklog.py][claude/hooks/worklog.py]] | [[https://github.com/vidbina/dotfiles/blob/main/claude/hooks/test_worklog.py][test_worklog.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/scripts/brew_app_check.py][scripts/brew_app_check.py]] | [[https://github.com/vidbina/dotfiles/blob/main/scripts/test_brew_app_check.py][test_brew_app_check.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/scripts/switch_preflight.py][scripts/switch_preflight.py]] | [[https://github.com/vidbina/dotfiles/blob/main/scripts/test_switch_preflight.py][test_switch_preflight.py]] (throwaway git repos) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/rigawake.sh][openrig/rigawake/rigawake.sh]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigawake/test_rigawake.py][test_rigawake.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/rigtidy.py][openrig/rigtidy/rigtidy.py]] (tangled) | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigtidy/test_rigtidy.py][test_rigtidy.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/rigfit.py][openrig/rigfit/rigfit.py]] | [[https://github.com/vidbina/dotfiles/blob/main/openrig/rigfit/test_rigfit.py][test_rigfit.py]] | =script-tests= (=make test=) | yes |
@@ -1790,6 +1803,20 @@ Makefile). The checkout's location is therefore recorded on the machine at
 switch time, never in git. =dotfilesPath= is built in =home-darwin.nix= from
 home-manager's =home.homeDirectory=. It has to be an absolute path rather than
 a literal =~=, because =mkOutOfStoreSymlink= never expands =~=.
+
+*Switch from the main checkout only* (owner, <2027-01-02>). Those links read
+the main checkout, whatever folder the switch runs in, while the system
+itself is built from that folder. A switch from a linked worktree, or from a
+main checkout that is behind, therefore builds one commit while the links
+read another, and it still reports success: on <2027-01-02> a switch built
+=fa8344b= in =.worktrees/applier= while the main checkout sat at =5495105=,
+so files the new config named were missing. =make nix-darwin-switch= now
+starts with =switch-preflight= ([[file:scripts/switch_preflight.py]]), which
+exits nonzero and says why unless it runs in the main checkout with =HEAD= at
+=origin/main= (or at =SWITCH_COMMIT=, a pinned commit). Test builds
+(=make nix-darwin-build=, =darwin-rebuild build --flake .=) have no preflight
+and run in any worktree. =SWITCH_PREFLIGHT=skip= overrides it, loudly, and is
+the owner's call.
 
 #+begin_src nix :tangle machines.nix
 # Per-machine configuration. Copy or symlink to machines.nix.

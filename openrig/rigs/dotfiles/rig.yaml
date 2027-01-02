@@ -237,6 +237,15 @@ pods:
             # needs a branch.
             - "Bash(git -c credential.helper= -c url.\"https://github.com/\".insteadOf=\"git@github.com:\" fetch origin *)"
             - "Bash(git switch --detach *)"
+            # Real switches run in the main checkout, ../.. from here (owner
+            # 01-02); make nix-darwin-switch refuses anywhere else
+            # (scripts/switch_preflight.py). Only the read-only checks of the
+            # main checkout are allowed: its fast-forward
+            # (`git -C ../.. merge --ff-only origin/main`) and the switch
+            # (`make -C ../.. nix-darwin-switch`) still prompt, and the
+            # switch's sudo still needs the owner's Touch ID.
+            - "Bash(git -C ../.. status --short)"
+            - "Bash(git -C ../.. rev-parse HEAD)"
           deny:
             - "Edit"
             - "Write"
