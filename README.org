@@ -371,6 +371,7 @@ Every script the repo adds, its tests, and the CI job that runs them ([[https://
 | [[https://github.com/vidbina/dotfiles/blob/main/security/listeners.py][security/listeners.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_listeners.py][test_listeners.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/secreport.py][security/secreport.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_secreport.py][test_secreport.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/skydive_block.py][security/skydive_block.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_skydive_block.py][test_skydive_block.py]] | =script-tests= (=make test=) | yes |
+| [[https://github.com/vidbina/dotfiles/blob/main/security/claude_quarantine.py][security/claude_quarantine.py]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_claude_quarantine.py][test_claude_quarantine.py]] (stub =xattr=, =codesign= and =claude=) | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/screen-lock-profile.nix][security/screen-lock-profile.nix]] | [[https://github.com/vidbina/dotfiles/blob/main/security/test_screen_lock_profile.py][test_screen_lock_profile.py]] | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/security/common.py][security/common.py]] | none of its own: covered through the scripts above that import it | =script-tests= (=make test=) | yes |
 | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/git_credential_agent.py][git/credential-agent/git_credential_agent.py]] | [[https://github.com/vidbina/dotfiles/blob/main/git/credential-agent/test_git_credential_agent.py][test_git_credential_agent.py]] (stub =security= and =gh=, throwaway repo) | =script-tests= (=make test=) | yes |
@@ -2572,6 +2573,9 @@ let
     "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
     "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
   ];
+  # Claude Code's cask binary (VID-888): released from quarantine at every
+  # switch once its signature checks out. See "Claude Code" in README.org.
+  claudeCaskroom = "/opt/homebrew/Caskroom/claude-code@latest";
   logs = "${home}/Library/Logs/security-watch.log";
   # vulnxscan shells out to nix-store; the rest use absolute paths.
   path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -2599,9 +2603,14 @@ in
   # nix-darwin's firewall options have no per-app block, so activation blocks
   # incoming connections for each Skydive copy that exists. Already blocked or
   # missing copies are left alone, and nothing here can fail the switch.
+  # postActivation runs after the Homebrew step, so the claude binary it
+  # checks is the one this switch installed (VID-888); it can't fail the
+  # switch either.
   system.activationScripts.postActivation.text = lib.mkAfter ''
     echo "blocking incoming connections for Skydive..." >&2
     ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+    echo "releasing Claude Code's cask binary from quarantine, if Anthropic signed it..." >&2
+    ${python} ${scripts}/claude_quarantine.py ${lib.escapeShellArgs [ claudeCaskroom username ]} || true
   '';
 
   # Root, so the list includes every account's listeners (root daemons,
@@ -7028,6 +7037,12 @@ We use =claude-code@latest=, which follows Anthropic's =latest= release channel.
 #+begin_src nix :noweb-ref homebrew-casks :noweb yes
 "claude-code@latest"
 #+end_src
+
+*A new version starts without a Gatekeeper dialog* ([[https://linear.app/asabina/issue/VID-888][VID-888]]). Homebrew quarantines every cask it downloads, and it no longer has a way to skip that: it removed =--no-quarantine= ([[https://github.com/Homebrew/brew/issues/20755][Homebrew/brew#20755]]), and nix-darwin's =homebrew.caskArgs.no_quarantine= only passes that flag on. For a cask that installs an app, Homebrew carries your earlier approval over to the upgrade. =claude-code@latest= installs a bare =claude= binary, so every upgrade brings a new first-launch dialog. On <2027-01-01 Fri> two seats sat at that dialog after the 12-30 switch upgraded to 2.1.358: macOS held them before they ran a single instruction, and nothing showed in their terminals.
+
+So after the Homebrew step, every switch runs [[file:security/claude_quarantine.py]] as root (wired in the module under "Security watch"). For each =<version>/claude= in =/opt/homebrew/Caskroom/claude-code@latest=, and no other file, it removes =com.apple.quarantine= only if =codesign --verify --strict= passes and the =TeamIdentifier= is =Q6L2SF6YDW= (Anthropic). Then =claude --version= must answer within 10 s. That check runs as you (=sudo -u <you> -H=), never as root: a root =claude= could leave root-owned files in =~/.claude= or =~/.claude.json=, and then no seat could write them. A binary that fails the signature check stays quarantined, and a binary that doesn't answer gets a =WARNING= line in the switch output. The switch never fails over it. This skips Gatekeeper's notarization prompt for that one binary: the signature check stands in for your click. [[file:security/test_claude_quarantine.py]] tests it with stub =xattr= and =codesign=.
+
+The other casks that install only a binary (=codex=, =grok-build=, =antigravity-cli=, =1password-cli=, =anthropics/tap/ant=, =docker/tap/sbx=) likely get the same dialog on every upgrade. They aren't covered yet.
 
 ***** Bun for Channels plugins
 

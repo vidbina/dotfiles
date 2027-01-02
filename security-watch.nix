@@ -14,6 +14,9 @@ let
     "${home}/.codex/skydive/Skydive.app/Contents/MacOS/Skydive"
     "/Applications/ChatGPT.app/Contents/Resources/Skydive.app/Contents/MacOS/Skydive"
   ];
+  # Claude Code's cask binary (VID-888): released from quarantine at every
+  # switch once its signature checks out. See "Claude Code" in README.org.
+  claudeCaskroom = "/opt/homebrew/Caskroom/claude-code@latest";
   logs = "${home}/Library/Logs/security-watch.log";
   # vulnxscan shells out to nix-store; the rest use absolute paths.
   path = "/run/current-system/sw/bin:/nix/var/nix/profiles/default/bin:/usr/bin:/bin:/usr/sbin:/sbin";
@@ -41,9 +44,14 @@ in
   # nix-darwin's firewall options have no per-app block, so activation blocks
   # incoming connections for each Skydive copy that exists. Already blocked or
   # missing copies are left alone, and nothing here can fail the switch.
+  # postActivation runs after the Homebrew step, so the claude binary it
+  # checks is the one this switch installed (VID-888); it can't fail the
+  # switch either.
   system.activationScripts.postActivation.text = lib.mkAfter ''
     echo "blocking incoming connections for Skydive..." >&2
     ${python} ${scripts}/skydive_block.py ${lib.escapeShellArgs skydiveBins} || true
+    echo "releasing Claude Code's cask binary from quarantine, if Anthropic signed it..." >&2
+    ${python} ${scripts}/claude_quarantine.py ${lib.escapeShellArgs [ claudeCaskroom username ]} || true
   '';
 
   # Root, so the list includes every account's listeners (root daemons,
